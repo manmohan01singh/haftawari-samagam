@@ -1328,10 +1328,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             recording's total length appears nowhere), a LIVE pill
             that lights up and re-syncs when the viewer is behind,
             and fullscreen. Hosted sessions keep the HostedPlayer's
-            own equivalent bar. */}
+            own equivalent bar. The bar is theme-styled (page
+            surface + ink, never the player's black) — see
+            EmbedLiveBar's note. */}
         {isPlaying && !isHosted && video?.youtube_video_id ? (
           <EmbedLiveBar
             styles={styles}
+            colors={colors}
             playerTimeRef={playerTimeRef}
             scheduledStartAt={session?.scheduled_start_at ?? ''}
             durationSeconds={durationSeconds}
@@ -1713,9 +1716,22 @@ export function SessionWatchScreen({ route, navigation }: Props) {
  * version: elapsed-only time, track ends at the live edge (the
  * recording's total length appears nowhere), scrubbing can never
  * pass the edge, and the LIVE pill re-syncs a behind viewer.
+ *
+ * This bar is the ONE persistent control set for a live session:
+ * the on-picture overlay (PlaybackHost's SessionLiveOverlay) is
+ * only a transient centre play/pause button, so nothing is
+ * duplicated. It is styled entirely from the active theme
+ * ("black ptti" fix, 29 Nov 2026): it used to sit on
+ * colors.playerBackground — pure black in EVERY palette — with
+ * white text/icons, so in the Advanced cream UI it read as a
+ * black strip glued under the picture, duplicating the player's
+ * own options. Now it takes the page surface and ink of the
+ * theme in use (cream page in Advanced UI; YouTube-live dark in
+ * the default theme), flush with the sheet below it.
  */
 function EmbedLiveBar({
   styles,
+  colors,
   playerTimeRef,
   scheduledStartAt,
   durationSeconds,
@@ -1728,6 +1744,7 @@ function EmbedLiveBar({
   onFullscreen,
 }: {
   styles: ReturnType<typeof createStyles>;
+  colors: ThemeColors;
   playerTimeRef: React.RefObject<number | null>;
   scheduledStartAt: string;
   durationSeconds: number | null;
@@ -1815,7 +1832,7 @@ function EmbedLiveBar({
           <MaterialIcons
             name={embedPlaying ? 'pause' : 'play-arrow'}
             size={26}
-            color="#FFFFFF"
+            color={colors.text}
           />
         </Pressable>
         <Text style={styles.liveBarTime}>
@@ -1837,8 +1854,8 @@ function EmbedLiveBar({
           accessibilityLabel={behindLive ? 'Go to live' : 'Live'}
           style={[styles.livePill, behindLive ? styles.livePillBehind : styles.livePillAtEdge]}
         >
-          <View style={styles.liveDot} />
-          <Text style={styles.livePillText}>LIVE</Text>
+          <View style={[styles.liveDot, behindLive && styles.liveDotBehind]} />
+          <Text style={[styles.livePillText, behindLive && styles.livePillTextBehind]}>LIVE</Text>
         </Pressable>
         {Platform.OS === 'web' ? (
           <Pressable
@@ -1848,7 +1865,7 @@ function EmbedLiveBar({
             accessibilityLabel="Fullscreen"
             style={styles.liveBarButton}
           >
-            <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
+            <MaterialIcons name="fullscreen" size={24} color={colors.text} />
           </Pressable>
         ) : null}
       </View>
@@ -2096,12 +2113,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // Its surface colour matches the panel's own so no seam can
   // show between the player and the panel.
   chatPanelHost: { flex: 1, backgroundColor: colors.surface },
-  // ── Live bar (Phase 1) ────────────────────────────────────────────
+  // ── Live bar (Phase 1; theme-styled by the "black ptti" fix —
+  // the surface/ink all come from the active palette, never the
+  // player's black, so the bar belongs to the page below the
+  // picture instead of reading as part of the player) ─────────────
   liveBar: {
-    backgroundColor: colors.playerBackground,
+    backgroundColor: colors.surface,
     paddingHorizontal: spacing.md,
     paddingTop: spacing.xs,
-    paddingBottom: spacing.sm,
+    paddingBottom: spacing.xs,
   },
   liveBarRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   liveBarButton: {
@@ -2110,9 +2130,9 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  liveBarTime: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
+  liveBarTime: { color: colors.text, fontSize: 13, fontWeight: '600' },
   liveBarSpacer: { flex: 1 },
-  liveBarBehind: { color: 'rgba(255,255,255,0.75)', fontSize: 12, fontWeight: '500' },
+  liveBarBehind: { color: colors.textSecondary, fontSize: 12, fontWeight: '500' },
   livePill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2121,21 +2141,23 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.sm,
     paddingVertical: 4,
   },
-  livePillAtEdge: { backgroundColor: 'rgba(255,255,255,0.16)' },
+  livePillAtEdge: { backgroundColor: colors.surfaceVariant },
   livePillBehind: { backgroundColor: colors.accent },
-  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FFFFFF' },
-  livePillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
+  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent },
+  liveDotBehind: { backgroundColor: '#FFFFFF' },
+  livePillText: { color: colors.text, fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
+  livePillTextBehind: { color: colors.onAccent },
   // 44px hit area (deepest-audit fix): the scrub track was 24 tall —
   // half the tap floor for the primary seek control. The visible
   // line stays the same centred 3px track/fill/thumb.
-  liveTrack: { height: 44, justifyContent: 'center', marginTop: 2 },
+  liveTrack: { height: 44, justifyContent: 'center', marginTop: 0 },
   liveTrackBackground: {
     position: 'absolute',
     left: 0,
     right: 0,
     height: 3,
     borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: colors.surfaceVariant,
   },
   liveTrackFill: {
     position: 'absolute',
