@@ -212,7 +212,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
             {confirm && confirm !== password ? (
               <Text style={styles.fieldError}>The two passwords do not match yet.</Text>
             ) : null}
-            {error ? <Text style={styles.error}>{error}</Text> : null}
+            {error ? <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text> : null}
             <Pressable
               style={[styles.primaryButton, (busy || !formValid) && styles.buttonDisabled]}
               onPress={() => void submit()}

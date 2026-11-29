@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Animated,
   FlatList,
   Linking,
   Modal,
@@ -77,6 +78,20 @@ const liveSearchCache = new Map<string, { at: number; items: YouTubeVideoMetadat
 export function ChannelScreen({ route, navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // Skeleton pulse (deepest-audit fix): the bespoke header skeleton
+  // blocks were static while every shared SkeletonCard pulses — the
+  // same 0.55 ↔ 1 loop, held the way AccountScreen holds it.
+  const [pulse] = useState(() => new Animated.Value(0.55));
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 1100, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.55, duration: 1100, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
   const insets = useSafeAreaInsets();
   const channelId = route.params.channelId ?? OFFICIAL_CHANNEL_ID;
   const isOfficial = channelId === OFFICIAL_CHANNEL_ID;
@@ -514,7 +529,7 @@ export function ChannelScreen({ route, navigation }: Props) {
     return (
       <View style={styles.container}>
         <StackHeader onBack={() => goBackOrTab(navigation, 'Home')} />
-        <View style={styles.listPad}>
+        <Animated.View style={[styles.listPad, { opacity: pulse }]}>
           {/* Header-shaped skeleton (banner strip at the served crop's
               aspect, 88dp avatar, name/handle/count lines, pill row) —
               the screen never shows a grey blank or a lone spinner
@@ -548,7 +563,7 @@ export function ChannelScreen({ route, navigation }: Props) {
           </View>
           <SkeletonCard variant="shelf" />
           <SkeletonCard variant="shelf" />
-        </View>
+        </Animated.View>
         <View style={{ flex: 1 }} />
         <StackTabBar navigation={navigation} />
       </View>

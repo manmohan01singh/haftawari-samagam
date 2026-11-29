@@ -250,8 +250,8 @@ export function SignInScreen({ navigation }: Props) {
               />
             </Pressable>
           </View>
-          {linkError && !error ? <Text style={styles.error}>{linkError}</Text> : null}
-          {error ? <Text style={styles.error}>{error}</Text> : null}
+          {linkError && !error ? <Text style={styles.error} accessibilityLiveRegion="polite">{linkError}</Text> : null}
+          {error ? <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text> : null}
           {errorKind === 'not_confirmed' ? (
             <Pressable
               onPress={() => void resendConfirmation()}
