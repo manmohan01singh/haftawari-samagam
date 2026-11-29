@@ -24,6 +24,7 @@ import {
 } from '../videoChatService';
 import { ChatAvatar } from './ChatAvatar';
 import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
+import { subscribeAvatarChanges } from '../../avatar/profileBroadcast';
 
 interface Props {
   youtubeVideoId: string;
@@ -41,6 +42,38 @@ interface Props {
 
 /** A server row, or the sender's own optimistic row (Phase 2). */
 type LocalMessage = VideoChatMessage & { delivery?: 'pending' | 'failed' };
+
+/**
+ * Drop at most ONE pending temp for a stored row (Phase 2 dedupe
+ * hardening). The previous rule dropped EVERY temp whose
+ * (userId, body) matched ANY stored row: in a sangat chat the same
+ * short text ("Waheguru") is posted constantly, so one stored row
+ * could erase two of the sender's pending copies — or the sender's
+ * temp could be consumed by ANOTHER user's identical row landing
+ * first, leaving the sender's own stored row to appear as a
+ * duplicate. Matching is one-to-one: a stored row consumes exactly
+ * one temp, the one whose local timestamp sits closest to the
+ * row's server timestamp (the sender's own copy, not a stranger's
+ * identical text).
+ */
+function dropOneMatchingTemp(
+  temps: LocalMessage[],
+  stored: VideoChatMessage,
+): LocalMessage[] {
+  let bestIndex = -1;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  const storedTime = new Date(stored.createdAt).getTime();
+  temps.forEach((temp, index) => {
+    if (temp.userId !== stored.userId || temp.body !== stored.body) return;
+    const diff = Math.abs(new Date(temp.createdAt).getTime() - storedTime);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIndex = index;
+    }
+  });
+  if (bestIndex < 0) return temps;
+  return temps.filter((_, index) => index !== bestIndex);
+}
 
 /**
  * Live chat card for a YouTube LIVE broadcast on the Watch page
@@ -89,12 +122,10 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn, viewerIsAdmin = f
           // A temp whose real row has landed (the sender's own
           // refetch after the insert, or the realtime echo) is
           // dropped — the server copy takes its place, never both.
-          setTemps((prev) =>
-            prev.filter(
-              (t) =>
-                !rows.some((r) => r.userId === t.userId && r.body === t.body),
-            ),
-          );
+          // One-to-one: each stored row consumes at most one temp
+          // (see dropOneMatchingTemp), so identical texts posted
+          // twice keep exactly one temp per unlanded copy.
+          setTemps((prev) => rows.reduce(dropOneMatchingTemp, prev));
           setState('ready');
         }
       } catch (e) {
@@ -113,11 +144,7 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn, viewerIsAdmin = f
         setMessages((prev) =>
           prev.some((m) => m.id === message.id) ? prev : [...prev, message].slice(-100),
         );
-        setTemps((prev) =>
-          prev.filter(
-            (t) => !(t.userId === message.userId && t.body === message.body),
-          ),
-        );
+        setTemps((prev) => dropOneMatchingTemp(prev, message));
         setState('ready');
       },
       onDelete: (messageId) => {
@@ -133,6 +160,28 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn, viewerIsAdmin = f
       unsubscribe();
     };
   }, [youtubeVideoId, reloadKey]);
+
+  // DP changes: patch the changed author's rows in place (Phase 2)
+  // — no refetch, the loaded list keeps its scroll and order. A
+  // null avatarUrl in the event means "no photo change".
+  useEffect(
+    () =>
+      subscribeAvatarChanges((change) => {
+        const patch = (list: LocalMessage[]) =>
+          list.map((m) =>
+            m.userId === change.userId
+              ? {
+                  ...m,
+                  authorAvatarId: change.avatarId,
+                  authorAvatarUrl: change.avatarUrl ?? m.authorAvatarUrl,
+                }
+              : m,
+          );
+        setMessages((prev) => patch(prev));
+        setTemps((prev) => patch(prev));
+      }),
+    [],
+  );
 
   const load = useCallback(() => setReloadKey((k) => k + 1), []);
 
@@ -226,9 +275,14 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn, viewerIsAdmin = f
       await deleteVideoChatMessage(m.id);
     } catch (e) {
       setMessages((prev) =>
-        prev.some((x) => x.id === m.id) ? prev : [...prev, m].sort((a, b) =>
-          a.createdAt < b.createdAt ? -1 : 1,
-        ),
+        prev.some((x) => x.id === m.id)
+          ? prev
+          : [...prev, m].sort((a, b) => {
+              // Oldest-first, with the (created_at, id) pair
+              // tiebreak the fetch itself uses.
+              if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+              return a.id < b.id ? -1 : 1;
+            }),
       );
       setDeleteError(
         e instanceof Error && e.message

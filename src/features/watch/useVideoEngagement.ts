@@ -14,6 +14,10 @@ import {
   type CommentAuthorInfo,
   type VideoCommentWithAuthor,
 } from './videoEngagementService';
+import {
+  subscribeAvatarChanges,
+  type AvatarChange,
+} from '../avatar/profileBroadcast';
 
 export type EngagementStatus = 'loading' | 'ready' | 'unavailable' | 'error';
 export type ToggleLikeOutcome = 'ok' | 'unavailable' | 'failed';
@@ -298,13 +302,73 @@ export function useVideoEngagement(
         };
       });
     };
-    return subscribeToVideoComments(engagementKey, {
+    // GAP REFETCH (Phase 2): on a RE-subscribe (socket reconnect),
+    // refetch the newest page and merge it through the very same
+    // id-deduped insert path — comments posted during the gap land,
+    // comments already shown are skipped by id. The page is
+    // newest-first and mergeRemoteInsert PREPENDS, so it is fed
+    // oldest-first to leave the merged newcomers in list order.
+    const gapRefetch = () => {
+      void fetchVideoComments(engagementKey, {
+        ownUserId: userIdRef.current,
+        ownName: userNameRef.current,
+      })
+        .then((page) => {
+          for (const comment of page.comments) {
+            authorsRef.current[comment.user_id] = comment.author;
+          }
+          for (const comment of [...page.comments].reverse()) {
+            mergeRemoteInsert(comment);
+          }
+        })
+        .catch(() => undefined);
+    };
+    // DP CHANGES (Phase 2): a member who changes their avatar pick
+    // is patched in place on this already-loaded list — their
+    // comments keep their rows, only the author payload moves. The
+    // authors cache moves too, so their next insert renders the
+    // new pick immediately. A null avatarUrl in the event means
+    // "no photo change" — the known photo stands.
+    const patchAuthorAvatar = (change: AvatarChange) => {
+      const known = authorsRef.current[change.userId];
+      authorsRef.current[change.userId] = {
+        displayName: known?.displayName ?? null,
+        avatarId: change.avatarId,
+        avatarUrl: change.avatarUrl ?? known?.avatarUrl ?? null,
+        isAdmin: known?.isAdmin ?? false,
+      };
+      const key = loadKeyRef.current;
+      setCommentsEntry((prev) => {
+        if (!prev || prev.key !== key) return prev;
+        let changed = false;
+        const comments = prev.data.comments.map((comment) => {
+          if (comment.user_id !== change.userId) return comment;
+          changed = true;
+          return {
+            ...comment,
+            author: {
+              ...comment.author,
+              avatarId: change.avatarId,
+              avatarUrl: change.avatarUrl ?? comment.author.avatarUrl,
+            },
+          };
+        });
+        return changed ? { key, data: { ...prev.data, comments } } : prev;
+      });
+    };
+    const unsubscribeComments = subscribeToVideoComments(engagementKey, {
       onInsert: mergeRemoteInsert,
       onUpdate: (row) => {
         if (row.is_removed) removeRemote(row.id);
       },
       onDelete: removeRemote,
+      onResubscribed: gapRefetch,
     });
+    const unsubscribeAvatar = subscribeAvatarChanges(patchAuthorAvatar);
+    return () => {
+      unsubscribeComments();
+      unsubscribeAvatar();
+    };
   }, [engagementKey]);
 
   // Safety net: returning to the app refetches, so anything the
@@ -422,9 +486,12 @@ export function useVideoEngagement(
           if (remove === has) return prev;
           const comments = remove
             ? prev.data.comments.filter((c) => c.id !== commentId)
-            : [...prev.data.comments, existing].sort((a, b) =>
-                a.created_at < b.created_at ? 1 : -1,
-              );
+            : [...prev.data.comments, existing].sort((a, b) => {
+                // Newest-first, with the (created_at, id) pair
+                // tiebreak the fetch itself uses.
+                if (a.created_at !== b.created_at) return a.created_at < b.created_at ? 1 : -1;
+                return a.id < b.id ? 1 : -1;
+              });
           return {
             key: loadKey,
             data: {

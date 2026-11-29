@@ -60,6 +60,7 @@ export async function listMessages(
     .eq('session_id', sessionId)
     .eq('is_removed', false)
     .order('created_at', { ascending: true })
+    .order('id', { ascending: true })
     .limit(limit);
   if (error) throw error;
   return (data ?? []) as ChatMessage[];

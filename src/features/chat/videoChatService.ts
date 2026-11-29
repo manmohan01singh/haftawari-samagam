@@ -143,7 +143,14 @@ async function withAuthors(rows: RawRow[]): Promise<VideoChatMessage[]> {
   });
 }
 
-/** The most recent messages for one broadcast, oldest first. */
+/**
+ * The most recent messages for one broadcast, oldest first. The
+ * fetch orders by the (created_at, id) pair descending and the
+ * in-memory reverse restores ascending pair order — without the id
+ * tiebreak, messages posted within the same second came back in
+ * arbitrary relative order and the reversal baked that shuffle in
+ * as "chronological" (Phase 1 audit §3.3).
+ */
 export async function fetchVideoChatMessages(
   youtubeVideoId: string,
   limit = 100,
@@ -154,6 +161,7 @@ export async function fetchVideoChatMessages(
     .select('id, youtube_video_id, user_id, body, created_at')
     .eq('youtube_video_id', youtubeVideoId)
     .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
   const rows = ((data ?? []) as RawRow[]).slice().reverse();

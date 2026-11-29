@@ -89,7 +89,12 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
         flowType: 'implicit',
       },
       realtime: {
-        params: { eventsPerSecond: 10 },
+        // 50/s (Phase 2): the supabase-js default of 10 queues —
+        // and visibly delays — inbound events under a burst (many
+        // simultaneous comments + presence syncs on one channel
+        // set), which read as "comments arrive late" on a busy
+        // live. Events still queue rather than drop above the cap.
+        params: { eventsPerSecond: 50 },
       },
     })
   : null;

@@ -252,6 +252,13 @@ export interface VideoCommentSubscriptionHandlers {
   onUpdate?: (comment: VideoComment) => void;
   /** A comment row was deleted; only the id is carried. */
   onDelete?: (commentId: string) => void;
+  /**
+   * Fires when the channel reaches SUBSCRIBED after having been
+   * subscribed before (socket reconnect / channel rejoin) — the
+   * gap-recovery hook. The FIRST subscribe does not fire it: the
+   * caller's initial load already covers that window.
+   */
+  onResubscribed?: () => void;
 }
 
 /**
@@ -311,7 +318,18 @@ export function subscribeToVideoComments(
       },
     );
   }
-  void channel.subscribe();
+  // Gap recovery (Phase 2): Realtime does not replay events missed
+  // while the socket was down, and a PWA tab can stay foregrounded
+  // through a network blip — without this, comments missed mid-watch
+  // only ever arrived on a foreground refetch or remount. Track the
+  // first SUBSCRIBED so only RE-subscriptions report (the session
+  // chat's onSubscribed contract).
+  let hasSubscribed = false;
+  void channel.subscribe((status) => {
+    if (status !== 'SUBSCRIBED') return;
+    if (hasSubscribed) handlers.onResubscribed?.();
+    hasSubscribed = true;
+  });
   return () => {
     // Teardown-safe, mirroring chatService.unsubscribeChat (audit P1).
     void (async () => {

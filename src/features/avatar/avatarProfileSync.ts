@@ -1,6 +1,8 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { avatarById } from '../../config/avatars';
 import { useAvatarStore } from './avatarStore';
+import { broadcastAvatarChange } from './profileBroadcast';
 
 /**
  * Server sync for the built-in avatar pick (user order, 29 Nov 2026 —
@@ -42,6 +44,15 @@ import { useAvatarStore } from './avatarStore';
  * unsupported and stops retrying for the app session. Nothing
  * crashes; the pick simply behaves as it did pre-0009 (this device
  * only) until the migration is pasted in.
+ *
+ * Phase 2 additions (29 Nov 2026): a successful push also (a)
+ * records the value in the persisted lastSynced baseline and
+ * (b) announces the change on the profileBroadcast channel so
+ * other devices patch the author's avatar in place. The baseline
+ * powers the reconcile in syncAvatarPickWithProfile: local pick ≠
+ * baseline ≠ profile value means a change never landed — re-push
+ * it on the next profile load (sign-in or foreground refresh)
+ * instead of adopting the stale server value over it.
  */
 
 let sessionUserId: string | null = null;
@@ -62,6 +73,79 @@ function normalise(value: string | null | undefined): string | null {
 }
 
 /**
+ * Last avatar value this device KNOWS the server holds for a user —
+ * recorded on every successful push and every server adoption, and
+ * PERSISTED (Phase 2 retry fix). The in-memory `serverKnown` dies
+ * with the page; before this record existed, a pick change whose
+ * push failed transiently while the profile already held an older
+ * pick had NO retry: the next fresh sign-in adopted the stale
+ * server value and silently reverted the user's pick (Phase 1
+ * profiles audit, RISK 2). The reconcile in
+ * syncAvatarPickWithProfile compares local pick / this record /
+ * profile value on every profile load (sign-in AND the foreground
+ * refresh AuthContext now runs) and re-pushes a local change that
+ * never landed. Keyed by user id: another account's record is
+ * never evidence about this account. Cleared on sign-out together
+ * with the device store, so a signed-out device carries no pick
+ * state into the next account at all.
+ */
+const LAST_SYNCED_KEY = 'hs.profile.avatar.synced.v1';
+
+interface LastSynced {
+  userId: string;
+  avatarId: string | null;
+}
+
+function parseLastSynced(raw: string | null): LastSynced | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { userId?: unknown; avatarId?: unknown };
+    if (typeof parsed.userId !== 'string' || !parsed.userId) return null;
+    const rawId = typeof parsed.avatarId === 'string' ? parsed.avatarId : null;
+    return {
+      userId: parsed.userId,
+      avatarId: avatarById(rawId) ? rawId : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Synchronous first read on web (AsyncStorage there IS localStorage
+ *  under the same key — the avatarStore pattern), so the reconcile
+ *  can run on the very first profile load of a PWA cold start. */
+function initialLastSyncedFromWeb(): LastSynced | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return parseLastSynced(window.localStorage.getItem(LAST_SYNCED_KEY));
+  } catch {
+    return null;
+  }
+}
+
+let lastSynced: LastSynced | null = initialLastSyncedFromWeb();
+
+// Native hydration: fill only if the web read found nothing and no
+// push/adoption has recorded a fresher value meanwhile.
+void AsyncStorage.getItem(LAST_SYNCED_KEY)
+  .then((raw) => {
+    if (!lastSynced) lastSynced = parseLastSynced(raw);
+  })
+  .catch(() => undefined);
+
+function recordLastSynced(userId: string, avatarId: string | null): void {
+  lastSynced = { userId, avatarId };
+  void AsyncStorage.setItem(LAST_SYNCED_KEY, JSON.stringify(lastSynced)).catch(
+    () => undefined,
+  );
+}
+
+function clearLastSynced(): void {
+  lastSynced = null;
+  void AsyncStorage.removeItem(LAST_SYNCED_KEY).catch(() => undefined);
+}
+
+/**
  * Push one pick value to the profile row (shared by the store
  * listener and the load-time backfill). `serverKnown` is set
  * optimistically BEFORE the write so a racing profile reload does
@@ -79,7 +163,17 @@ function pushPick(userId: string, next: string | null): void {
     .update({ avatar_id: next })
     .eq('id', userId)
     .then(({ error }) => {
-      if (!error) return;
+      if (!error) {
+        // The server now holds this value: record it as synced
+        // (the Phase 2 reconcile's baseline) and announce it so
+        // other devices patch the author's avatar in place on
+        // their already-loaded lists (profileBroadcast). The
+        // photo is untouched by a pick change, so the broadcast
+        // carries "no photo change" (null).
+        recordLastSynced(userId, next);
+        broadcastAvatarChange(userId, next, null);
+        return;
+      }
       if (/avatar_id/.test(error.message) && /does not exist|schema cache|column/i.test(error.message)) {
         columnUnsupported = true;
         return;
@@ -100,6 +194,24 @@ export function syncAvatarPickWithProfile(
   const freshSession = sessionUserId !== userId;
   sessionUserId = userId;
   const localPick = useAvatarStore.getState().avatarId;
+  if (
+    lastSynced &&
+    lastSynced.userId === userId &&
+    localPick !== lastSynced.avatarId &&
+    localPick !== serverValue
+  ) {
+    // RE-PUSH (Phase 2): this device changed its pick, the push
+    // failed transiently (lastSynced still holds the older value),
+    // and the profile still holds something else. The local change
+    // is the user's latest word — push it again instead of letting
+    // the branches below adopt the stale server value and silently
+    // revert the pick. Runs on every profile load, which includes
+    // the foreground refresh, so a failure heals without a restart.
+    // (If local == lastSynced and the profile differs, the profile
+    // changed on ANOTHER device and wins — the adopt branches.)
+    pushPick(userId, localPick);
+    return;
+  }
   if (
     serverValue === null &&
     serverKnown === null &&
@@ -122,6 +234,7 @@ export function syncAvatarPickWithProfile(
     // Profile wins for a fresh device/session (non-null here: the
     // null case was handled by the backfill branch above).
     serverKnown = serverValue;
+    recordLastSynced(userId, serverValue);
     if (localPick !== serverValue) {
       useAvatarStore.getState().setAvatarId(serverValue);
     }
@@ -130,6 +243,7 @@ export function syncAvatarPickWithProfile(
   if (serverValue !== serverKnown) {
     // The pick changed elsewhere (another device) — adopt it.
     serverKnown = serverValue;
+    recordLastSynced(userId, serverValue);
     if (useAvatarStore.getState().avatarId !== serverValue) {
       useAvatarStore.getState().setAvatarId(serverValue);
     }
@@ -141,6 +255,11 @@ export function resetAvatarPickSync(): void {
   sessionUserId = null;
   serverKnown = null;
   backfillUserId = null;
+  // The synced-record goes too (Phase 2): AuthContext clears the
+  // device store on sign-out, so no pick state of the old account
+  // may survive — a stale record could otherwise make the next
+  // sign-in "reconcile" the cleared store back over the profile.
+  clearLastSynced();
   // A new session gets a fresh chance at the column too: if the
   // migration landed after an earlier session marked it missing,
   // the next sign-in must retry (and the backfill then heals the

@@ -19,6 +19,8 @@ import {
   resetAvatarPickSync,
   syncAvatarPickWithProfile,
 } from '../avatar/avatarProfileSync';
+import { useAvatarStore } from '../avatar/avatarStore';
+import { AppState } from 'react-native';
 import type { Profile } from '../../types/database';
 
 /**
@@ -213,6 +215,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setProfile(null);
         resetAvatarPickSync();
+        // Sign-out hygiene (Phase 2, profiles audit RISK 1): the
+        // device avatar store must NOT keep the departing account's
+        // pick. It used to survive sign-out in device storage, and
+        // the NEXT account signing in on this device — with a null
+        // profile pick — hit the backfill branch and had the
+        // previous account's avatar pushed into THEIR profile.
+        // resetAvatarPickSync() runs first so the store listener
+        // sees no session user and does not push this null anywhere.
+        if (event === 'SIGNED_OUT') {
+          useAvatarStore.getState().setAvatarId(null);
+        }
       }
       setLoading(false);
       if (next) cleanAuthParamsFromUrl();
@@ -249,12 +262,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setProfile(null);
       profileForUser.current = null;
       resetAvatarPickSync();
+      // Same sign-out hygiene as the SIGNED_OUT listener branch —
+      // here too, for the path where supabase.auth.signOut() threw
+      // and no event may follow. Order matters (see there).
+      useAvatarStore.getState().setAvatarId(null);
     }
   }, []);
 
   const refreshProfile = useCallback(async () => {
     if (session?.user) await loadProfile(session.user);
   }, [loadProfile, session]);
+
+  // Foreground reconcile (Phase 2): returning to the app re-runs
+  // the profile load, which is what drives avatarProfileSync's
+  // reconcile — a pick change whose push failed transiently while
+  // the app was backgrounded (or on another surface) is re-pushed
+  // here instead of waiting for a full sign-in. loadProfile is a
+  // no-op when nobody is signed in (refreshProfile guards on the
+  // session), so a guest foreground costs nothing.
+  const refreshProfileRef = useRef(refreshProfile);
+  useEffect(() => {
+    refreshProfileRef.current = refreshProfile;
+  }, [refreshProfile]);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshProfileRef.current();
+    });
+    return () => sub.remove();
+  }, []);
 
   const value = useMemo<AuthState>(
     () => ({

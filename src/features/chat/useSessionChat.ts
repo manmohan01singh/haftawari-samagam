@@ -6,6 +6,7 @@ import { extractMetadataProfile } from '../auth/profileSync';
 import type { ChatMessage } from '../../types/database';
 import * as chatService from './chatService';
 import type { ChatAuthor, ChatMessageWithAuthor } from './types';
+import { subscribeAvatarChanges } from '../avatar/profileBroadcast';
 
 /** The signed-in user as chat needs them. */
 export interface ChatUser {
@@ -423,6 +424,34 @@ export function useSessionChat(
       if (channel) void chatService.unsubscribeChat(channel);
     };
   }, [sessionId, canRead, mergeMessage, resolveAuthors, pageSize]);
+
+  // ── DP changes: patch known authors in place (Phase 2) ──────────
+  // A participant who changes their avatar pick mid-session is
+  // re-rendered on every already-loaded message from them — the
+  // authors map is the single attachment point for every row, so
+  // patching it moves the whole list with no refetch. Only KNOWN
+  // authors are patched: an unknown id must stay absent from the
+  // map so resolveAuthors still fetches its real name/avatar when
+  // its first message renders. A null avatarUrl in the event means
+  // "no photo change" — the known photo stands.
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    return subscribeAvatarChanges((change) => {
+      setAuthors((prev) => {
+        const info = prev[change.userId];
+        if (!info) return prev;
+        if (info.avatarId === change.avatarId && change.avatarUrl === null) return prev;
+        return {
+          ...prev,
+          [change.userId]: {
+            ...info,
+            avatarId: change.avatarId,
+            avatarUrl: change.avatarUrl ?? info.avatarUrl,
+          },
+        };
+      });
+    });
+  }, []);
 
   // ── Pagination: walk backwards from the oldest loaded message ────
   const loadMore = useCallback(() => {
