@@ -356,6 +356,7 @@ export function SessionsListScreen({ navigation, route }: Props) {
       ListEmptyComponent={
         liveOnly ? (
           <EmptyState
+            plush="mic"
             title="No live Samagam right now"
             message="No Samagam Session is NOW PLAYING at the moment. Scheduled Samagams appear here as UPCOMING and start playing for everyone together at their scheduled time."
             actionLabel="View all sessions"
@@ -363,6 +364,7 @@ export function SessionsListScreen({ navigation, route }: Props) {
           />
         ) : (
           <EmptyState
+            plush="tabla"
             title="No Samagams scheduled"
             message="Samagam Sessions are scheduled group playbacks of recordings — everyone watches together, starting at the same position. When one is scheduled it will appear here as UPCOMING, then NOW PLAYING while it runs. Until then, you can watch any recording from the home feed."
             actionLabel="Browse recordings"

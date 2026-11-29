@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
+import { PlushIcon, type PlushIconName } from '../ui/PlushIcon';
 
 interface EmptyStateProps {
   title: string;
@@ -9,17 +10,24 @@ interface EmptyStateProps {
    * signed-out state with no action on screen is a dead end. */
   actionLabel?: string;
   onAction?: () => void;
+  /** Optional plush artwork above the title (Phase 4 icon set). */
+  plush?: PlushIconName;
 }
 
 /**
  * Honest empty state. Every list screen renders this when the backend
  * returns nothing (or is not configured yet) — never placeholder content.
  */
-export function EmptyState({ title, message, actionLabel, onAction }: EmptyStateProps) {
+export function EmptyState({ title, message, actionLabel, onAction, plush }: EmptyStateProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   return (
     <View style={styles.container}>
+      {plush ? (
+        <View style={styles.plushWrap}>
+          <PlushIcon name={plush} size={88} />
+        </View>
+      ) : null}
       <Text style={styles.title}>{title}</Text>
       {message ? <Text style={styles.message}>{message}</Text> : null}
       {actionLabel && onAction ? (
@@ -42,6 +50,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     // box over it).
     backgroundColor: 'transparent',
   },
+  plushWrap: { marginBottom: spacing.lg },
   title: {
     ...typography.sectionTitle,
     color: colors.text,
