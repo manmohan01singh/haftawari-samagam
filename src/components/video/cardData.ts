@@ -36,6 +36,15 @@ export interface CardVideoData {
   /** Real metadata line ("▷ 12K · 21 hr ago", "591 watching", a date…). */
   metaLine: string;
   channelAvatarUrl: string | null;
+  /**
+   * The app session id when this card IS a Samagam session (live or
+   * upcoming); unset for ordinary videos. A live session card uses it
+   * to OBSERVE the session's real watching count for its meta line —
+   * observing never joins, so the card never counts itself.
+   */
+  sessionId?: string | null;
+  /** Scheduled start (epoch ms) of a session card — the real "Started … ago". */
+  sessionStartAtMs?: number | null;
   /** Real YouTube video id (share / watch URLs are built from it). NULL for hosted rows (migration 0005) — they have no YouTube id and no YouTube URL may be built for them. */
   youtubeVideoId: string | null;
   /** Real channel id that published the video (avatar tap target). */

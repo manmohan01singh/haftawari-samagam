@@ -5,6 +5,7 @@ import { formatDuration } from '../../../components/video/VideoCard';
 import { formatDateLine, listThumbnailUrl } from '../../../components/video/cardData';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { SessionStatus } from '../../../types/database';
+import { useWatchingCount } from '../../presence/useWatchingCount';
 import { formatCountdown, formatSessionDateTime, formatStartedAgo, formatStreamedAgo } from '../format';
 import type { SessionWithVideo } from '../sessionService';
 import { SessionStatusBadge } from './SessionStatusBadge';
@@ -15,6 +16,12 @@ interface SessionCardProps {
   effectiveStatus: Exclude<SessionStatus, 'cancelled'>;
   nowMs: number;
   onPress?: (sessionId: string) => void;
+  /**
+   * The local viewer's userId when signed in, forwarded to the
+   * NOW PLAYING card's presence OBSERVER (never tracked — it only
+   * lets a later real join reuse the observer's channel).
+   */
+  presenceKeyHint?: string | null;
 }
 
 /**
@@ -22,10 +29,19 @@ interface SessionCardProps {
  * (radius 12), status badge bottom-right, 2-line title, one grey
  * schedule line. All text comes from the real session + video rows.
  */
-export const SessionCard = memo(function SessionCard({ item, effectiveStatus, nowMs, onPress }: SessionCardProps) {
+export const SessionCard = memo(function SessionCard({ item, effectiveStatus, nowMs, onPress, presenceKeyHint }: SessionCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { session, video } = item;
+  // NOW PLAYING cards show the REAL watching count (user, 29 Nov
+  // 2026: the count must be on the card, not only inside the
+  // session). Observed via presence WITHOUT joining — this card
+  // never counts itself. Null until the first sync, and only ever
+  // subscribed while the card's session is actually playing.
+  const watchingCount = useWatchingCount(
+    effectiveStatus === 'now_playing' ? session.id : null,
+    presenceKeyHint,
+  );
   const title = session.title?.trim() || video?.title?.trim() || 'Samagam';
   // List-sized thumbnail (hqdefault) — the stored URL is the full-res
   // original and was being loaded for every card in the list.
@@ -47,7 +63,9 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
 
   const scheduleLine =
     effectiveStatus === 'now_playing'
-      ? formatStartedAgo(session.scheduled_start_at, nowMs)
+      ? watchingCount != null
+        ? `${watchingCount} watching · ${formatStartedAgo(session.scheduled_start_at, nowMs)}`
+        : formatStartedAgo(session.scheduled_start_at, nowMs)
       : effectiveStatus === 'upcoming'
         ? `${formatSessionDateTime(session.scheduled_start_at)} · ${formatCountdown(session.scheduled_start_at, nowMs)}`
         : effectiveStatus === 'completed'

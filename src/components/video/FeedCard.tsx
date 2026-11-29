@@ -6,6 +6,7 @@ import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColo
 import { formatDuration } from './VideoCard';
 import { ICON_HIT_SLOP } from '../../lib/touch';
 import type { CardVideoData } from './cardData';
+import { LiveWatchingMetaText } from '../../features/presence/WatchingCount';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { IkOnkarMark } from '../layout/IkOnkarMark';
 
@@ -37,6 +38,13 @@ interface FeedCardProps {
    * engagement-row kebab opens a CardActionSheet with these actions
    * instead of falling back to opening the recording. */
   menuActions?: CardMenuAction[];
+  /**
+   * The local viewer's userId when signed in, forwarded to a live
+   * session card's presence OBSERVER (never tracked — it only lets a
+   * later real join of the same session reuse the observer's
+   * channel). See features/presence/useWatchingCount.
+   */
+  presenceKeyHint?: string | null;
 }
 
 /**
@@ -58,6 +66,7 @@ export const FeedCard = memo(function FeedCard({
   variant = 'feed',
   onChannelPress,
   menuActions,
+  presenceKeyHint,
 }: FeedCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -233,7 +242,21 @@ export const FeedCard = memo(function FeedCard({
             <Text style={styles.handle} numberOfLines={1} ellipsizeMode="tail">
               {data.channelLine}
             </Text>
-            {data.metaLine ? (
+            {data.nowPlayingSession && data.sessionId ? (
+              // A live Samagam session card shows the REAL watching
+              // count (user, 29 Nov 2026: the count must be on the
+              // card, not only inside the session) — observed, never
+              // joined, so the card itself is never counted. Until
+              // the first sync it renders the card's plain meta line
+              // in the same slot, so the layout never jumps.
+              <LiveWatchingMetaText
+                sessionId={data.sessionId}
+                presenceKeyHint={presenceKeyHint}
+                startedAtMs={data.sessionStartAtMs ?? null}
+                fallback={data.metaLine}
+                style={styles.meta}
+              />
+            ) : data.metaLine ? (
               <Text style={styles.meta} numberOfLines={1} ellipsizeMode="tail">
                 {data.metaLine}
               </Text>

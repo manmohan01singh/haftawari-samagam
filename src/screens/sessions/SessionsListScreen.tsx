@@ -22,6 +22,7 @@ import {
   type SessionWithVideo,
 } from '../../features/sessions/sessionService';
 import { deriveStatus } from '../../features/sessions/stateMachine';
+import { useAuth } from '../../features/auth';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import { useDockInset } from '../../features/playback/useDockInset';
 import type { RootStackParamList } from '../../navigation/types';
@@ -73,6 +74,12 @@ export function SessionsListScreen({ navigation, route }: Props) {
   // value (or none) means the full, unfiltered list; an unexpected
   // param must never crash or blank this screen.
   const liveOnly = route.params?.filter === 'live';
+  // Presence key hint for the NOW PLAYING cards' count OBSERVERS
+  // (never tracked — see useWatchingCount): the signed-in viewer's
+  // own id, so opening a session from here reuses the channel the
+  // card already opened.
+  const { user } = useAuth();
+  const presenceKeyHint = user?.id ?? null;
   // 15s tick: labels on this screen are minute-granularity, but the
   // UPCOMING → NOW PLAYING flip itself must be SEEN by a user sitting
   // on this screen — the derived sections below re-compute from this
@@ -225,9 +232,10 @@ export function SessionsListScreen({ navigation, route }: Props) {
         effectiveStatus={section.status}
         nowMs={nowMinute}
         onPress={handlePressSession}
+        presenceKeyHint={presenceKeyHint}
       />
     ),
-    [nowMinute, handlePressSession],
+    [nowMinute, handlePressSession, presenceKeyHint],
   );
 
   const renderSectionFooter = useCallback(

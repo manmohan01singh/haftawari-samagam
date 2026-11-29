@@ -229,6 +229,11 @@ export function HomeScreen({ navigation }: Props) {
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { user, profile } = useAuth();
+  // Presence key hint for the live session cards' count OBSERVERS:
+  // the signed-in viewer's own id (guests pass null). Observers are
+  // never tracked — the hint only lets a later real join of the same
+  // session reuse the observer's channel. See useWatchingCount.
+  const presenceKeyHint = user?.id ?? null;
   // QA 89: tapping the Home tab while already on Home scrolls the
   // feed back to the top (useScrollToTop hooks the tab re-press).
   const feedRef = useRef<FlatList<HomeFeedItem>>(null);
@@ -416,6 +421,7 @@ export function HomeScreen({ navigation }: Props) {
       thumbnailUrl: string | null;
       channelTitle: string | null;
       channelId: string | null;
+      startAtMs: number;
     }[]
   >([]);
   const sessionsCheckRef = useRef<(() => Promise<void>) | null>(null);
@@ -480,6 +486,7 @@ export function HomeScreen({ navigation }: Props) {
             ),
             channelTitle: row.session.channel_title ?? row.video?.channel_title ?? null,
             channelId: row.session.channel_id ?? row.video?.channel_id ?? null,
+            startAtMs: Date.parse(row.session.scheduled_start_at),
           })),
         );
         setLiveSession(
@@ -884,6 +891,10 @@ export function HomeScreen({ navigation }: Props) {
           durationSeconds: null,
           broadcastState: 'none',
           nowPlayingSession: true,
+          // The card OBSERVES this session's real watching count for
+          // its meta line (sessionId + real start for "Started … ago").
+          sessionId: s.id,
+          sessionStartAtMs: s.startAtMs,
           channelLine: s.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji',
           metaLine: 'Samagam Session',
           channelAvatarUrl: isOfficial ? avatarUrl : null,
@@ -1131,6 +1142,7 @@ export function HomeScreen({ navigation }: Props) {
                 <FeedCard
                   key={card.key}
                   data={card}
+                  presenceKeyHint={presenceKeyHint}
                   onPress={() =>
                     navigation.navigate('SessionWatch', { sessionId: card.key.replace('session-', '') })
                   }
@@ -1152,7 +1164,7 @@ export function HomeScreen({ navigation }: Props) {
           {columns > 1 ? feedStrip : null}
         </View>
       ) : undefined,
-    [sessionCardsData, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, channel],
+    [sessionCardsData, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, channel, presenceKeyHint],
   );
 
   const initial = profile?.display_name?.charAt(0)?.toUpperCase() ?? user?.email?.charAt(0)?.toUpperCase() ?? null;

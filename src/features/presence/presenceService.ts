@@ -52,6 +52,29 @@ import type { PresenceMember, PresenceSnapshot } from './types';
  *     re-registers before the teardown step runs and the channel —
  *     and its tracked entry — survives untouched; the join step then
  *     only re-tracks the refreshed payload.
+ *
+ * ── Observers (live-card counts) ───────────────────────────────────
+ *
+ * `observePresence` registers a subscriber on the SAME registry
+ * channel WITHOUT tracking: a Home / Sessions-list card can show the
+ * real "X watching" for a live session without counting itself. An
+ * observer never touches `entry.me`, so it can never inflate the
+ * count. If the observer is first, it creates the channel untracked —
+ * keyed by the caller's key hint when one is given (a signed-in
+ * viewer passes their own userId: the very key their later
+ * joinPresence will use, so opening the session reuses the channel
+ * and only adds tracking). Without a hint the channel is created
+ * under a throwaway `observer-…` key; a later join with a real
+ * identity key takes the registry's normal key-mismatch path
+ * (teardown, then a fresh channel) — an observer-created channel can
+ * never poison a join.
+ *
+ * A joined leave while observers remain must still UNTRACK: the
+ * viewer who went back to Home is no longer watching, and leaving
+ * their entry in the count would be a fabricated viewer. The queued
+ * settle step (`settleAfterJoinLeave`) removes the tracked entry but
+ * keeps the channel alive for the observers; full teardown still
+ * waits for the last subscriber of either kind.
  */
 
 /** Opaque token for one join; hand it back to `leavePresence`. */
@@ -61,6 +84,12 @@ export interface PresenceHandle {
 
 interface Subscriber {
   onSync: (snapshot: PresenceSnapshot) => void;
+  /**
+   * The userId this subscriber JOINED (tracked) with, or null for an
+   * observer. Observers receive snapshots but are never tracked, so
+   * they never appear in the count they display.
+   */
+  joinedKey: string | null;
 }
 
 interface SessionEntry {
@@ -142,16 +171,18 @@ async function teardownChannel(entry: SessionEntry): Promise<void> {
   }
 }
 
-function createChannel(entry: SessionEntry, me: PresenceMember): void {
+function createChannel(entry: SessionEntry, key: string): void {
   const supabase = requireSupabase();
   // Callbacks are attached exactly once, here, before subscribe() —
   // the only place `.on()` is ever called on a presence channel.
+  // The tracked payload is NOT set here: join steps assign
+  // `entry.me` before creating, observer steps leave it null so the
+  // subscribe callback below tracks nothing for them.
   const channel = supabase.channel(topicFor(entry.sessionId), {
-    config: { presence: { key: me.userId } },
+    config: { presence: { key } },
   });
   entry.channel = channel;
-  entry.key = me.userId;
-  entry.me = me;
+  entry.key = key;
   entry.subscribed = false;
   channel
     .on('presence', { event: 'sync' }, () => emit(entry))
@@ -201,14 +232,48 @@ async function ensureChannel(entry: SessionEntry, me: PresenceMember): Promise<v
       }
     }
     // A late-joining surface gets the current count immediately
-    // instead of waiting for the next presence event.
-    emit(entry);
+    // instead of waiting for the next presence event — but only
+    // once the channel has actually synced; before SUBSCRIBED the
+    // local state is empty and emitting it would flash a false 0
+    // (the SUBSCRIBED callback emits the real state when it lands).
+    if (entry.subscribed) emit(entry);
     return;
   }
   if (entry.channel) {
     await teardownChannel(entry);
   }
-  createChannel(entry, me);
+  // Assign the payload BEFORE creation so a fast SUBSCRIBED callback
+  // tracks this identity, never a stale one.
+  entry.me = me;
+  createChannel(entry, me.userId);
+}
+
+/**
+ * Queued observe step: make sure a channel exists for the observers
+ * WITHOUT tracking anyone. An existing channel (joined or observed)
+ * is reused as-is — its key is irrelevant to a subscriber that never
+ * tracks. A fresh channel is created under `keyHint` when given (the
+ * local viewer's own userId, so their later join reuses this very
+ * channel and only adds tracking), else under a throwaway
+ * `observer-…` key that a later real join replaces through the
+ * normal key-mismatch teardown in `ensureChannel`.
+ */
+async function ensureObservedChannel(
+  entry: SessionEntry,
+  keyHint: string | null,
+): Promise<void> {
+  if (entry.channel) {
+    // A late observer on a live channel gets the current count
+    // immediately instead of waiting for the next presence event.
+    // While the channel is still connecting, the SUBSCRIBED callback
+    // emits — never report a not-yet-synced state as "0 watching".
+    if (entry.subscribed) emit(entry);
+    return;
+  }
+  createChannel(
+    entry,
+    keyHint ?? `observer-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`,
+  );
 }
 
 /**
@@ -231,11 +296,40 @@ async function teardownIfIdle(entry: SessionEntry): Promise<void> {
   }
 }
 
-export function joinPresence(
-  sessionId: string,
-  me: PresenceMember,
-  onSync: (snapshot: PresenceSnapshot) => void,
-): PresenceHandle {
+/**
+ * Queued settle step for a JOINED leave. Runs after the subscriber
+ * has been removed synchronously; decides by the state at execution
+ * time:
+ *
+ *   - A same-identity join re-registered meanwhile (same-commit
+ *     cleanup→effect, StrictMode): stand down — its ensure step
+ *     refreshes the tracked payload.
+ *   - The tracked entry was this identity's and no joined subscriber
+ *     for it remains: clear it and untrack, even when observers keep
+ *     the channel alive. A viewer who left the session page must not
+ *     linger in the count the cards display.
+ *   - Finally, the ordinary idle teardown: if NO subscribers of any
+ *     kind remain, the channel is removed as before.
+ */
+async function settleAfterJoinLeave(entry: SessionEntry, key: string): Promise<void> {
+  for (const subscriber of entry.subscribers) {
+    if (subscriber.joinedKey === key) return;
+  }
+  if (entry.me?.userId === key) {
+    entry.me = null;
+    if (entry.channel && entry.subscribers.size > 0) {
+      try {
+        await entry.channel.untrack();
+      } catch {
+        // Best-effort — presence expiry on disconnect is the backstop,
+        // and the leave sync re-emits the corrected count regardless.
+      }
+    }
+  }
+  await teardownIfIdle(entry);
+}
+
+function getOrCreateEntry(sessionId: string): SessionEntry {
   let entry = registry.get(sessionId);
   if (!entry) {
     entry = {
@@ -249,7 +343,16 @@ export function joinPresence(
     };
     registry.set(sessionId, entry);
   }
-  const subscriber: Subscriber = { onSync };
+  return entry;
+}
+
+export function joinPresence(
+  sessionId: string,
+  me: PresenceMember,
+  onSync: (snapshot: PresenceSnapshot) => void,
+): PresenceHandle {
+  const entry = getOrCreateEntry(sessionId);
+  const subscriber: Subscriber = { onSync, joinedKey: me.userId };
   // Added synchronously, before any queued step can run: a pending
   // last-leave teardown for this session sees the new subscriber when
   // it executes and stands down.
@@ -261,6 +364,39 @@ export function joinPresence(
   return handle;
 }
 
+/**
+ * Observe a session's REAL watching count WITHOUT joining it: the
+ * subscriber receives the flattened presence count on every
+ * sync/join/leave but is never tracked, so a card displaying the
+ * count never inflates it. Hand the returned handle to
+ * `leavePresence` to stop observing.
+ *
+ * `keyHint` — pass the local viewer's own userId when known (a
+ * signed-in member). It is used ONLY as the channel's presence key
+ * if this observer has to create the channel, so a later
+ * `joinPresence` by the same viewer reuses the channel and merely
+ * starts tracking. It never causes anything to be tracked by itself.
+ */
+export function observePresence(
+  sessionId: string,
+  onCount: (participantCount: number) => void,
+  keyHint?: string | null,
+): PresenceHandle {
+  const entry = getOrCreateEntry(sessionId);
+  const subscriber: Subscriber = {
+    onSync: (snapshot) => onCount(snapshot.participantCount),
+    joinedKey: null,
+  };
+  // Synchronous registration, exactly like a join: a pending
+  // last-leave teardown sees this observer and stands down.
+  entry.subscribers.add(subscriber);
+  const handle: PresenceHandle = { sessionId };
+  joins.set(handle, { entry, subscriber });
+  const observedEntry = entry;
+  enqueue(observedEntry, () => ensureObservedChannel(observedEntry, keyHint ?? null));
+  return handle;
+}
+
 export async function leavePresence(handle: PresenceHandle): Promise<void> {
   const record = joins.get(handle);
   // Idempotent: an effect cleanup and the pagehide handler can both
@@ -269,6 +405,18 @@ export async function leavePresence(handle: PresenceHandle): Promise<void> {
   joins.delete(handle);
   const { entry, subscriber } = record;
   entry.subscribers.delete(subscriber);
+  if (subscriber.joinedKey != null) {
+    // A JOINED leave must release the tracked entry even when
+    // observers keep the channel alive — see settleAfterJoinLeave.
+    // The step re-checks at execution time, so a same-commit re-join
+    // (which re-registers synchronously before queued steps run) is
+    // never untracked by mistake.
+    const key = subscriber.joinedKey;
+    enqueue(entry, () => settleAfterJoinLeave(entry, key));
+    await entry.queue;
+    return;
+  }
+  // Observer leave: only the last-subscriber teardown applies.
   if (entry.subscribers.size > 0) return;
   enqueue(entry, () => teardownIfIdle(entry));
   await entry.queue;
