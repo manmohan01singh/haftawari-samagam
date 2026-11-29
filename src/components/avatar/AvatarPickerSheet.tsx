@@ -38,8 +38,9 @@ const GENDERS: { value: AvatarGender; label: string }[] = [
  * the device (useAvatarStore) and takes effect everywhere the
  * user's own avatar is shown the moment the sheet closes.
  *
- * Only the avatars in src/config/avatars.ts exist here — the two
- * the user hand-picked. Nothing is uploaded and no profile row is
+ * Only the avatars in src/config/avatars.ts exist here — every
+ * one of them hand-picked or sent by the user himself. Nothing is
+ * uploaded and no profile row is
  * touched: the built-in pick never overwrites the member's real
  * photo on the backend, it only decides what this device shows.
  */
@@ -150,6 +151,7 @@ export function AvatarPickerSheet({ visible, onClose }: AvatarPickerSheetProps) 
 
           {/* Swipeable avatar row for the chosen side */}
           <ScrollView
+            key={gender}
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.rowContent}
