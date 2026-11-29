@@ -6,7 +6,6 @@ import {
   FlatList,
   Modal,
   PanResponder,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -29,11 +28,6 @@ import { shareContent, shareFeedback } from '../../lib/share';
 import { FeedCard } from '../../components/video/FeedCard';
 import { YouTubePlayer, type YouTubePlayerHandle } from '../../components/video/YouTubePlayer';
 import { HostedWatchPlayer, type HostedPlayerHandle } from '../../components/video/HostedWatchPlayer';
-import {
-  minimizeDragScale,
-  minimizeDragTranslateY,
-  useMinimizeDragResponder,
-} from '../../features/playback/minimizeDrag';
 import {
   apiCardData,
   supabaseCardData,
@@ -208,56 +202,13 @@ export function WatchScreen({ route, navigation }: Props) {
       }),
     [minimizeAndLeave],
   );
-  // Drag-down-to-minimize ON THE VIDEO (user order, 29 Nov 2026):
-  // the player area itself now drags — the shared minimizeDrag
-  // value moves this screen's slot (poster / rescue / in-screen
-  // session player) and, for a plain watch, PlaybackHost's real
-  // player in lockstep; past the threshold the release hands off
-  // through minimizeAndLeave, exactly like the sheet drag and the
-  // chevron. Native: the wrap claims only unambiguous downward
-  // drags in the move-capture phase, so taps keep reaching the
-  // player. Web: a plain watch's gesture lives in PlaybackHost
-  // (its player covers this slot); the in-screen SESSION player
-  // gets the capture layer below instead, with taps forwarded to
-  // its own play/pause.
-  const [playerDragging, setPlayerDragging] = useState(false);
-  const playerDragPan = useMinimizeDragResponder({
-    onDragStart: () => setPlayerDragging(true),
-    onDragEnd: () => setPlayerDragging(false),
-    onMinimize: minimizeAndLeave,
-  });
+  // The drag-down-on-the-video minimize gesture that lived here
+  // was removed on the user's order (29 Nov 2026): docking now
+  // happens ONLY via Back (minimizeAndLeave / the beforeRemove
+  // path). The in-screen session player's refs remain — they are
+  // its transport handles.
   const sessionYtRef = useRef<YouTubePlayerHandle>(null);
   const sessionHostedRef = useRef<HostedPlayerHandle>(null);
-  const [sessionPlayerPlaying, setSessionPlayerPlaying] = useState(false);
-  // True once the in-screen session player has reported ANY
-  // transport state — i. the embed is alive. The web capture
-  // layer waits for it, so the loading facade and the
-  // stuck-recovery button are never covered.
-  const [sessionPlayerLive, setSessionPlayerLive] = useState(false);
-  const noteSessionPlayerState = useCallback((playing: boolean) => {
-    setSessionPlayerLive(true);
-    setSessionPlayerPlaying(playing);
-  }, []);
-  const playerDragWebPan = useMinimizeDragResponder(
-    {
-      onDragStart: () => setPlayerDragging(true),
-      onDragEnd: () => setPlayerDragging(false),
-      onMinimize: minimizeAndLeave,
-      // A tap on the web capture layer toggles the in-screen
-      // session player's play/pause — what a tap there does
-      // inside the embed.
-      onTap: () => {
-        if (sessionHostedRef.current) {
-          if (sessionPlayerPlaying) sessionHostedRef.current.pause();
-          else sessionHostedRef.current.play();
-        } else if (sessionYtRef.current) {
-          if (sessionPlayerPlaying) sessionYtRef.current.pause();
-          else sessionYtRef.current.play();
-        }
-      },
-    },
-    { claimOnStart: true },
-  );
   // Real sangat count for a session watch: Supabase Realtime Presence
   // on the session's room (same service SessionWatchScreen uses).
   // Only signed-in viewers can be tracked, so signed-out watches show
@@ -1323,15 +1274,7 @@ export function WatchScreen({ route, navigation }: Props) {
         mini && styles.playerWrapMini,
         !mini && { marginTop: insets.top },
         wideTheatre && !mini ? styles.playerWrapWide : null,
-        // Drag-down-to-minimize: the shared drag value moves the
-        // whole player block with the finger (identity at rest).
-        !mini
-          ? { transform: [{ translateY: minimizeDragTranslateY }, { scale: minimizeDragScale }] }
-          : null,
       ]}
-      {...(Platform.OS !== 'web' && !mini && (persistent || playerReady)
-        ? playerDragPan.panHandlers
-        : {})}
     >
       {/* The player box is in the SAME tree position in both modes —
           only its style changes (full 16:9 ↔ 106px mini thumb). The
@@ -1346,7 +1289,6 @@ export function WatchScreen({ route, navigation }: Props) {
         ref={persistent ? slotRef : undefined}
         onLayout={persistent ? measureSlot : undefined}
         style={[styles.playerBox, mini && styles.playerBoxMini]}
-        pointerEvents={playerDragging ? 'none' : 'auto'}
       >
         {persistent ? (
           rescueActive && resolved.youtubeVideoId ? (
@@ -1384,14 +1326,12 @@ export function WatchScreen({ route, navigation }: Props) {
               videoId={resolved.row.id}
               thumbnailUrl={resolved.thumbnailUrl}
               title={resolved.title}
-              onPlayingChange={noteSessionPlayerState}
             />
           ) : resolved.youtubeVideoId ? (
             <YouTubePlayer
               ref={sessionYtRef}
               youtubeVideoId={resolved.youtubeVideoId}
               facadeDeadlineMs={8000}
-              onPlayingChange={noteSessionPlayerState}
             />
           ) : (
             <View style={styles.playerThumb} />
@@ -1413,16 +1353,6 @@ export function WatchScreen({ route, navigation }: Props) {
             </View>
           </>
         )}
-        {!persistent && !mini && playerReady && Platform.OS === 'web' && sessionPlayerLive ? (
-          // Web drag-capture layer for the in-screen SESSION
-          // player (a plain watch's web gesture lives in
-          // PlaybackHost): top zone only — the embed's bottom
-          // control strip stays directly tappable, a tap on the
-          // layer toggles play/pause, and the layer waits until
-          // the player reports a transport state so the facade /
-          // stuck-recovery button are never covered.
-          <View style={styles.dragLayer} {...playerDragWebPan.panHandlers} />
-        ) : null}
       </View>
       {mini ? (
         <>
@@ -2268,16 +2198,6 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   listContent: { width: '100%', maxWidth: 1100, alignSelf: 'center' },
   headerWrap: { position: 'relative' },
   playerThumb: { width: '100%', height: '100%', backgroundColor: colors.playerBackground },
-  // Web drag-capture layer over the in-screen session player: top
-  // zone only, so the embed's bottom control strip (seek,
-  // play/pause, fullscreen) keeps receiving its own taps.
-  dragLayer: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: '72%',
-  },
   // Back control: the shared BackButton (Phase 9) in the sheet's
   // header zone, above the title — a plain dark arrow on white, 48dp
   // target; its -12 margin + centred glyph put the icon's left edge

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, type RefObjec
 import {
   Animated,
   PanResponder,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -28,11 +27,6 @@ import {
   unregisterSessionPlayer,
 } from '../../features/playback/playerBridge';
 import { persistDockPosition, usePlaybackStore } from '../../features/playback/playbackStore';
-import {
-  minimizeDragScale,
-  minimizeDragTranslateY,
-  useMinimizeDragResponder,
-} from '../../features/playback/minimizeDrag';
 import { serverClock } from '../../features/sessions/serverClock';
 import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
@@ -51,19 +45,20 @@ import type { RootStackParamList } from '../../navigation/types';
  *   page's measured slot (store.slotRect), so it looks and behaves
  *   exactly as the in-screen player always did — but it is not
  *   inside the screen.
- * - mode 'mini', YouTube: the embed keeps a 200×113 stage (its
- *   player UI needs the viewport, and the stage is the exact 16:9
- *   picture box), scaled into a slim 104×59 window in a 64-tall
- *   DOCK strip above the bottom nav — YouTube-miniplayer
+ * - mode 'mini', YouTube: the dock is a slim 104×59 window in a
+ *   64-tall DOCK strip above the bottom nav — YouTube-miniplayer
  *   proportions, picture edge-to-edge, title + channel beside the
  *   picture, play/pause and close as real buttons in the strip,
  *   tap the picture or the title to expand back to Watch. (The
  *   earlier 200-wide window in a 129 strip, with a black shade
  *   over the picture, was the user's "boht broad, black shadow
- *   and lines" complaint, 28 Nov 2026.) On routes where the mini
- *   must not show (a session watch, admin, auth) the embed parks
- *   at 356×200 off-screen instead — and the park-pause effect
- *   pauses it there; a parked player never plays invisibly.
+ *   and lines" complaint, 28 Nov 2026.) The picture in the window
+ *   is the FULL-SIZE stage, transform-scaled down — see CONSTANT
+ *   STAGE below; the iframe's layout box never changes size. On
+ *   routes where the mini must not show (a session watch, admin,
+ *   auth) the embed parks off-screen at that same stage size —
+ *   and the park-pause effect pauses it there; a parked player
+ *   never plays invisibly.
  * - mode 'mini', hosted: expo-video has no minimum size, so the
  *   real video shrinks into a small floating view (bottom-right)
  *   with expand/close — a true picture mini.
@@ -138,7 +133,6 @@ export function PlaybackHost({
   // hosted is the hosted player. Every pause/play/seek the host
   // performs goes through here so no code path can address a
   // second, stale instance.
-  const isSessionYouTube = item?.kind === 'youtube' && item?.sessionId != null;
   const playActivePlayer = useCallback(() => {
     if (!item) return;
     if (item.kind === 'hosted') hostedRef.current?.play();
@@ -225,55 +219,29 @@ export function PlaybackHost({
     [miniDrag, miniOffset, windowWidth, windowHeight, insets.bottom, insets.top],
   );
 
-  // Drag-down-to-minimize on the FULL player (user order, 29 Nov
-  // 2026): a downward drag on the video follows the finger (the
-  // shared minimizeDrag value also transforms the Watch screen's
-  // slot, so poster/rescue travel with the real player) and past
-  // the threshold it hands off to the dock — the same minimize +
-  // leave the Watch screen's own affordances perform. Native
-  // claims the drag in the move-capture phase from this container
-  // (the player's ancestor), so taps keep reaching the player;
-  // web cannot hear anything over an iframe, so a capture layer
-  // (rendered below, top zone only — the embed's bottom control
-  // strip stays directly tappable) takes the touch from the
-  // start and forwards taps to the play/pause toggle. The layer
-  // only mounts once the player has reported ready, so the
-  // loading facade and the stuck-recovery button are never
-  // covered.
-  const [fullDragging, setFullDragging] = useState(false);
-  const [fullReadyKey, setFullReadyKey] = useState<string | null>(null);
-  const leaveWatchToMini = useCallback(() => {
-    usePlaybackStore.getState().minimize();
-    const nav = navigationRef.current;
-    if (!nav) return;
-    if (nav.canGoBack()) nav.goBack();
-    else nav.navigate('MainTabs', { screen: 'Home' });
-  }, [navigationRef]);
-  const fullDragPan = useMinimizeDragResponder({
-    onDragStart: () => setFullDragging(true),
-    onDragEnd: () => setFullDragging(false),
-    onMinimize: leaveWatchToMini,
-  });
-  const fullDragWebPan = useMinimizeDragResponder(
-    {
-      onDragStart: () => setFullDragging(true),
-      onDragEnd: () => setFullDragging(false),
-      onMinimize: leaveWatchToMini,
-      // A tap on the covered zone toggles play/pause — what a tap
-      // there does inside the embed. Reads the store live (like
-      // togglePlay below) so it never goes stale; the transport
-      // dispatch itself goes through the shared helpers so a
-      // session surface's tap reaches the session embed.
-      onTap: () => {
-        const st = usePlaybackStore.getState();
-        if (!st.item) return;
-        if (st.playing) pauseActivePlayer();
-        else playActivePlayer();
-        st.setPlaying(!st.playing);
-      },
-    },
-    { claimOnStart: true },
-  );
+  // CONSTANT STAGE (phone-stall fix, 29 Nov 2026): the YouTube
+  // iframe fills its stage at 100%×100%, so every layout resize
+  // of the stage is a resize of the player's own viewport — and
+  // on the user's Android phone the YouTube player answers a
+  // viewport resize with a quality switch + rebuffer: the
+  // visible "ruk ke chaldi hai" stall on every dock and every
+  // expand, even though the element never remounts (desktop
+  // browsers ride the same resize out invisibly). The old dock
+  // path resized the stage three times per round trip (slot size
+  // → 200×113 mini stage → slot size, via the stageFill ↔
+  // miniStage style swap and the wrapper's width/height change).
+  // Now the stage size is captured from the item's measured slot
+  // and then FROZEN for as long as the item lives: full mode
+  // places the stage over the slot 1:1, the dock transform-scales
+  // that same box into the 104×59 window, and parking moves it
+  // off-screen — position and scale change, width/height never
+  // do. The size only moves when a slot for the item is actually
+  // (re)measured in full view, i.e. a genuine viewport change
+  // (rotation, a different surface), never on a dock/expand.
+  // (The drag-down-to-minimize gesture that also lived here was
+  // removed the same day on the user's order: Back is now the
+  // only way to dock.)
+  const [stageSize, setStageSize] = useState<{ w: number; h: number } | null>(null);
 
   // HOOKS FIRST, always (regression fix, 28 Nov 2026): the Batch A
   // parked-pause effect was placed after an early
@@ -519,6 +487,22 @@ export function PlaybackHost({
   if (playerVisible && item && shownKey !== item.key) {
     setShownKey(item.key);
   }
+  // CONSTANT STAGE capture (see the note at the state above): the
+  // same adjust-during-render pattern — whenever the current
+  // YouTube item's slot is measured, that becomes the frozen
+  // stage size. While docked/parked no slot measures, so the size
+  // cannot move mid-transition. Before the first measurement
+  // (e.g. a dock restored after a page load) the stage falls back
+  // to the window's own 16:9 box, which is what the phone slots
+  // measure; the first real slot measurement corrects it if a
+  // surface ever differs.
+  if (slotRect && item && item.kind === 'youtube' && slotRect.key === item.key) {
+    if (!stageSize || stageSize.w !== slotRect.width || stageSize.h !== slotRect.height) {
+      setStageSize({ w: slotRect.width, h: slotRect.height });
+    }
+  }
+  const stageW = stageSize?.w ?? windowWidth;
+  const stageH = stageSize?.h ?? (windowWidth * 9) / 16;
   // A rescue player on the Watch screen has taken this item over.
   // Suppression no longer unmounts (seamless-player fix): the
   // instance stays mounted — parked and paused by the suppression
@@ -666,21 +650,68 @@ export function PlaybackHost({
   };
 
   // Player placement ------------------------------------------------
+  // YouTube items are placed by the CONSTANT STAGE rules (see the
+  // stageSize note above): the wrapper IS the stage box — its
+  // width/height are stageW×stageH in every mode; only position
+  // and (in the dock) a centre scale change.
   let playerStyle: ViewStyle;
-  if (fullVisible && slotRect) {
+  if (item.kind === 'youtube' && fullVisible && slotRect) {
+    playerStyle = {
+      position: 'absolute',
+      left: slotRect.x,
+      top: slotRect.y,
+      width: stageW,
+      height: stageH,
+      // Belt-and-braces clip at the slot itself: nothing the player
+      // renders may ever paint over the sheet below it.
+      overflow: 'hidden',
+    };
+  } else if (item.kind === 'youtube' && (miniCardVisible || bridgeYouTubeVisible)) {
+    // The dock window is 104×59 at left 8, its bottom edge at
+    // bottomOffset - 5 (see the miniDock strip below). Scaling is
+    // about the element's centre, so centre the stage box on the
+    // window's box: left = 8 + 104/2 - stageW/2, and the bottom
+    // offset likewise centres stageH on the 59-tall window. The
+    // rendered picture then fills the window edge-to-edge (the
+    // stage and the window are both ~16:9; the hair of difference
+    // is absorbed by the black background + clip, as before).
+    const dockScale = 104 / stageW;
+    playerStyle = {
+      position: 'absolute',
+      left: 60 - stageW / 2,
+      bottom: bottomOffset - 5 + 59 / 2 - stageH / 2,
+      width: stageW,
+      height: stageH,
+      // The radius is scaled with the box, so divide it back to
+      // keep the same ~6px visual rounding the old window had.
+      borderRadius: 6 / dockScale,
+      overflow: 'hidden',
+      backgroundColor: '#000000',
+      transform: [{ scale: dockScale }],
+    };
+  } else if (item.kind === 'youtube') {
+    // Parked (a route where no mini may show, or 'full' before
+    // the slot has measured): off-screen at the SAME stage size —
+    // mounted, and paused by the park-pause effect.
+    playerStyle = {
+      position: 'absolute',
+      left: -2000,
+      top: 0,
+      width: stageW,
+      height: stageH,
+      overflow: 'hidden',
+    };
+  } else if (fullVisible && slotRect) {
+    // Hosted, full: the native player's view takes the slot
+    // exactly (it has no viewport-resize cost, so it never needed
+    // the constant-stage treatment).
     playerStyle = {
       position: 'absolute',
       left: slotRect.x,
       top: slotRect.y,
       width: slotRect.width,
       height: slotRect.height,
-      // Belt-and-braces clip at the slot itself: nothing the player
-      // renders may ever paint over the sheet below it.
       overflow: 'hidden',
-      // Drag-down-to-minimize: the shared drag value moves (and
-      // shrinks) the player with the finger. At rest it is the
-      // identity transform, so the slot geometry is untouched.
-      transform: [{ translateY: minimizeDragTranslateY }, { scale: minimizeDragScale }],
     };
   } else if (hostedMiniVisible || bridgeHostedVisible) {
     // Floating mini: 168 wide, 16:9 → ~94.5 tall. Draggable in mini
@@ -696,32 +727,10 @@ export function PlaybackHost({
       overflow: 'hidden',
       transform: miniDrag.getTranslateTransform(),
     };
-  } else if (miniCardVisible || bridgeYouTubeVisible) {
-    // The YouTube mini sits in the left of the mini DOCK, rebuilt
-    // slim like YouTube's own miniplayer (user's phone finding,
-    // 28 Nov 2026: the 200-wide window in a 129-tall strip read as
-    // a big chunky box with black bars and a heavy shadow). The
-    // window is now a compact 104×59; the embed stage inside keeps
-    // its 200×113 layout and is scaled to fill the window exactly
-    // (see miniStage), so the picture is edge-to-edge 16:9 with
-    // nothing laid over it. The dock beside it carries the title
-    // and the play/pause + close controls.
-    playerStyle = {
-      position: 'absolute',
-      left: 8,
-      // The strip spans [bottomOffset - 8, +64]; centre the
-      // 59-tall window inside it.
-      bottom: bottomOffset - 5,
-      width: 104,
-      height: 59,
-      borderRadius: 6,
-      overflow: 'hidden',
-      backgroundColor: '#000000',
-    };
   } else {
-    // Parked: YouTube embed keeps its ≥200-tall viewport (356×200
-    // at 16:9), mounted and playing, far off-screen. Also used for
-    // 'full' before the Watch slot has measured.
+    // Hosted, parked: mounted far off-screen (the park-pause
+    // effect keeps it silent there). YouTube items never reach
+    // this branch — their parked style above keeps the stage size.
     playerStyle = {
       position: 'absolute',
       left: -2000,
@@ -774,12 +783,8 @@ export function PlaybackHost({
         style={playerStyle}
         pointerEvents={playerVisible ? 'auto' : 'none'}
         {...(hostedMiniVisible ? miniPan.panHandlers : {})}
-        {...(fullVisible && Platform.OS !== 'web' ? fullDragPan.panHandlers : {})}
       >
-        <View
-          style={miniCardVisible ? styles.miniStage : styles.stageFill}
-          pointerEvents={fullVisible && fullDragging ? 'none' : 'auto'}
-        >
+        <View style={item.kind === 'youtube' ? { width: stageW, height: stageH } : styles.stageFill}>
           {mountPlayer && item.kind === 'youtube' && item.sessionId && item.youtubeVideoId ? (
             // Session item (seamless-player fix): the instance is
             // the SESSION embed — frozen ?start=, controls=0 while
@@ -812,7 +817,6 @@ export function PlaybackHost({
                 emitSessionPlayerTime(item.key, seconds);
               }}
               onReady={() => {
-                setFullReadyKey(`${item.key}:${item.playerEpoch ?? 0}`);
                 emitSessionPlayerReady(item.key);
                 const st = usePlaybackStore.getState();
                 const rp = st.rescuePosition;
@@ -854,7 +858,6 @@ export function PlaybackHost({
               }
               onPlayingChange={setPlaying}
               onReady={() => {
-                setFullReadyKey(item.key);
                 const st = usePlaybackStore.getState();
                 // Docked LIVE session: the synced position is a
                 // function of the schedule, so derive it fresh at
@@ -911,7 +914,6 @@ export function PlaybackHost({
               onPlayingChange={setPlaying}
               onReady={() => {
                 setHostedReadyKey(item.key);
-                setFullReadyKey(item.key);
               }}
             />
           ) : null}
@@ -936,16 +938,6 @@ export function PlaybackHost({
             accessibilityRole="button"
             accessibilityLabel="Expand player"
           />
-        ) : null}
-        {fullVisible &&
-        Platform.OS === 'web' &&
-        fullReadyKey ===
-          (isSessionYouTube ? `${item.key}:${item.playerEpoch ?? 0}` : item.key) ? (
-          // Web drag-capture layer (see the responder note at the
-          // top of this component): covers the player's top zone;
-          // the embed's bottom control strip stays directly
-          // tappable, and a tap on the layer toggles play/pause.
-          <View style={styles.dragLayer} {...fullDragWebPan.panHandlers} />
         ) : null}
       </Animated.View>
 
@@ -989,32 +981,7 @@ export function PlaybackHost({
 
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
-    // Mini stage (dock rebuild, 28 Nov 2026): the embed keeps its
-    // 200×113 layout — its player UI needs that viewport — and the
-    // stage is scaled by 104/200 about its centre so the rendered
-    // picture fills the slim 104×59 dock window edge-to-edge. The
-    // negative margins centre the unscaled stage on the window, so
-    // the centre-scale lands exactly on the window's box. (Fix
-    // round 6's square-stage lesson stands: the stage itself is
-    // still the 16:9 box, never a square.)
-    miniStage: {
-      width: 200,
-      height: 113,
-      marginLeft: -48,
-      marginTop: -27,
-      transform: [{ scale: 0.52 }],
-    },
     stageFill: { flex: 1 },
-    // Web drag-capture layer over the full player: top zone only,
-    // so the embed's bottom control strip (seek, play/pause,
-    // fullscreen) keeps receiving its own taps.
-    dragLayer: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      height: '72%',
-    },
     // The mini dock: a slim 64-tall strip docked above the bottom
     // nav, YouTube-miniplayer style — spacer where the player
     // window sits, then the title/channel, then real buttons

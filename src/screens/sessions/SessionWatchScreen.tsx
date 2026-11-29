@@ -4,7 +4,6 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Animated,
   AppState,
   BackHandler,
   Platform,
@@ -69,11 +68,6 @@ import {
 } from '../../features/sessions/sessionService';
 import { deriveOffsetSeconds, deriveStatus } from '../../features/sessions/stateMachine';
 import { usePlaybackStore, type PlaybackItem } from '../../features/playback/playbackStore';
-import {
-  minimizeDragScale,
-  minimizeDragTranslateY,
-  useMinimizeDragResponder,
-} from '../../features/playback/minimizeDrag';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import {
   layout,
@@ -687,46 +681,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // position, and a scrubber whose track ENDS at the live edge —
   // the recording's total length exists nowhere on this screen
   // while the session is live.
-  // Drag-down-to-minimize on the video (user order, 29 Nov 2026):
-  // the player follows the finger (shared minimizeDrag value) and
-  // past the threshold the release simply navigates away — the
-  // beforeRemove listener (dock-on-leave, below) performs the
-  // dock, so the gesture, the header back and hardware back all
-  // land in the same place. Native claims only unambiguous
-  // downward drags in the move-capture phase (taps keep reaching
-  // the player); web gets the capture layer (rendered over the
-  // player, top zone only), whose taps toggle play/pause through
-  // the player handles.
-  const [playerDragging, setPlayerDragging] = useState(false);
-  const [hostedPlaying, setHostedPlaying] = useState(false);
-  const sessionDragPan = useMinimizeDragResponder({
-    onDragStart: () => setPlayerDragging(true),
-    onDragEnd: () => setPlayerDragging(false),
-    onMinimize: () => goBackOrTab(navigation, 'Home'),
-  });
-  const sessionDragWebPan = useMinimizeDragResponder(
-    {
-      onDragStart: () => setPlayerDragging(true),
-      onDragEnd: () => setPlayerDragging(false),
-      onMinimize: () => goBackOrTab(navigation, 'Home'),
-      // A tap on the web capture layer toggles play/pause — what
-      // a tap there does inside the embed. Same ref-priority
-      // dispatch as activePlay/activePause.
-      onTap: () => {
-        if (hostedRef.current) {
-          if (hostedPlaying) hostedRef.current.pause();
-          else hostedRef.current.play();
-        } else if (itemKeyRef.current) {
-          const handle = getSessionPlayer(itemKeyRef.current);
-          if (handle) {
-            if (embedPlaying) handle.pause();
-            else handle.play();
-          }
-        }
-      },
-    },
-    { claimOnStart: true },
-  );
+  // The drag-down-on-the-video minimize gesture that lived here
+  // was removed on the user's order (29 Nov 2026): docking now
+  // happens ONLY via Back — the beforeRemove listener
+  // (dock-on-leave, below) performs the dock, so the header back
+  // and hardware back are the one path.
   // The live bar's ticking state (position, scrub, its own edge)
   // lives inside EmbedLiveBar below (deepest-audit fix): the
   // 500 ms position ticker and the 1 s edge ticker used to
@@ -1161,12 +1120,6 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // same recording plays freely elsewhere in the app.
   const guestYoutubeFallback =
     isCompleted && isHosted && !user && video?.youtube_video_id != null;
-  // A player is actually mounted (vs. the poster / sign-in states):
-  // the drag-down gesture only lives then.
-  const playerMountedNow =
-    !!showEmbed &&
-    (isHosted && !guestYoutubeFallback ? hostedUrl != null : video?.youtube_video_id != null);
-
   return (
     <View style={styles.root}>
       {/* Player area (pinned at top, per reference) */}
@@ -1174,20 +1127,9 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         {/* Phase 9: NOTHING of ours overlays the player (same rule as
             Watch, round-3). The back control lives in the sheet's
             header zone below — previously it was a dark circle over
-            the player, the third back placement in the app.
-            Drag-to-minimize (29 Nov 2026) adds two things that are
-            NOT overlays in that sense: the drag transform on the
-            block below (invisible at rest), and — web only — the
-            capture layer, which exists because an iframe gives the
-            page no other way to hear a drag; it forwards its taps
-            to play/pause, the embed's own tap behaviour. */}
-        <Animated.View
-          style={{
-            transform: [{ translateY: minimizeDragTranslateY }, { scale: minimizeDragScale }],
-          }}
-          {...(Platform.OS !== 'web' && playerMountedNow ? sessionDragPan.panHandlers : {})}
-        >
-          <View pointerEvents={playerDragging ? 'none' : 'auto'}>
+            the player, the third back placement in the app. */}
+        <View>
+          <View>
         {showEmbed && isHosted && !guestYoutubeFallback ? (
           hostedUrl ? (
             <HostedPlayer
@@ -1199,7 +1141,6 @@ export function SessionWatchScreen({ route, navigation }: Props) {
               autoplay={isPlaying}
               onReady={handlePlayerReady}
               onTimeUpdate={handleTimeUpdate}
-              onPlayingChange={setHostedPlaying}
               onDuration={(seconds) => void reportVideoDurationIfMissing(video.id, seconds)}
               onRefreshUri={async () => {
                 try {
@@ -1275,20 +1216,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           </View>
         )}
           </View>
-          {Platform.OS === 'web' && playerMountedNow && playerReady && isHosted && !guestYoutubeFallback ? (
-            // Web drag-capture layer — HOSTED surface only now:
-            // the YouTube surface's player lives in PlaybackHost,
-            // which renders its own capture layer over it (the
-            // layer must sit over the iframe, and the iframe is
-            // the host's element, above this screen). Top zone
-            // only — the player's bottom control strip stays
-            // directly tappable, and the live bar below the player
-            // is outside this block entirely. Waits for the
-            // player's ready report so the loading facade is
-            // never covered.
-            <View style={styles.dragLayer} {...sessionDragWebPan.panHandlers} />
-          ) : null}
-        </Animated.View>
+        </View>
         {/* ── Live bar (Phase 1, embed NOW PLAYING) ─────────────────
             The embed runs chromeless (controls=0), so this is the
             transport: play/pause from the embed's own state, the
@@ -1894,15 +1822,6 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     width: '100%',
     maxWidth: 1060,
     alignSelf: 'center',
-  },
-  // Web drag-capture layer over the player: top zone only, so the
-  // embed's bottom control strip keeps receiving its own taps.
-  dragLayer: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: '72%',
   },
   thumbnailWrap: { position: 'relative' },
   // The seamless surface's measured slot (PlaybackHost's player
