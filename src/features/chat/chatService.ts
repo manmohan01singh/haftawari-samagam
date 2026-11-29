@@ -81,19 +81,26 @@ export async function removeMessage(messageId: string): Promise<void> {
  * Delete the caller's OWN message (hard delete). The own-row DELETE
  * policy arrives with migration 0009 — 0001 gave chat_messages no
  * delete policy at all, so before 0009 this delete is filtered by
- * RLS to zero rows. Like the video-comments delete, the affected
- * rows are selected back and counted: zero rows throws a clear
- * error instead of letting the UI believe the delete worked.
+ * RLS to zero rows.
+ *
+ * Confirmation follows the shared contract (deepest fix, 29 Nov
+ * 2026 — see deleteVideoComment): the DELETE's representation
+ * response proved unreliable (rows deleted server-side read back
+ * as zero), so success is judged by the row's EXISTENCE on a plain
+ * select afterwards: gone → deleted; still there → a clear error
+ * instead of letting the UI believe the delete worked.
  */
 export async function deleteOwnMessage(messageId: string): Promise<void> {
   const supabase = requireSupabase();
-  const { data, error } = await supabase
-    .from('chat_messages')
-    .delete()
-    .eq('id', messageId)
-    .select('id');
+  const { error } = await supabase.from('chat_messages').delete().eq('id', messageId);
   if (error) throw error;
-  if (!data || data.length === 0) {
+  const { data: remaining, error: checkError } = await supabase
+    .from('chat_messages')
+    .select('id')
+    .eq('id', messageId)
+    .maybeSingle();
+  if (checkError) throw checkError;
+  if (remaining) {
     throw new Error(
       'That message could not be deleted. It may have been sent from a different signed-in account.',
     );

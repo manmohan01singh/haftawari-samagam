@@ -200,24 +200,32 @@ export async function postVideoComment(
 /**
  * Delete one's own comment (RLS also allows admins).
  *
- * BUG FIX (29 Nov 2026 — "Comment delete nhi ho rhe"): a PostgREST
- * delete whose rows are ALL filtered out by RLS returns SUCCESS
- * with zero rows affected — the old code read that as "deleted",
- * the optimistic UI put the comment back, and the user saw a delete
- * that never happened (e.g. the comment was posted under a different
- * signed-in account than the current one). The deleted rows are now
- * selected back and counted: zero rows is an ERROR with a clear
- * message, never a silent no-op.
+ * CONFIRMATION CONTRACT (deepest fix, 29 Nov 2026): the previous
+ * version confirmed the delete by counting the rows in the DELETE's
+ * return=representation response (`.select('id')`). Phone evidence
+ * proved that channel lies: the owner's just-posted comments WERE
+ * deleted server-side (verified absent from the table minutes
+ * later) while the representation came back EMPTY — so the app
+ * reported failure and restored rows that were actually gone. The
+ * reliable source of truth for "is it deleted" is the row's
+ * EXISTENCE, checked with a plain select after the delete (select
+ * is the channel every fetch in this app already proves): row gone
+ * (or never existed) → success; row still there → the delete
+ * genuinely did not take (RLS filtered it, e.g. the comment belongs
+ * to a different signed-in account) → a clear error, never a silent
+ * no-op and never a ghost restore.
  */
 export async function deleteVideoComment(commentId: string): Promise<void> {
   const supabase = requireSupabase();
-  const { data, error } = await supabase
-    .from('video_comments')
-    .delete()
-    .eq('id', commentId)
-    .select('id');
+  const { error } = await supabase.from('video_comments').delete().eq('id', commentId);
   if (error) throw error;
-  if (!data || data.length === 0) {
+  const { data: remaining, error: checkError } = await supabase
+    .from('video_comments')
+    .select('id')
+    .eq('id', commentId)
+    .maybeSingle();
+  if (checkError) throw checkError;
+  if (remaining) {
     throw new Error(
       'That comment could not be deleted. It may have been posted from a different signed-in account.',
     );

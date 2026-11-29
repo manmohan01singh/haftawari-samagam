@@ -532,6 +532,18 @@ export function useSessionChat(
       if (!user) return false;
       const existing = historyRef.current.messages.find((m) => m.id === messageId);
       if (!existing || existing.user_id !== user.id) return false;
+      // Optimistic temp rows (pending:/failed delivery) exist only
+      // on this device — nothing was ever stored, so "deleting" one
+      // is a purely local removal. Sending a temp id to the server
+      // delete would guaranteed-match zero rows and surface the
+      // misleading different-account error (the row components
+      // already gate the affordance off for these rows; this guard
+      // makes the hook itself honour the same contract).
+      if (messageId.startsWith('pending:') || deliveryById[messageId]) {
+        removeMessage(messageId);
+        setDelivery(messageId, null);
+        return true;
+      }
       setDeleteError(null);
       removeMessage(messageId);
       try {
@@ -547,7 +559,7 @@ export function useSessionChat(
         return false;
       }
     },
-    [user, removeMessage, mergeMessage],
+    [user, removeMessage, mergeMessage, deliveryById, setDelivery],
   );
 
   // ── Attach authors (profile read > host map > own name > unknown) ─

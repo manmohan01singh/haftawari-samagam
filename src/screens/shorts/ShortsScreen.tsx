@@ -770,7 +770,13 @@ const createRailStyles = (colors: ThemeColors) =>
     },
     sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' },
     sheetBackdropTap: { flex: 1 },
-    sheetHost: { height: '72%', backgroundColor: colors.background },
+    // No height here (deepest fix, 29 Nov 2026): this host used to
+    // impose its own 72% while the Watch host imposes none — two
+    // different frames for one sheet. The comments sheet owns its
+    // height at the shared source (the 50% token in
+    // VideoCommentsSheet, captured once on open); hosts only anchor
+    // it to the bottom via the backdrop, exactly like Watch.
+    sheetHost: { backgroundColor: colors.background },
   });
 
 const createStyles = (colors: ThemeColors) =>

@@ -167,20 +167,24 @@ export async function postVideoChatMessage(
 
 /**
  * Delete the caller's OWN live-chat message (the own-row DELETE
- * policy exists since 0008). Same zero-row guard as the other
- * deletes (bug fix, 29 Nov 2026): RLS filtering a delete to zero
- * rows returns success, so the affected rows are counted and zero
- * is an error with a clear message — never a silent no-op.
+ * policy exists since 0008). Confirmation follows the shared
+ * contract (deepest fix, 29 Nov 2026 — see deleteVideoComment):
+ * the DELETE's representation response proved unreliable (rows
+ * deleted server-side read back as zero), so success is judged by
+ * the row's EXISTENCE on a plain select afterwards: gone →
+ * deleted; still there → a clear error, never a silent no-op.
  */
 export async function deleteVideoChatMessage(messageId: string): Promise<void> {
   const client = requireSupabase();
-  const { data, error } = await client
-    .from('video_chat_messages')
-    .delete()
-    .eq('id', messageId)
-    .select('id');
+  const { error } = await client.from('video_chat_messages').delete().eq('id', messageId);
   if (error) throw new Error(error.message);
-  if (!data || data.length === 0) {
+  const { data: remaining, error: checkError } = await client
+    .from('video_chat_messages')
+    .select('id')
+    .eq('id', messageId)
+    .maybeSingle();
+  if (checkError) throw new Error(checkError.message);
+  if (remaining) {
     throw new Error(
       'That message could not be deleted. It may have been sent from a different signed-in account.',
     );
