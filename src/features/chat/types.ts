@@ -26,6 +26,21 @@ export type ChatModerationAction = 'remove' | 'restore';
 export interface ChatAuthor {
   userId: string;
   displayName: string | null;
+  /**
+   * The author's built-in avatar pick (profiles.avatar_id, migration
+   * 0009), resolved through the same author payload as the name
+   * (session_participant_names). Null when the author picked none —
+   * or before 0009 is applied, when the field simply does not exist
+   * yet. When set, other members' clients render the pick for this
+   * author, not just the author's own device.
+   */
+  avatarId?: string | null;
+  /**
+   * The author's real profile photo (profiles.avatar_url) when the
+   * payload could resolve it. Shown only when the author has no
+   * built-in pick — photo-first behaviour is otherwise unchanged.
+   */
+  avatarUrl?: string | null;
 }
 
 /** A chat message together with its (possibly unresolved) author. */

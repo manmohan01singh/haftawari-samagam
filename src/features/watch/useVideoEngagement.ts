@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { isSupabaseConfigured } from '../../lib/supabase';
+import type { VideoComment } from '../../types/database';
 import {
   deleteVideoComment,
+  fetchCommentAuthors,
   fetchVideoComments,
   fetchVideoLikeState,
   isEngagementUnavailable,
   postVideoComment,
   setVideoLiked,
+  subscribeToVideoComments,
+  type CommentAuthorInfo,
   type VideoCommentWithAuthor,
 } from './videoEngagementService';
 
@@ -92,6 +97,23 @@ export function useVideoEngagement(
   const [loadingMore, setLoadingMore] = useState(false);
   const [posting, setPosting] = useState(false);
   const [postError, setPostError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  // Author payloads seen so far (from fetches), keyed by user id —
+  // realtime-inserted comments resolve their author from here, and
+  // an unknown author triggers one authors-RPC refresh.
+  const authorsRef = useRef<Record<string, CommentAuthorInfo>>({});
+  const loadKeyRef = useRef(loadKey);
+  useEffect(() => {
+    loadKeyRef.current = loadKey;
+  }, [loadKey]);
+  const userIdRef = useRef(userId);
+  useEffect(() => {
+    userIdRef.current = userId;
+  }, [userId]);
+  const userNameRef = useRef(userName);
+  useEffect(() => {
+    userNameRef.current = userName;
+  }, [userName]);
   // Guards a double-tap racing its own optimistic update.
   const likeBusyRef = useRef(false);
 
@@ -122,6 +144,9 @@ export function useVideoEngagement(
         ownUserId: userId,
         ownName: userName,
       });
+      for (const comment of page.comments) {
+        authorsRef.current[comment.user_id] = comment.author;
+      }
       return {
         status: 'ready',
         comments: page.comments,
@@ -171,6 +196,97 @@ export function useVideoEngagement(
     void Promise.resolve().then(load);
   }, [load]);
 
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+
+  // ── Realtime: other devices' comments arrive live (bug fix) ──────
+  // Until now Watch comments only ever arrived on fetch/refresh:
+  // there was NO subscription here at all (and until migration 0009
+  // the table was not in the realtime publication either). Inserts
+  // merge by id — the sender's own optimistic row already carries
+  // the real server id, so the echo dedupes against it. Updates
+  // with is_removed (admin moderation) and deletes remove the row.
+  // Before 0009 the subscription simply never fires; the foreground
+  // refetch below is the safety net either way.
+  useEffect(() => {
+    if (!engagementKey || !isSupabaseConfigured) return;
+    const refreshAuthors = () => {
+      void fetchCommentAuthors(engagementKey)
+        .then((map) => {
+          authorsRef.current = { ...authorsRef.current, ...map };
+          setCommentsEntry((prev) => {
+            if (!prev || prev.key !== loadKeyRef.current) return prev;
+            let changed = false;
+            const comments = prev.data.comments.map((comment) => {
+              const known = map[comment.user_id];
+              if (!known) return comment;
+              changed = true;
+              return { ...comment, author: known };
+            });
+            return changed ? { key: prev.key, data: { ...prev.data, comments } } : prev;
+          });
+        })
+        .catch(() => undefined);
+    };
+    const mergeRemoteInsert = (row: VideoComment) => {
+      if (row.is_removed) return;
+      const key = loadKeyRef.current;
+      let inserted = false;
+      setCommentsEntry((prev) => {
+        if (!prev || prev.key !== key || prev.data.status !== 'ready') return prev;
+        if (prev.data.comments.some((c) => c.id === row.id)) return prev;
+        inserted = true;
+        const author: CommentAuthorInfo = authorsRef.current[row.user_id] ?? {
+          displayName: row.user_id === userIdRef.current ? userNameRef.current : null,
+          avatarId: null,
+          avatarUrl: null,
+        };
+        return {
+          key,
+          data: {
+            ...prev.data,
+            comments: [{ ...row, author }, ...prev.data.comments],
+            count: prev.data.count == null ? prev.data.count : prev.data.count + 1,
+          },
+        };
+      });
+      if (inserted && !(row.user_id in authorsRef.current)) refreshAuthors();
+    };
+    const removeRemote = (commentId: string) => {
+      const key = loadKeyRef.current;
+      setCommentsEntry((prev) => {
+        if (!prev || prev.key !== key) return prev;
+        if (!prev.data.comments.some((c) => c.id === commentId)) return prev;
+        return {
+          key,
+          data: {
+            ...prev.data,
+            comments: prev.data.comments.filter((c) => c.id !== commentId),
+            count: prev.data.count == null ? prev.data.count : Math.max(0, prev.data.count - 1),
+          },
+        };
+      });
+    };
+    return subscribeToVideoComments(engagementKey, {
+      onInsert: mergeRemoteInsert,
+      onUpdate: (row) => {
+        if (row.is_removed) removeRemote(row.id);
+      },
+      onDelete: removeRemote,
+    });
+  }, [engagementKey]);
+
+  // Safety net: returning to the app refetches, so anything the
+  // socket missed (or everything, before migration 0009) lands.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void loadRef.current();
+    });
+    return () => sub.remove();
+  }, []);
+
   /** Manual retry (comments error state): back to loading, then load. */
   const retryLoad = useCallback(() => {
     setCommentsEntry({ key: loadKey, data: { status: 'loading', comments: [], count: null, hasMore: false } });
@@ -190,6 +306,9 @@ export function useVideoEngagement(
         ownUserId: userId,
         ownName: userName,
       });
+      for (const comment of page.comments) {
+        authorsRef.current[comment.user_id] = comment.author;
+      }
       setCommentsEntry((prev) => {
         if (prev?.key !== loadKey) return prev;
         const seen = new Set(prev.data.comments.map((c) => c.id));
@@ -225,7 +344,13 @@ export function useVideoEngagement(
                 key: loadKey,
                 data: {
                   ...prev.data,
-                  comments: [{ ...row, author: { displayName: userName } }, ...prev.data.comments],
+                  comments: [
+                    {
+                      ...row,
+                      author: { displayName: userName, avatarId: null, avatarUrl: null },
+                    },
+                    ...prev.data.comments,
+                  ],
                   count: prev.data.count == null ? prev.data.count : prev.data.count + 1,
                 },
               }
@@ -276,11 +401,21 @@ export function useVideoEngagement(
           };
         });
       applyRemove(true);
+      setDeleteError(null);
       try {
         await deleteVideoComment(commentId);
         return true;
-      } catch {
+      } catch (e) {
         applyRemove(false);
+        // Surface WHY (bug fix: the restore used to be silent, so a
+        // delete that RLS filtered to zero rows looked like the app
+        // ignoring the tap). The service throws a clear message for
+        // the zero-row case; anything else gets the generic one.
+        setDeleteError(
+          e instanceof Error && e.message
+            ? e.message
+            : 'Your comment could not be deleted. Please try again.',
+        );
         return false;
       }
     },
@@ -346,6 +481,7 @@ export function useVideoEngagement(
     postError,
     postComment,
     deleteComment,
+    deleteError,
     retryLoad,
     likeStatus: likeData.status,
     likeCount: likeData.count,

@@ -16,14 +16,14 @@ interface ChatAvatarProps {
    */
   avatarUrl?: string | null;
   /**
-   * The signed-in user's chosen BUILT-IN avatar (src/config/
-   * avatars.ts), passed ONLY for the user's own rows/composer by
-   * the hosts (user order, 29 Nov 2026: "Ethe v dp auni chahidi a"
-   * — the DP should come in comments too). Picking an avatar is an
-   * explicit act, so it wins over the photo/initial for their own
-   * rows — the same rule as UserAvatar on the Profile surfaces.
-   * Other participants never pass it and keep the photo/initial
-   * rule untouched.
+   * A BUILT-IN avatar (src/config/avatars.ts) to render for this
+   * row. For the signed-in user's own rows/composer the hosts pass
+   * the device pick (user order, 29 Nov 2026: "Ethe v dp auni chahidi
+   * a" — the DP should come in comments too); since migration 0009
+   * the author payloads also carry OTHER members' picks, and their
+   * rows pass those the same way. Picking an avatar is an explicit
+   * act, so it wins over the photo/initial — the same rule as
+   * UserAvatar on the Profile surfaces.
    */
   builtInSource?: ImageSource | null;
   size?: number;

@@ -271,7 +271,21 @@ export const nativeApp = {
    * corrected to ≈90×5 by direct screenshot measurement (the earlier
    * catalogue estimate of 48×4 was wrong — screenshot wins).
    */
-  watchSheet: { topRadius: 20, dragHandleWidth: 90, dragHandleHeight: 5 },
+  watchSheet: {
+    topRadius: 20,
+    dragHandleWidth: 90,
+    dragHandleHeight: 5,
+    /**
+     * Comments sheet height as a fraction of screen height (user
+     * order, 29 Nov 2026: "Comment page da pop up full screen te na
+     * jave, hun half nalo vadd ho reha hai"): the comments popup
+     * must NEVER go full screen and never exceed HALF the screen.
+     * The height is fixed for the whole interaction — when the
+     * keyboard opens it takes room from the LIST area, never by
+     * growing or shrinking the sheet itself.
+     */
+    commentsHeightRatio: 0.5,
+  },
   chatCard: { radius: 16, padding: spacing.md },
   chatSheet: {
     avatarSize: 36,

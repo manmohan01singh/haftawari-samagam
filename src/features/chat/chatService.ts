@@ -1,7 +1,33 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { requireSupabase } from '../../lib/supabase';
+import { avatarById } from '../../config/avatars';
 import { uniqueTopic } from '../sessions/sessionService';
 import type { ChatMessage, Profile } from '../../types/database';
+
+/**
+ * What other clients may know about a chat author: the real display
+ * name, their built-in avatar pick (profiles.avatar_id, migration
+ * 0009 — validated against the registry) and their real photo
+ * (profiles.avatar_url). Fields the backend cannot supply yet
+ * (pre-0009) read as null, never as a guess.
+ */
+export interface AuthorInfo {
+  displayName: string | null;
+  avatarId: string | null;
+  avatarUrl: string | null;
+}
+
+function toAuthorInfo(row: {
+  display_name: string | null;
+  avatar_id?: string | null;
+  avatar_url?: string | null;
+}): AuthorInfo {
+  return {
+    displayName: row.display_name,
+    avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
+    avatarUrl: row.avatar_url ?? null,
+  };
+}
 
 /**
  * Session chat service — interfaces wired to Supabase.
@@ -49,6 +75,29 @@ export async function removeMessage(messageId: string): Promise<void> {
     .update({ is_removed: true })
     .eq('id', messageId);
   if (error) throw error;
+}
+
+/**
+ * Delete the caller's OWN message (hard delete). The own-row DELETE
+ * policy arrives with migration 0009 — 0001 gave chat_messages no
+ * delete policy at all, so before 0009 this delete is filtered by
+ * RLS to zero rows. Like the video-comments delete, the affected
+ * rows are selected back and counted: zero rows throws a clear
+ * error instead of letting the UI believe the delete worked.
+ */
+export async function deleteOwnMessage(messageId: string): Promise<void> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('chat_messages')
+    .delete()
+    .eq('id', messageId)
+    .select('id');
+  if (error) throw error;
+  if (!data || data.length === 0) {
+    throw new Error(
+      'That message could not be deleted. It may have been sent from a different signed-in account.',
+    );
+  }
 }
 
 export interface ListMessagesPageOptions {
@@ -129,26 +178,39 @@ export async function sendMessageReturning(
 }
 
 /**
- * Resolve display names for a set of author ids from `profiles`.
+ * Resolve author info for a set of author ids from `profiles`.
  * Returns a map containing ONLY the rows the caller may read: RLS
  * limits members to their own profile (admins read all), so ids absent
  * from the map are genuinely unknowable to this caller — callers must
- * treat them as "name unknown", never guess.
+ * treat them as "author unknown", never guess. Before migration 0009
+ * the avatar_id column does not exist; the select then fails and is
+ * retried without it (names + photo still resolve).
  */
 export async function fetchAuthors(
   userIds: string[],
-): Promise<Record<string, string | null>> {
+): Promise<Record<string, AuthorInfo>> {
   const unique = Array.from(new Set(userIds)).filter(Boolean);
   if (unique.length === 0) return {};
   const supabase = requireSupabase();
-  const { data, error } = await supabase
+  type ProfileRow = Pick<Profile, 'id' | 'display_name' | 'avatar_url' | 'avatar_id'>;
+  let rows: ProfileRow[];
+  const full = await supabase
     .from('profiles')
-    .select('id, display_name')
+    .select('id, display_name, avatar_url, avatar_id')
     .in('id', unique);
-  if (error) throw error;
-  const map: Record<string, string | null> = {};
-  for (const row of (data ?? []) as Pick<Profile, 'id' | 'display_name'>[]) {
-    map[row.id] = row.display_name;
+  if (full.error) {
+    const fallback = await supabase
+      .from('profiles')
+      .select('id, display_name, avatar_url')
+      .in('id', unique);
+    if (fallback.error) throw fallback.error;
+    rows = (fallback.data ?? []) as ProfileRow[];
+  } else {
+    rows = (full.data ?? []) as ProfileRow[];
+  }
+  const map: Record<string, AuthorInfo> = {};
+  for (const row of rows) {
+    map[row.id] = toAuthorInfo(row);
   }
   return map;
 }
@@ -165,7 +227,7 @@ export async function fetchAuthors(
 export async function fetchParticipantNames(
   sessionId: string,
   userIds: string[],
-): Promise<Record<string, string | null>> {
+): Promise<Record<string, AuthorInfo>> {
   const wanted = new Set(Array.from(new Set(userIds)).filter(Boolean));
   if (wanted.size === 0) return {};
   const supabase = requireSupabase();
@@ -173,9 +235,14 @@ export async function fetchParticipantNames(
     p_session_id: sessionId,
   });
   if (error) throw error;
-  const map: Record<string, string | null> = {};
-  for (const row of (data ?? []) as { user_id: string; display_name: string | null }[]) {
-    if (wanted.has(row.user_id)) map[row.user_id] = row.display_name;
+  const map: Record<string, AuthorInfo> = {};
+  for (const row of (data ?? []) as {
+    user_id: string;
+    display_name: string | null;
+    avatar_id?: string | null;
+    avatar_url?: string | null;
+  }[]) {
+    if (wanted.has(row.user_id)) map[row.user_id] = toAuthorInfo(row);
   }
   return map;
 }
@@ -231,6 +298,8 @@ export interface ChatSubscriptionHandlers {
   onInsert?: (message: ChatMessage) => void;
   /** Fires on updates — e.g. an admin setting `is_removed`. */
   onUpdate?: (message: ChatMessage) => void;
+  /** Fires on deletes (own-message delete, 0009) with the row id. */
+  onDelete?: (messageId: string) => void;
   /** Fires on EVERY (re)subscription — the gap-recovery hook. */
   onSubscribed?: () => void;
 }
@@ -270,6 +339,21 @@ export function subscribeToChatEvents(
         filter: `session_id=eq.${sessionId}`,
       },
       (payload) => handlers.onUpdate?.(payload.new as ChatMessage),
+    );
+  }
+  if (handlers.onDelete) {
+    channel.on(
+      'postgres_changes',
+      {
+        event: 'DELETE',
+        schema: 'public',
+        table: 'chat_messages',
+        filter: `session_id=eq.${sessionId}`,
+      },
+      (payload) => {
+        const id = (payload.old as Partial<ChatMessage> | null)?.id;
+        if (id) handlers.onDelete?.(id);
+      },
     );
   }
   return channel.subscribe((status) => {

@@ -12,7 +12,6 @@ import {
   FlatList,
   KeyboardAvoidingView,
   PanResponder,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -117,18 +116,30 @@ export function SessionChat({
   // Drag is claimed ONLY by the handle/header region (move-based, so
   // taps on × still land) — the message list scrolls independently.
   const { height: windowHeight } = useWindowDimensions();
+  // FRAME STABILITY (user order, 29 Nov 2026, with his YouTube
+  // reference screenshots): the full screen height is captured ONCE
+  // when the sheet mounts and every sheet height derives from it.
+  // The old code re-derived heights from the live window height and
+  // re-synced on every window change — on Android the keyboard
+  // opening SHRINKS the window, so the sheet frame jumped/resized
+  // mid-typing. In the reference the panel frame never moves: the
+  // keyboard's room comes out of the message list (the composer
+  // rides above the keyboard via KeyboardAvoidingView padding
+  // INSIDE this fixed frame — see the render below), the video
+  // above stays fully visible and untouched.
+  const [fullHeight] = useState(windowHeight);
   // Expanded/collapsed lives in a ref: the height is animated, so a
   // state flip (and its re-render) is no longer what moves the sheet.
   const expandedRef = useRef(false);
   const clampHeight = useCallback(
-    (h: number) => Math.max(240, Math.min(windowHeight * 0.98, h)),
-    [windowHeight],
+    (h: number) => Math.max(240, Math.min(fullHeight * 0.98, h)),
+    [fullHeight],
   );
   const baseHeightFor = useCallback(
     (exp: boolean) =>
-      windowHeight *
+      fullHeight *
       (exp ? nativeApp.chatSheet.expandedHeightRatio : nativeApp.chatSheet.defaultHeightRatio),
-    [windowHeight],
+    [fullHeight],
   );
   // P9/W4: the sheet height is an Animated.Value. Drag moves it with
   // setValue (no re-render per move); release springs it to the snap
@@ -137,11 +148,6 @@ export function SessionChat({
   // useNativeDriver:false — the spring still runs on the JS thread at
   // frame cadence and the layout follows it.
   const heightAnim = useRef(new Animated.Value(clampHeight(baseHeightFor(false)))).current;
-  // Keep the animated height in sync when the window itself changes
-  // (rotation / resize) outside of a drag.
-  React.useEffect(() => {
-    heightAnim.setValue(clampHeight(baseHeightFor(expandedRef.current)));
-  }, [baseHeightFor, clampHeight, heightAnim]);
 
   const springTo = useCallback(
     (exp: boolean) => {
@@ -195,20 +201,22 @@ export function SessionChat({
   // OWN rows and composer show it when one is picked (user order,
   // 29 Nov 2026); other participants' rows never receive it.
   const ownBuiltInSource = useOwnBuiltInAvatarSource();
+  const deleteMessage = chat.deleteMessage;
   const renderItem = useCallback(
-    ({ item }: { item: ChatMessageWithAuthor }) => (
-      <ChatMessageRow
-        message={item}
-        ownAvatarUrl={
-          chatUser && item.user_id === chatUser.id ? (chatUser.avatarUrl ?? null) : null
-        }
-        ownBuiltInSource={
-          chatUser && item.user_id === chatUser.id ? ownBuiltInSource : null
-        }
-        onRetry={(id) => void retrySend(id)}
-      />
-    ),
-    [chatUser, retrySend, ownBuiltInSource],
+    ({ item }: { item: ChatMessageWithAuthor }) => {
+      const isOwn = Boolean(chatUser) && item.user_id === chatUser?.id;
+      return (
+        <ChatMessageRow
+          message={item}
+          isOwn={isOwn}
+          ownAvatarUrl={isOwn ? (chatUser?.avatarUrl ?? null) : null}
+          ownBuiltInSource={isOwn ? ownBuiltInSource : null}
+          onRetry={(id) => void retrySend(id)}
+          onDelete={isOwn ? (id) => void deleteMessage(id) : undefined}
+        />
+      );
+    },
+    [chatUser, retrySend, ownBuiltInSource, deleteMessage],
   );
   const keyExtractor = useCallback((item: ChatMessageWithAuthor) => item.id, []);
 
@@ -372,7 +380,13 @@ export function SessionChat({
   return (
     <AnimatedKeyboardAvoidingView
       style={[styles.sheet, { height: heightAnim }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      // "padding" on EVERY platform (user's YouTube reference,
+      // 29 Nov 2026): the keyboard's height becomes padding INSIDE
+      // the fixed sheet frame, so the composer rides to directly
+      // above the keyboard and the message list compresses — the
+      // frame itself neither grows, shrinks nor slides up over the
+      // video. Android's "height" behaviour resized the frame.
+      behavior="padding"
       keyboardVerticalOffset={keyboardVerticalOffset}
     >
       {/* Drag region: handle + header + sub-line. Dragging up expands
@@ -405,7 +419,7 @@ export function SessionChat({
         ) : null}
       </View>
       <View style={styles.subRow}>
-        <Text style={styles.subLabel}>All messages</Text>
+        <Text style={styles.subLabel}>Top messages</Text>
         {chat.participantCount !== null ? (
           <View style={styles.countWrap}>
             <MaterialIcons name="person" size={16} color={colors.textSecondary} />
@@ -446,6 +460,11 @@ export function SessionChat({
           {chat.sendError ? (
             <Text style={styles.errorText} accessibilityRole="alert">
               {chat.sendError}
+            </Text>
+          ) : null}
+          {chat.deleteError ? (
+            <Text style={styles.errorText} accessibilityRole="alert">
+              {chat.deleteError}
             </Text>
           ) : null}
           <View style={styles.inputRow}>

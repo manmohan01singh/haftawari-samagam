@@ -1,4 +1,6 @@
-import { requireSupabase } from '../../lib/supabase';
+import { isSupabaseConfigured, requireSupabase } from '../../lib/supabase';
+import { avatarById } from '../../config/avatars';
+import { uniqueTopic } from '../sessions/sessionService';
 import type { VideoComment } from '../../types/database';
 
 /**
@@ -31,8 +33,24 @@ export function isEngagementUnavailable(error: unknown): boolean {
   );
 }
 
+/**
+ * What other clients may know about a comment's author. displayName
+ * has come from the `video_comment_authors` RPC since 0005;
+ * avatarId / avatarUrl join it with migration 0009 (the author's
+ * built-in pick and their real photo), so another member's client
+ * can render the author's chosen avatar — before 0009 the RPC
+ * simply does not return those keys and both read as null.
+ */
+export interface CommentAuthorInfo {
+  displayName: string | null;
+  /** Built-in avatar registry id (validated), or null for no pick. */
+  avatarId: string | null;
+  /** Real profile photo URL, or null. */
+  avatarUrl: string | null;
+}
+
 export interface VideoCommentWithAuthor extends VideoComment {
-  author: { displayName: string | null };
+  author: CommentAuthorInfo;
 }
 
 export interface CommentsPage {
@@ -54,36 +72,50 @@ const PAGE_SIZE = 30;
  * own profile row is always readable — callers pass their own name
  * in via `ownName`.
  */
-async function fetchCommentAuthors(
+export async function fetchCommentAuthors(
   youtubeVideoId: string,
-): Promise<Record<string, string | null>> {
+): Promise<Record<string, CommentAuthorInfo>> {
   const supabase = requireSupabase();
   const { data, error } = await supabase.rpc('video_comment_authors', {
     p_youtube_video_id: youtubeVideoId,
   });
   if (error) throw error;
-  const map: Record<string, string | null> = {};
-  for (const row of (data ?? []) as { user_id: string; display_name: string | null }[]) {
-    map[row.user_id] = row.display_name;
+  const map: Record<string, CommentAuthorInfo> = {};
+  for (const row of (data ?? []) as {
+    user_id: string;
+    display_name: string | null;
+    avatar_id?: string | null;
+    avatar_url?: string | null;
+  }[]) {
+    map[row.user_id] = {
+      displayName: row.display_name,
+      avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
+      avatarUrl: row.avatar_url ?? null,
+    };
   }
   return map;
 }
 
 function withAuthors(
   rows: VideoComment[],
-  authors: Record<string, string | null>,
+  authors: Record<string, CommentAuthorInfo>,
   ownUserId: string | null,
   ownName: string | null,
 ): VideoCommentWithAuthor[] {
-  return rows.map((row) => ({
-    ...row,
-    author: {
-      displayName:
-        row.user_id === ownUserId
-          ? (ownName ?? authors[row.user_id] ?? null)
-          : (authors[row.user_id] ?? null),
-    },
-  }));
+  return rows.map((row) => {
+    const known = authors[row.user_id];
+    return {
+      ...row,
+      author: {
+        displayName:
+          row.user_id === ownUserId
+            ? (ownName ?? known?.displayName ?? null)
+            : (known?.displayName ?? null),
+        avatarId: known?.avatarId ?? null,
+        avatarUrl: known?.avatarUrl ?? null,
+      },
+    };
+  });
 }
 
 /**
@@ -128,7 +160,7 @@ export async function fetchVideoComments(
       .eq('is_removed', false),
     // Author names are best-effort decoration on the real rows: an
     // RPC failure must not take the comments themselves down.
-    fetchCommentAuthors(youtubeVideoId).catch(() => ({}) as Record<string, string | null>),
+    fetchCommentAuthors(youtubeVideoId).catch(() => ({}) as Record<string, CommentAuthorInfo>),
   ]);
   if (page.error) throw page.error;
   if (countResult.error) throw countResult.error;
@@ -165,11 +197,119 @@ export async function postVideoComment(
   return data as VideoComment;
 }
 
-/** Delete one's own comment (RLS also allows admins). */
+/**
+ * Delete one's own comment (RLS also allows admins).
+ *
+ * BUG FIX (29 Nov 2026 — "Comment delete nhi ho rhe"): a PostgREST
+ * delete whose rows are ALL filtered out by RLS returns SUCCESS
+ * with zero rows affected — the old code read that as "deleted",
+ * the optimistic UI put the comment back, and the user saw a delete
+ * that never happened (e.g. the comment was posted under a different
+ * signed-in account than the current one). The deleted rows are now
+ * selected back and counted: zero rows is an ERROR with a clear
+ * message, never a silent no-op.
+ */
 export async function deleteVideoComment(commentId: string): Promise<void> {
   const supabase = requireSupabase();
-  const { error } = await supabase.from('video_comments').delete().eq('id', commentId);
+  const { data, error } = await supabase
+    .from('video_comments')
+    .delete()
+    .eq('id', commentId)
+    .select('id');
   if (error) throw error;
+  if (!data || data.length === 0) {
+    throw new Error(
+      'That comment could not be deleted. It may have been posted from a different signed-in account.',
+    );
+  }
+}
+
+// ── Realtime ─────────────────────────────────────────────────────────
+
+export interface VideoCommentSubscriptionHandlers {
+  /** A new comment row landed (any author, including this device). */
+  onInsert?: (comment: VideoComment) => void;
+  /** A comment row changed — e.g. an admin set is_removed. */
+  onUpdate?: (comment: VideoComment) => void;
+  /** A comment row was deleted; only the id is carried. */
+  onDelete?: (commentId: string) => void;
+}
+
+/**
+ * Subscribe to comment changes for the open video (bug fix,
+ * 29 Nov 2026: Watch comments only ever arrived on fetch/refresh —
+ * the client had NO subscription, and until migration 0009 the
+ * table was not even in the realtime publication). Merging is the
+ * caller's job (dedupe on id against optimistic rows).
+ *
+ * Before 0009 is applied the channel still subscribes cleanly and
+ * simply never receives events — no error, comments keep working
+ * exactly as they did on fetch. Returns an unsubscribe function.
+ */
+export function subscribeToVideoComments(
+  youtubeVideoId: string,
+  handlers: VideoCommentSubscriptionHandlers,
+): () => void {
+  if (!isSupabaseConfigured) return () => undefined;
+  const supabase = requireSupabase();
+  const channel = supabase.channel(uniqueTopic(`video-comments:${youtubeVideoId}`));
+  if (handlers.onInsert) {
+    channel.on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'video_comments',
+        filter: `youtube_video_id=eq.${youtubeVideoId}`,
+      },
+      (payload) => handlers.onInsert?.(payload.new as VideoComment),
+    );
+  }
+  if (handlers.onUpdate) {
+    channel.on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'video_comments',
+        filter: `youtube_video_id=eq.${youtubeVideoId}`,
+      },
+      (payload) => handlers.onUpdate?.(payload.new as VideoComment),
+    );
+  }
+  if (handlers.onDelete) {
+    channel.on(
+      'postgres_changes',
+      {
+        event: 'DELETE',
+        schema: 'public',
+        table: 'video_comments',
+        filter: `youtube_video_id=eq.${youtubeVideoId}`,
+      },
+      (payload) => {
+        const id = (payload.old as Partial<VideoComment> | null)?.id;
+        if (id) handlers.onDelete?.(id);
+      },
+    );
+  }
+  void channel.subscribe();
+  return () => {
+    // Teardown-safe, mirroring chatService.unsubscribeChat (audit P1).
+    void (async () => {
+      try {
+        await supabase.removeChannel(channel);
+      } catch {
+        // Best-effort — the fallback below still runs.
+      }
+      try {
+        if (supabase.getChannels().includes(channel)) {
+          channel.teardown();
+        }
+      } catch {
+        // Cleanup fallback only — never break unmount.
+      }
+    })();
+  };
 }
 
 // ── Likes ────────────────────────────────────────────────────────────

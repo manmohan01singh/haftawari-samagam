@@ -5,6 +5,7 @@ import { nativeApp, spacing, typography, useTheme, type ThemeColors } from '../.
 import { formatCount } from '../../../lib/format';
 import { ChatAvatar } from '../../chat/components/ChatAvatar';
 import { UNKNOWN_AUTHOR_LABEL } from '../../chat/components/ChatMessageRow';
+import { avatarById } from '../../../config/avatars';
 import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 import type { EngagementStatus } from '../useVideoEngagement';
 import type { VideoCommentWithAuthor } from '../videoEngagementService';
@@ -75,8 +76,14 @@ export function CommentsPreviewRow({
           <ChatAvatar
             userId={topComment.user_id}
             displayName={topComment.author.displayName}
-            avatarUrl={topComment.user_id === ownUserId ? ownAvatarUrl : null}
-            builtInSource={topComment.user_id === ownUserId ? ownBuiltInSource : null}
+            avatarUrl={
+              topComment.user_id === ownUserId ? ownAvatarUrl : topComment.author.avatarUrl
+            }
+            builtInSource={
+              topComment.user_id === ownUserId
+                ? ownBuiltInSource
+                : (avatarById(topComment.author.avatarId)?.image ?? null)
+            }
             size={24}
           />
           <Text style={styles.previewText} numberOfLines={1} ellipsizeMode="tail">

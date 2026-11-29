@@ -23,6 +23,16 @@ export interface Profile {
    * app merges the metadata avatar in that case (see AuthContext).
    */
   avatar_url?: string | null;
+  /**
+   * Built-in avatar pick (migration 0009): the registry id from
+   * src/config/avatars.ts, or null for no pick. Deliberately separate
+   * from avatar_url — the pick must never overwrite the member's real
+   * photo. Optional in the type because rows fetched before 0009 is
+   * applied have no such key at runtime; the avatar sync treats a
+   * missing key as "server sync unavailable" and the device-local
+   * store stands alone, exactly as it did before 0009.
+   */
+  avatar_id?: string | null;
   role: UserRole;
   created_at: string;
   updated_at: string;

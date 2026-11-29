@@ -39,10 +39,11 @@ const GENDERS: { value: AvatarGender; label: string }[] = [
  * user's own avatar is shown the moment the sheet closes.
  *
  * Only the avatars in src/config/avatars.ts exist here — every
- * one of them hand-picked or sent by the user himself. Nothing is
- * uploaded and no profile row is
- * touched: the built-in pick never overwrites the member's real
- * photo on the backend, it only decides what this device shows.
+ * one of them hand-picked or sent by the user himself. The pick
+ * also syncs to the member's profile row (profiles.avatar_id,
+ * migration 0009) so OTHER members see it beside the member's
+ * comments and chat messages — it never overwrites the member's
+ * real photo (avatar_url), which stays exactly as it was.
  */
 export function AvatarPickerSheet({ visible, onClose }: AvatarPickerSheetProps) {
   const insets = useSafeAreaInsets();
@@ -114,7 +115,8 @@ export function AvatarPickerSheet({ visible, onClose }: AvatarPickerSheetProps) 
           <View style={styles.handle} />
           <Text style={styles.heading}>Choose your avatar</Text>
           <Text style={styles.subline}>
-            It shows on your profile on this device, in place of your photo or initial.
+            It shows on your profile, and beside your comments and chat messages — everyone
+            sees it, in place of your photo or initial.
           </Text>
 
           {/* Gender slider */}

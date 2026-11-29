@@ -1,9 +1,10 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   FlatList,
   KeyboardAvoidingView,
-  Platform,
+  PanResponder,
   Pressable,
   StyleSheet,
   Text,
@@ -25,6 +26,7 @@ import { ICON_HIT_SLOP, SMALL_ICON_HIT_SLOP } from '../../../lib/touch';
 import type { ImageSource } from 'expo-image';
 import { ChatAvatar } from '../../chat/components/ChatAvatar';
 import { UNKNOWN_AUTHOR_LABEL } from '../../chat/components/ChatMessageRow';
+import { avatarById } from '../../../config/avatars';
 import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 import type { useVideoEngagement } from '../useVideoEngagement';
 import type { VideoCommentWithAuthor } from '../videoEngagementService';
@@ -41,6 +43,11 @@ export interface VideoCommentsSheetProps {
 }
 
 const MAX_COMMENT_LENGTH = 1000;
+
+// The sheet root needs an animated transform (drag-to-dismiss) —
+// KeyboardAvoidingView's own style typing rejects Animated values,
+// so wrap it once (same pattern as SessionChat).
+const AnimatedKeyboardAvoidingView = Animated.createAnimatedComponent(KeyboardAvoidingView);
 
 /** One comment row: avatar, name + relative time, body; own rows get a delete affordance. */
 const VideoCommentRow = React.memo(function VideoCommentRow({
@@ -63,13 +70,19 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
   const name = comment.author.displayName?.trim()
     ? comment.author.displayName
     : UNKNOWN_AUTHOR_LABEL;
+  // Every author's identity renders, not just the viewer's own
+  // (migration 0009): another member's built-in pick comes from the
+  // author payload, and a member with a real photo and no pick
+  // keeps photo-first. Own rows keep the device pick/photo exactly
+  // as before (it is fresher than any payload).
+  const authorBuiltInSource = avatarById(comment.author.avatarId)?.image ?? null;
   return (
     <View style={styles.row}>
       <ChatAvatar
         userId={comment.user_id}
         displayName={comment.author.displayName}
-        avatarUrl={isOwn ? ownAvatarUrl : null}
-        builtInSource={isOwn ? ownBuiltInSource : null}
+        avatarUrl={isOwn ? ownAvatarUrl : comment.author.avatarUrl}
+        builtInSource={isOwn ? ownBuiltInSource : authorBuiltInSource}
       />
       <View style={styles.rowMain}>
         <Text style={styles.rowMeta}>
@@ -128,6 +141,60 @@ export function VideoCommentsSheet({
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { height: windowHeight } = useWindowDimensions();
+  // HEIGHT — HALF SCREEN, FIXED (user order, 29 Nov 2026: the
+  // comments popup "full screen te na jave, hun half nalo vadd ho
+  // reha hai" — it was 85%). The height is captured ONCE when the
+  // sheet mounts (the hosts mount it on open) at the token ratio
+  // and never recomputed while it is open: the keyboard opening,
+  // typing, posting and realtime arrivals must not resize, jump or
+  // shift the sheet ("stable hon comment krna"). The keyboard's
+  // room comes out of the LIST area instead — KeyboardAvoidingView
+  // below uses behavior="padding", which pads INSIDE this fixed
+  // height, so the composer stays pinned and visible above the
+  // keyboard while the list shrinks; the sheet neither grows past
+  // the cap nor collapses.
+  const [sheetHeight] = useState(() =>
+    Math.round(windowHeight * nativeApp.watchSheet.commentsHeightRatio),
+  );
+  // Drag-to-dismiss within the cap: drag the handle/header region
+  // down past the snap threshold to close; a shorter drag springs
+  // back. Move-based claiming (like SessionChat) so taps on the
+  // close × still land, and the list scrolls independently. The
+  // Animated.Value is held in state, not a ref: this repo's hooks
+  // lint bars ref reads during render (the AvatarPickerSheet
+  // pattern), and the value is read during render for the style.
+  const [dragY] = useState(() => new Animated.Value(0));
+  const dragResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_evt, gesture) => gesture.dy > 4,
+        onPanResponderMove: (_evt, gesture) => {
+          dragY.setValue(Math.max(0, gesture.dy));
+        },
+        onPanResponderRelease: (_evt, gesture) => {
+          if (gesture.dy > nativeApp.chatSheet.dragSnapThreshold) {
+            dragY.setValue(0);
+            onClose?.();
+          } else {
+            Animated.spring(dragY, {
+              toValue: 0,
+              damping: 26,
+              stiffness: 260,
+              useNativeDriver: false,
+            }).start();
+          }
+        },
+        onPanResponderTerminate: () => {
+          Animated.spring(dragY, {
+            toValue: 0,
+            damping: 26,
+            stiffness: 260,
+            useNativeDriver: false,
+          }).start();
+        },
+      }),
+    [dragY, onClose],
+  );
   const [draft, setDraft] = useState('');
   const inputRef = useRef<React.ElementRef<typeof TextInput>>(null);
   const {
@@ -141,6 +208,7 @@ export function VideoCommentsSheet({
     postError,
     postComment,
     deleteComment,
+    deleteError,
     retryLoad,
   } = engagement;
 
@@ -234,29 +302,33 @@ export function VideoCommentsSheet({
   const identityName = user?.displayName?.trim() ? user.displayName : null;
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.sheet, { height: Math.round(windowHeight * 0.85) }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    <AnimatedKeyboardAvoidingView
+      style={[styles.sheet, { height: sheetHeight, transform: [{ translateY: dragY }] }]}
+      behavior="padding"
     >
-      <View style={styles.handleRow}>
-        <View style={styles.dragHandle} />
-      </View>
-      <View style={styles.headerRow}>
-        <Text style={styles.title}>Sangat comments</Text>
-        {commentsStatus === 'ready' && commentCount != null ? (
-          <Text style={styles.headerCount}>{formatCount(commentCount)}</Text>
-        ) : null}
-        <View style={styles.headerSpacer} />
-        {onClose ? (
-          <Pressable
-            onPress={onClose}
-            accessibilityRole="button"
-            accessibilityLabel="Close comments"
-            hitSlop={ICON_HIT_SLOP}
-          >
-            <MaterialIcons name="close" size={24} color={colors.text} />
-          </Pressable>
-        ) : null}
+      {/* Drag region: handle + header. Dragging down past the snap
+          threshold dismisses; the list below scrolls on its own. */}
+      <View {...dragResponder.panHandlers}>
+        <View style={styles.handleRow}>
+          <View style={styles.dragHandle} />
+        </View>
+        <View style={styles.headerRow}>
+          <Text style={styles.title}>Sangat comments</Text>
+          {commentsStatus === 'ready' && commentCount != null ? (
+            <Text style={styles.headerCount}>{formatCount(commentCount)}</Text>
+          ) : null}
+          <View style={styles.headerSpacer} />
+          {onClose ? (
+            <Pressable
+              onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel="Close comments"
+              hitSlop={ICON_HIT_SLOP}
+            >
+              <MaterialIcons name="close" size={24} color={colors.text} />
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
       <View style={styles.listArea}>{body}</View>
@@ -281,6 +353,11 @@ export function VideoCommentsSheet({
             {postError ? (
               <Text style={styles.errorText} accessibilityRole="alert">
                 {postError} Your draft is kept below — tap Send to retry.
+              </Text>
+            ) : null}
+            {deleteError ? (
+              <Text style={styles.errorText} accessibilityRole="alert">
+                {deleteError}
               </Text>
             ) : null}
             <View style={styles.inputRow}>
@@ -333,7 +410,7 @@ export function VideoCommentsSheet({
           </View>
         )
       ) : null}
-    </KeyboardAvoidingView>
+    </AnimatedKeyboardAvoidingView>
   );
 }
 

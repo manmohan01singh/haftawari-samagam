@@ -10,12 +10,17 @@
  * No message is ever fabricated; an empty chat is an empty chat.
  */
 import { isSupabaseConfigured, requireSupabase } from '../../lib/supabase';
+import { avatarById } from '../../config/avatars';
 import { uniqueTopic } from '../sessions/sessionService';
 
 export interface VideoChatMessage {
   id: string;
   userId: string;
   authorName: string | null;
+  /** Author's built-in avatar pick (migration 0009), or null. */
+  authorAvatarId: string | null;
+  /** Author's real profile photo URL, or null. */
+  authorAvatarUrl: string | null;
   body: string;
   createdAt: string;
 }
@@ -28,28 +33,103 @@ export function isVideoChatUnavailable(error: unknown): boolean {
 
 interface RawRow {
   id: string;
+  youtube_video_id: string;
   user_id: string;
   body: string;
   created_at: string;
 }
 
-async function withAuthors(rows: RawRow[]): Promise<VideoChatMessage[]> {
+interface AuthorInfo {
+  displayName: string | null;
+  avatarId: string | null;
+  avatarUrl: string | null;
+}
+
+/**
+ * Author resolution for live-chat rows. Preferred source is the
+ * `video_chat_authors` RPC (migration 0009): profiles RLS lets a
+ * member read only their OWN row, so before the RPC existed other
+ * authors' names were mostly unknowable here. The RPC returns name
+ * + built-in pick + photo ONLY for users who posted on this
+ * broadcast. When the RPC is unavailable (pre-0009) the direct
+ * profiles read remains as the fallback, with the avatar_id-less
+ * select retried if the column itself is what failed.
+ */
+async function fetchAuthors(
+  youtubeVideoId: string,
+  userIds: string[],
+): Promise<Map<string, AuthorInfo>> {
   const client = requireSupabase();
-  const ids = [...new Set(rows.map((r) => r.user_id))];
-  const names = new Map<string, string | null>();
-  if (ids.length > 0) {
-    const { data } = await client.from('profiles').select('id, display_name').in('id', ids);
-    for (const row of (data ?? []) as { id: string; display_name: string | null }[]) {
-      names.set(row.id, row.display_name);
+  const map = new Map<string, AuthorInfo>();
+  const wanted = new Set(userIds);
+  if (wanted.size === 0) return map;
+  const { data: rpcData, error: rpcError } = await client.rpc('video_chat_authors', {
+    p_youtube_video_id: youtubeVideoId,
+  });
+  if (!rpcError && rpcData) {
+    for (const row of rpcData as {
+      user_id: string;
+      display_name: string | null;
+      avatar_id?: string | null;
+      avatar_url?: string | null;
+    }[]) {
+      if (!wanted.has(row.user_id)) continue;
+      map.set(row.user_id, {
+        displayName: row.display_name,
+        avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
+        avatarUrl: row.avatar_url ?? null,
+      });
     }
+    return map;
   }
-  return rows.map((r) => ({
-    id: r.id,
-    userId: r.user_id,
-    authorName: names.get(r.user_id) ?? null,
-    body: r.body,
-    createdAt: r.created_at,
-  }));
+  type ProfileRow = {
+    id: string;
+    display_name: string | null;
+    avatar_url?: string | null;
+    avatar_id?: string | null;
+  };
+  let profileRows: ProfileRow[] = [];
+  const full = await client
+    .from('profiles')
+    .select('id, display_name, avatar_url, avatar_id')
+    .in('id', [...wanted]);
+  if (full.error) {
+    const fallback = await client
+      .from('profiles')
+      .select('id, display_name, avatar_url')
+      .in('id', [...wanted]);
+    profileRows = (fallback.data ?? []) as ProfileRow[];
+  } else {
+    profileRows = (full.data ?? []) as ProfileRow[];
+  }
+  for (const row of profileRows) {
+    map.set(row.id, {
+      displayName: row.display_name,
+      avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
+      avatarUrl: row.avatar_url ?? null,
+    });
+  }
+  return map;
+}
+
+async function withAuthors(rows: RawRow[]): Promise<VideoChatMessage[]> {
+  if (rows.length === 0) return [];
+  const authors = await fetchAuthors(
+    rows[0].youtube_video_id,
+    rows.map((r) => r.user_id),
+  ).catch(() => new Map<string, AuthorInfo>());
+  return rows.map((r) => {
+    const author = authors.get(r.user_id);
+    return {
+      id: r.id,
+      userId: r.user_id,
+      authorName: author?.displayName ?? null,
+      authorAvatarId: author?.avatarId ?? null,
+      authorAvatarUrl: author?.avatarUrl ?? null,
+      body: r.body,
+      createdAt: r.created_at,
+    };
+  });
 }
 
 /** The most recent messages for one broadcast, oldest first. */
@@ -60,7 +140,7 @@ export async function fetchVideoChatMessages(
   const client = requireSupabase();
   const { data, error } = await client
     .from('video_chat_messages')
-    .select('id, user_id, body, created_at')
+    .select('id, youtube_video_id, user_id, body, created_at')
     .eq('youtube_video_id', youtubeVideoId)
     .order('created_at', { ascending: false })
     .limit(limit);
@@ -78,11 +158,33 @@ export async function postVideoChatMessage(
   const { data, error } = await client
     .from('video_chat_messages')
     .insert({ youtube_video_id: youtubeVideoId, user_id: userId, body })
-    .select('id, user_id, body, created_at')
+    .select('id, youtube_video_id, user_id, body, created_at')
     .single();
   if (error) throw new Error(error.message);
   const [withAuthor] = await withAuthors([data as RawRow]);
   return withAuthor;
+}
+
+/**
+ * Delete the caller's OWN live-chat message (the own-row DELETE
+ * policy exists since 0008). Same zero-row guard as the other
+ * deletes (bug fix, 29 Nov 2026): RLS filtering a delete to zero
+ * rows returns success, so the affected rows are counted and zero
+ * is an error with a clear message — never a silent no-op.
+ */
+export async function deleteVideoChatMessage(messageId: string): Promise<void> {
+  const client = requireSupabase();
+  const { data, error } = await client
+    .from('video_chat_messages')
+    .delete()
+    .eq('id', messageId)
+    .select('id');
+  if (error) throw new Error(error.message);
+  if (!data || data.length === 0) {
+    throw new Error(
+      'That message could not be deleted. It may have been sent from a different signed-in account.',
+    );
+  }
 }
 
 /**
@@ -102,31 +204,49 @@ export function subscribeVideoChat(
   youtubeVideoId: string,
   handlers: {
     onInsert: (message: VideoChatMessage) => void;
+    onDelete?: (messageId: string) => void;
     onResubscribed: () => void;
   },
 ): () => void {
   if (!isSupabaseConfigured) return () => undefined;
   const client = requireSupabase();
-  const channel = client
-    .channel(uniqueTopic(`video-chat:${youtubeVideoId}`))
-    .on(
+  const channel = client.channel(uniqueTopic(`video-chat:${youtubeVideoId}`));
+  channel.on(
+    'postgres_changes',
+    {
+      event: 'INSERT',
+      schema: 'public',
+      table: 'video_chat_messages',
+      filter: `youtube_video_id=eq.${youtubeVideoId}`,
+    },
+    (payload) => {
+      const row = payload.new as RawRow;
+      // The realtime payload carries no youtube_video_id filter
+      // column copy beyond the row itself; stamp it so author
+      // resolution keys the RPC correctly.
+      void withAuthors([{ ...row, youtube_video_id: youtubeVideoId }]).then(([message]) => {
+        if (message) handlers.onInsert(message);
+      });
+    },
+  );
+  if (handlers.onDelete) {
+    channel.on(
       'postgres_changes',
       {
-        event: 'INSERT',
+        event: 'DELETE',
         schema: 'public',
         table: 'video_chat_messages',
         filter: `youtube_video_id=eq.${youtubeVideoId}`,
       },
       (payload) => {
-        const row = payload.new as RawRow;
-        void withAuthors([row]).then(([message]) => {
-          if (message) handlers.onInsert(message);
-        });
+        const id = (payload.old as Partial<RawRow> | null)?.id;
+        if (id) handlers.onDelete?.(id);
       },
-    )
-    .subscribe((status) => {
-      if (status === 'SUBSCRIBED') handlers.onResubscribed();
-    });
+    );
+  }
+  channel.subscribe((status) => {
+    if (status === 'SUBSCRIBED') handlers.onResubscribed();
+  });
   return () => {
     void client.removeChannel(channel);
   };

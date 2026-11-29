@@ -1612,7 +1612,15 @@ export function WatchScreen({ route, navigation }: Props) {
           {resolved.isLive && resolved.youtubeVideoId ? (
             <LiveChatCard
               youtubeVideoId={resolved.youtubeVideoId}
-              user={chatUser ? { id: chatUser.id, displayName: chatUser.displayName } : null}
+              user={
+                chatUser
+                  ? {
+                      id: chatUser.id,
+                      displayName: chatUser.displayName,
+                      avatarUrl: chatUser.avatarUrl ?? null,
+                    }
+                  : null
+              }
               onSignIn={() => navigation.navigate('SignIn')}
             />
           ) : null}

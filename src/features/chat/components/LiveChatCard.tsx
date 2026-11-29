@@ -15,16 +15,19 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { nativeApp, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import { formatChatTime } from '../../../lib/format';
 import {
+  deleteVideoChatMessage,
   fetchVideoChatMessages,
   isVideoChatUnavailable,
   postVideoChatMessage,
   subscribeVideoChat,
   type VideoChatMessage,
 } from '../videoChatService';
+import { ChatAvatar } from './ChatAvatar';
+import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 
 interface Props {
   youtubeVideoId: string;
-  user: { id: string; displayName: string | null } | null;
+  user: { id: string; displayName: string | null; avatarUrl?: string | null } | null;
   onSignIn: () => void;
 }
 
@@ -50,8 +53,15 @@ type LocalMessage = VideoChatMessage & { delivery?: 'pending' | 'failed' };
 export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
   const { colors } = useTheme();
   const styles = React.useMemo(() => createStyles(colors), [colors]);
+  // The composer's left circle is the user's OWN avatar (user's
+  // YouTube reference, 29 Nov 2026: with the keyboard open the
+  // composer row carries the member's own avatar beside the pill) —
+  // their built-in pick when one is set, else their photo/initial.
+  const ownBuiltInSource = useOwnBuiltInAvatarSource();
   const [messages, setMessages] = useState<VideoChatMessage[]>([]);
   const [temps, setTemps] = useState<LocalMessage[]>([]);
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'hidden' | 'error'>('loading');
   const [draft, setDraft] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
@@ -101,6 +111,10 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
           ),
         );
         setState('ready');
+      },
+      onDelete: (messageId) => {
+        if (!active) return;
+        setMessages((prev) => prev.filter((m) => m.id !== messageId));
       },
       onResubscribed: () => {
         void run();
@@ -173,6 +187,8 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
       id: tempId,
       userId: user.id,
       authorName: user.displayName,
+      authorAvatarId: null,
+      authorAvatarUrl: null,
       body,
       createdAt: new Date().toISOString(),
       delivery: 'pending',
@@ -188,6 +204,29 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
       prev.map((t) => (t.id === temp.id ? { ...t, delivery: 'pending' as const } : t)),
     );
     void deliver(temp.id, temp.body);
+  };
+
+  // Delete one of the user's OWN stored messages (bug fix, 29 Nov
+  // 2026: live chat had no delete path at all). Two-tap confirm, the
+  // same pattern as Watch comments; optimistic remove, restored with
+  // a visible reason when the delete fails.
+  const deleteOwn = async (m: LocalMessage) => {
+    setDeleteError(null);
+    setMessages((prev) => prev.filter((x) => x.id !== m.id));
+    try {
+      await deleteVideoChatMessage(m.id);
+    } catch (e) {
+      setMessages((prev) =>
+        prev.some((x) => x.id === m.id) ? prev : [...prev, m].sort((a, b) =>
+          a.createdAt < b.createdAt ? -1 : 1,
+        ),
+      );
+      setDeleteError(
+        e instanceof Error && e.message
+          ? e.message
+          : 'Your message could not be deleted. Please try again.',
+      );
+    }
   };
 
   const renderRow = (m: LocalMessage) => {
@@ -213,9 +252,38 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
         </Pressable>
       );
     }
+    const isOwn = Boolean(user) && m.userId === user?.id && !m.delivery;
+    const confirming = confirmingDeleteId === m.id;
     return (
       <View key={m.id} style={[styles.msgRow, m.delivery === 'pending' ? styles.msgPending : null]}>
         {row}
+        {isOwn ? (
+          <Pressable
+            onPress={() => {
+              if (confirming) {
+                setConfirmingDeleteId(null);
+                void deleteOwn(m);
+              } else {
+                setConfirmingDeleteId(m.id);
+              }
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={
+              confirming ? 'Tap again to delete your message' : 'Delete your message'
+            }
+            style={styles.deleteRow}
+          >
+            <MaterialIcons
+              name="delete-outline"
+              size={14}
+              color={confirming ? colors.accent : colors.textSecondary}
+            />
+            <Text style={[styles.deleteText, confirming && styles.deleteTextConfirm]}>
+              {confirming ? 'Tap again to delete' : 'Delete'}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   };
@@ -269,8 +337,20 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
               </Pressable>
             ) : null}
           </View>
+          {deleteError ? (
+            <Text style={styles.deleteErrorText} accessibilityRole="alert">
+              {deleteError}
+            </Text>
+          ) : null}
           {user ? (
             <View style={styles.inputRow}>
+              <ChatAvatar
+                userId={user.id}
+                displayName={user.displayName}
+                avatarUrl={user.avatarUrl ?? null}
+                builtInSource={ownBuiltInSource}
+                size={32}
+              />
               <TextInput
                 style={styles.input}
                 value={draft}
@@ -340,6 +420,20 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.danger,
       fontWeight: '600',
       marginTop: 1,
+    },
+    deleteRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      marginTop: 2,
+      alignSelf: 'flex-start',
+    },
+    deleteText: { fontSize: 12, color: colors.textSecondary },
+    deleteTextConfirm: { color: colors.danger, fontWeight: '600' },
+    deleteErrorText: {
+      ...typography.metadata,
+      color: colors.danger,
+      marginTop: spacing.sm,
     },
     newPill: {
       position: 'absolute',

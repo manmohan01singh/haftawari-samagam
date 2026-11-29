@@ -5,15 +5,23 @@ import { avatarById } from '../../config/avatars';
 /**
  * The user's chosen built-in avatar (user order, 29 Nov 2026).
  *
- * Device-local by design: the profiles table's avatar_url is the
- * member's REAL photo (synced from Google sign-in) and a built-in
- * cartoon pick must never overwrite it, so the choice lives here —
- * persisted in AsyncStorage under hs.profile.avatar.v1, following
- * the same pattern as the appearance keys (hs.appearance.*) and the
+ * This store is the device's render cache for the pick — persisted
+ * in AsyncStorage under hs.profile.avatar.v1, following the same
+ * pattern as the appearance keys (hs.appearance.*) and the
  * preferences store. Only the avatar id is stored; the registry in
  * src/config/avatars.ts owns the names and images, so a renamed or
  * replaced avatar needs no migration of this value (an id that no
  * longer exists simply resolves to "no built-in avatar").
+ *
+ * DESIGN OVERRIDE (user order, later on 29 Nov 2026): the pick
+ * originally lived ONLY here so it could never touch the profile —
+ * the user then explicitly ordered that other members must SEE the
+ * pick, which a device-local value can never do. The pick now also
+ * persists server-side in `profiles.avatar_id` (migration 0009 — a
+ * dedicated column; avatar_url still holds ONLY the member's real
+ * Google photo and is never overwritten by a pick). avatarProfileSync
+ * keeps this store and the profile row in step; every surface keeps
+ * reading this store exactly as before.
  */
 export const AVATAR_STORAGE_KEY = 'hs.profile.avatar.v1';
 

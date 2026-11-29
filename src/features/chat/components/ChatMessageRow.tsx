@@ -1,28 +1,36 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { ImageSource } from 'expo-image';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { spacing, useTheme, type ThemeColors } from '../../../theme';
 import { formatChatTime } from '../../../lib/format';
+import { SMALL_ICON_HIT_SLOP } from '../../../lib/touch';
+import { avatarById } from '../../../config/avatars';
 import type { ChatMessageWithAuthor } from '../types';
 import { ChatAvatar } from './ChatAvatar';
 
 interface ChatMessageRowProps {
   message: ChatMessageWithAuthor;
+  /** True when this row is the signed-in user's own message. */
+  isOwn?: boolean;
   /**
    * The signed-in user's own profile photo, passed by the host ONLY
-   * for the user's own rows. Other participants' avatar data does
-   * not exist in the chat payload (names only), so their rows keep
-   * the coloured initial — never a fabricated photo.
+   * for the user's own rows.
    */
   ownAvatarUrl?: string | null;
   /**
    * The user's chosen built-in avatar, passed by the host ONLY for
    * the user's own rows (same rule as ownAvatarUrl): when a pick
    * exists it is what their own rows show (user order, 29 Nov 2026).
+   * OTHER authors' picks arrive inside the message's author payload
+   * (migration 0009) and are resolved by the row itself — every
+   * member's chosen avatar renders, not just the viewer's own.
    */
   ownBuiltInSource?: ImageSource | null;
   /** Retry a failed optimistic send (own rows only). */
   onRetry?: (messageId: string) => void;
+  /** Delete this stored message (own rows only, host-gated). */
+  onDelete?: (messageId: string) => void;
 }
 
 /** Honest fallback when a member's name is not knowable to the caller. */
@@ -37,23 +45,32 @@ export const UNKNOWN_AUTHOR_LABEL = 'Sangat member';
  */
 export const ChatMessageRow = React.memo(function ChatMessageRow({
   message,
+  isOwn = false,
   ownAvatarUrl,
   ownBuiltInSource,
   onRetry,
+  onDelete,
 }: ChatMessageRowProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const name = message.author.displayName?.trim() ? message.author.displayName : UNKNOWN_AUTHOR_LABEL;
   const time = formatChatTime(message.created_at);
   const pending = message.delivery === 'pending';
   const failed = message.delivery === 'failed';
+  // Identity resolution: own rows use the host-passed device pick /
+  // photo (freshest); other authors use THEIR payload — their
+  // built-in pick when they made one, else their real photo, else
+  // the coloured initial (ChatAvatar's own precedence).
+  const authorBuiltInSource = avatarById(message.author.avatarId)?.image ?? null;
+  const canDelete = isOwn && Boolean(onDelete) && !pending && !failed;
   return (
     <View style={[styles.row, pending ? styles.rowPending : null]}>
       <ChatAvatar
         userId={message.user_id}
         displayName={message.author.displayName}
-        avatarUrl={ownAvatarUrl ?? null}
-        builtInSource={ownBuiltInSource ?? null}
+        avatarUrl={isOwn ? (ownAvatarUrl ?? null) : (message.author.avatarUrl ?? null)}
+        builtInSource={isOwn ? (ownBuiltInSource ?? null) : authorBuiltInSource}
       />
       <View style={styles.textWrap}>
         <Text style={styles.textBlock}>
@@ -75,6 +92,33 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
             hitSlop={6}
           >
             <Text style={styles.failedText}>Not sent — tap to retry</Text>
+          </Pressable>
+        ) : null}
+        {canDelete ? (
+          <Pressable
+            onPress={() => {
+              if (confirmingDelete) {
+                setConfirmingDelete(false);
+                onDelete?.(message.id);
+              } else {
+                setConfirmingDelete(true);
+              }
+            }}
+            hitSlop={SMALL_ICON_HIT_SLOP}
+            accessibilityRole="button"
+            accessibilityLabel={
+              confirmingDelete ? 'Tap again to delete your message' : 'Delete your message'
+            }
+            style={styles.deleteRow}
+          >
+            <MaterialIcons
+              name="delete-outline"
+              size={16}
+              color={confirmingDelete ? colors.accent : colors.textSecondary}
+            />
+            <Text style={[styles.deleteText, confirmingDelete && styles.deleteTextConfirm]}>
+              {confirmingDelete ? 'Tap again to delete' : 'Delete'}
+            </Text>
           </Pressable>
         ) : null}
       </View>
@@ -110,6 +154,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     fontWeight: '600',
     marginTop: 2,
   },
+  deleteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+    alignSelf: 'flex-start',
+  },
+  deleteText: { fontSize: 12, color: colors.textSecondary },
+  deleteTextConfirm: { color: colors.danger, fontWeight: '600' },
   name: {
     fontSize: 14,
     lineHeight: 20,

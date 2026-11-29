@@ -80,6 +80,13 @@ export interface UseSessionChatResult {
   send: (body: string) => Promise<boolean>;
   /** Resend one failed optimistic row by its (temporary) id. */
   retrySend: (messageId: string) => Promise<boolean>;
+  /**
+   * Delete one of the user's OWN stored messages (optimistic; the
+   * row is restored and `deleteError` set when the delete fails).
+   */
+  deleteMessage: (messageId: string) => Promise<boolean>;
+  /** Why the last own-message delete failed, or null. */
+  deleteError: string | null;
 }
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -165,7 +172,8 @@ export function useSessionChat(
   const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(
     null,
   );
-  const [authors, setAuthors] = useState<Record<string, string | null>>({});
+  const [authors, setAuthors] = useState<Record<string, chatService.AuthorInfo>>({});
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -265,7 +273,7 @@ export function useSessionChat(
         // members to their own row). When the RPC is unavailable or
         // leaves ids unanswered, fall back to the direct profile read
         // for the remainder (own row + anything admins may read).
-        let found: Record<string, string | null> = {};
+        let found: Record<string, chatService.AuthorInfo> = {};
         try {
           found = await chatService.fetchParticipantNames(sessionId, missing);
         } catch {
@@ -351,6 +359,12 @@ export function useSessionChat(
         },
         onUpdate: (message) => {
           mergeMessage(message);
+        },
+        onDelete: (messageId) => {
+          setHistory((prev) => ({
+            ...prev,
+            messages: prev.messages.filter((m) => m.id !== messageId),
+          }));
         },
         // GAP RECOVERY (deep-research finding, 28 Nov 2026):
         // Realtime does not replay messages missed while the socket
@@ -508,16 +522,52 @@ export function useSessionChat(
     [user, hasJoined, deliver, setDelivery],
   );
 
+  // ── Delete own message (bug fix, 29 Nov 2026) ────────────────────
+  // Session chat had NO delete path at all in the UI, and chat_messages
+  // had no own-row DELETE policy until migration 0009. Optimistic
+  // remove; on failure the row is restored AND the reason is surfaced
+  // (deleteError) — never a silent restore.
+  const deleteMessage = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      if (!user) return false;
+      const existing = historyRef.current.messages.find((m) => m.id === messageId);
+      if (!existing || existing.user_id !== user.id) return false;
+      setDeleteError(null);
+      removeMessage(messageId);
+      try {
+        await chatService.deleteOwnMessage(messageId);
+        return true;
+      } catch (e) {
+        mergeMessage(existing);
+        setDeleteError(
+          e instanceof Error && e.message
+            ? e.message
+            : 'Your message could not be deleted. Please try again.',
+        );
+        return false;
+      }
+    },
+    [user, removeMessage, mergeMessage],
+  );
+
   // ── Attach authors (profile read > host map > own name > unknown) ─
   const messages = useMemo<ChatMessageWithAuthor[]>(
     () =>
       rawMessages.map((message) => {
+        const info = authors[message.user_id];
+        const isOwn = Boolean(user) && message.user_id === user?.id;
         const author: ChatAuthor = {
           userId: message.user_id,
           displayName:
-            authors[message.user_id] ??
+            info?.displayName ??
             options.authorNames?.[message.user_id] ??
-            (user && message.user_id === user.id ? user.displayName : null),
+            (isOwn ? (user?.displayName ?? null) : null),
+          // Another member's built-in pick / photo (migration 0009):
+          // their rows now render the avatar THEY chose, not only on
+          // their own device. The viewer's own row is rendered from
+          // the device pick by the host, as before.
+          avatarId: info?.avatarId ?? null,
+          avatarUrl: info?.avatarUrl ?? (isOwn ? (user?.avatarUrl ?? null) : null),
         };
         const delivery = deliveryById[message.id];
         return delivery ? { ...message, author, delivery } : { ...message, author };
@@ -541,5 +591,7 @@ export function useSessionChat(
     sendError,
     send,
     retrySend,
+    deleteMessage,
+    deleteError,
   };
 }
