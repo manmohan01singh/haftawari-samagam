@@ -34,7 +34,7 @@ import {
   type CardVideoData,
 } from '../../components/video/cardData';
 import { useAuth } from '../../features/auth';
-import { ChatPreviewCard, LiveChatCard, SessionChat } from '../../features/chat/components';
+import { ChatPreviewCard, SessionChat } from '../../features/chat/components';
 import {
   CommentsPreviewRow,
   VideoCommentsSheet,
@@ -1623,26 +1623,19 @@ export function WatchScreen({ route, navigation }: Props) {
             </View>
           ) : null}
 
-          {/* Live chat for a YouTube LIVE broadcast (fault 42):
-              the sangat's own chat for this broadcast, above the
-              comments. Renders nothing until migration 0008 is
-              applied, and only for genuinely live broadcasts. */}
-          {resolved.isLive && resolved.youtubeVideoId ? (
-            <LiveChatCard
-              youtubeVideoId={resolved.youtubeVideoId}
-              viewerIsAdmin={isAdmin}
-              user={
-                chatUser
-                  ? {
-                      id: chatUser.id,
-                      displayName: chatUser.displayName,
-                      avatarUrl: chatUser.avatarUrl ?? null,
-                    }
-                  : null
-              }
-              onSignIn={() => navigation.navigate('SignIn')}
-            />
-          ) : null}
+          {/* ONE chat only on a live broadcast (user order, 29 Nov
+              2026, SW v67): the separate LiveChatCard
+              (video_chat_messages) that used to render here is
+              REMOVED — his phone showed TWO stacked chats (the
+              card above, the comments-as-"Live Chat" below). The
+              surviving surface is the Sangat comments presented as
+              "Live Chat" (CommentsPreviewRow + the live panel
+              below), which inherited the card's UI language —
+              header, composer, tail-following flow. Hosted/session
+              surfaces are untouched: sessions keep SessionChat on
+              SessionWatch, and this block only ever rendered for
+              YouTube-source lives anyway (hosted rows resolve
+              isLive=false on Watch). */}
 
           {/* Comments (Phase 13) sit ABOVE the description (user
               change request, 27 Nov, verified on his phone on build
@@ -1733,7 +1726,6 @@ export function WatchScreen({ route, navigation }: Props) {
     commentCount,
     comments,
     chatUser,
-    isAdmin,
     likeStatus,
     likeCount,
     likedByMe,

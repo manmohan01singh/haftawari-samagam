@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -11,6 +11,8 @@ import {
   TextInput,
   useWindowDimensions,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import {
@@ -46,7 +48,13 @@ export interface VideoCommentsSheetProps {
    * fills its host edge-to-edge — Watch hosts it inline directly
    * under the player for LIVE broadcasts, so it spans player-bottom
    * → screen-bottom like YouTube's live chat (user order, 29 Nov
-   * 2026); the 50% cap does NOT apply to this presentation.
+   * 2026); the 50% cap does NOT apply to this presentation. The
+   * panel presents the stream as a CHRONOLOGICAL CHAT — oldest at
+   * the top, new messages at the BOTTOM, view following the tail
+   * (user correction, 29 Nov 2026: "nava comment thale aunge") —
+   * with the removed LiveChatCard's UI language (chat header,
+   * DP + pill + send-arrow composer, "New messages" pill). The
+   * sheet keeps the comments order (newest first) + admin pin.
    */
   variant?: 'sheet' | 'livePanel';
   /**
@@ -274,6 +282,17 @@ export function VideoCommentsSheet({
   // arrival. The viewer's own rows count as admin rows when the
   // viewer is an admin (their payload flag can lag a refetch).
   const displayComments = useMemo(() => {
+    if (isPanel) {
+      // LIVE PANEL — chronological chat flow (user correction,
+      // 29 Nov 2026): the hook holds the stream newest-first; the
+      // panel presents it oldest → newest so new messages land at
+      // the BOTTOM and the view follows the tail, exactly like a
+      // live chat. NO admin pinning in this presentation — a pin
+      // fights the tail flow (the same reasoning that kept session
+      // chat unpinned in v66); the Admin badge + highlight on the
+      // rows themselves stay.
+      return [...comments].reverse();
+    }
     const pinned: VideoCommentWithAuthor[] = [];
     const rest: VideoCommentWithAuthor[] = [];
     for (const c of comments) {
@@ -282,7 +301,7 @@ export function VideoCommentsSheet({
       (adminAuthor ? pinned : rest).push(c);
     }
     return pinned.length > 0 ? [...pinned, ...rest] : comments;
-  }, [comments, viewerIsAdmin, user]);
+  }, [comments, viewerIsAdmin, user, isPanel]);
 
   const renderItem = useCallback(
     ({ item }: { item: VideoCommentWithAuthor }) => (
@@ -299,14 +318,59 @@ export function VideoCommentsSheet({
   );
   const keyExtractor = useCallback((item: VideoCommentWithAuthor) => item.id, []);
 
+  // ── Live-panel tail following (LiveChatCard's Phase-2 behaviour,
+  // carried over with its UI): the panel scrolls to the newest
+  // message ONLY when the reader is already at/near the bottom —
+  // or has just posted — and otherwise offers a "New messages"
+  // pill instead of yanking the scroll. Sheet hosting never uses
+  // any of this (its list is newest-first with MVCP anchoring).
+  const listRef = useRef<FlatList<VideoCommentWithAuthor>>(null);
+  const atBottomRef = useRef(true);
+  const panelCountRef = useRef(0);
+  const [showNewPill, setShowNewPill] = useState(false);
+  const panelCount = displayComments.length;
+  useEffect(() => {
+    if (!isPanel) return;
+    if (panelCount > panelCountRef.current) {
+      if (atBottomRef.current) {
+        requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+      } else if (panelCountRef.current > 0) {
+        setShowNewPill(true);
+      }
+    }
+    panelCountRef.current = panelCount;
+  }, [isPanel, panelCount]);
+  const handlePanelScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+      const distance = contentSize.height - layoutMeasurement.height - contentOffset.y;
+      const atBottom = distance < 80;
+      atBottomRef.current = atBottom;
+      if (atBottom) setShowNewPill(false);
+    },
+    [],
+  );
+  const jumpToLatest = useCallback(() => {
+    setShowNewPill(false);
+    atBottomRef.current = true;
+    listRef.current?.scrollToEnd({ animated: true });
+  }, []);
+
   const handleSend = useCallback(async () => {
     if (!draft.trim() || posting) return;
     const sent = await postComment(draft);
     if (sent) {
       setDraft('');
+      if (isPanel) {
+        // The sender always lands on their own message (chat
+        // behaviour): force the tail follow for this arrival.
+        atBottomRef.current = true;
+        setShowNewPill(false);
+        requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+      }
       inputRef.current?.focus();
     }
-  }, [draft, posting, postComment]);
+  }, [draft, posting, postComment, isPanel]);
 
   let body: React.ReactNode;
   if (commentsStatus === 'loading') {
@@ -337,25 +401,38 @@ export function VideoCommentsSheet({
   } else if (comments.length === 0) {
     body = (
       <View style={styles.centerState}>
-        <Text style={styles.stateTitle}>No comments yet</Text>
+        {isPanel ? null : <Text style={styles.stateTitle}>No comments yet</Text>}
         <Text style={styles.stateMessage}>
-          {live
-            ? 'Be the first to share in the live chat.'
-            : 'Be the first to share about this recording.'}
+          {isPanel
+            ? // The removed LiveChatCard's empty line, verbatim —
+              // the panel inherits its UI language.
+              'No messages yet — the sangat is listening.'
+            : live
+              ? 'Be the first to share in the live chat.'
+              : 'Be the first to share about this recording.'}
         </Text>
       </View>
     );
   } else {
     body = (
       <FlatList
+        ref={isPanel ? listRef : undefined}
         data={displayComments}
-        // Pin re-ordering and realtime prepends must not yank a
-        // reader who has scrolled down: the viewport stays
-        // anchored to the row they are reading.
-        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+        // SHEET: pin re-ordering and realtime prepends must not
+        // yank a reader who has scrolled down — the viewport stays
+        // anchored to the row they are reading (MVCP). PANEL: no
+        // MVCP — the list is chronological and the tail-follow
+        // machinery above owns the scroll.
+        maintainVisibleContentPosition={isPanel ? undefined : { minIndexForVisible: 0 }}
+        onScroll={isPanel ? handlePanelScroll : undefined}
+        scrollEventThrottle={isPanel ? 100 : undefined}
         keyExtractor={keyExtractor}
         renderItem={renderItem}
-        onEndReached={commentsHasMore ? () => void loadMoreComments() : undefined}
+        // Paging older comments is a SHEET behaviour: in the panel
+        // the list end IS the newest message, so onEndReached must
+        // never fire a history page there (the panel works within
+        // the hook's newest-300 window, like the old card's 100).
+        onEndReached={!isPanel && commentsHasMore ? () => void loadMoreComments() : undefined}
         onEndReachedThreshold={0.4}
         ListFooterComponent={
           loadingMore ? (
@@ -398,6 +475,7 @@ export function VideoCommentsSheet({
           <View style={styles.dragHandle} />
         </View>
         <View style={styles.headerRow}>
+          {isPanel ? <MaterialIcons name="chat" size={18} color={colors.text} /> : null}
           <Text style={styles.title}>{live ? 'Live chat' : 'Sangat comments'}</Text>
           {commentsStatus === 'ready' && commentCount != null ? (
             <Text style={styles.headerCount}>{formatCount(commentCount)}</Text>
@@ -416,25 +494,40 @@ export function VideoCommentsSheet({
         </View>
       </View>
 
-      <View style={styles.listArea}>{body}</View>
+      <View style={styles.listArea}>
+        {body}
+        {isPanel && showNewPill ? (
+          <Pressable
+            style={styles.newPill}
+            onPress={jumpToLatest}
+            accessibilityRole="button"
+            accessibilityLabel="Jump to the newest messages"
+          >
+            <MaterialIcons name="arrow-downward" size={14} color={colors.subscribeText} />
+            <Text style={styles.newPillText}>New messages</Text>
+          </Pressable>
+        ) : null}
+      </View>
 
       {commentsStatus !== 'unavailable' ? (
         user ? (
           <>
-            <View style={styles.identityRow}>
-              <ChatAvatar
-                userId={user.id}
-                displayName={identityName}
-                avatarUrl={user.avatarUrl ?? null}
-                builtInSource={ownBuiltInSource}
-                size={24}
-              />
-              <Text style={styles.identityText}>
-                {identityName
-                  ? `Comment publicly as ${identityName}`
-                  : 'Comment publicly — no display name is set on your profile.'}
-              </Text>
-            </View>
+            {isPanel ? null : (
+              <View style={styles.identityRow}>
+                <ChatAvatar
+                  userId={user.id}
+                  displayName={identityName}
+                  avatarUrl={user.avatarUrl ?? null}
+                  builtInSource={ownBuiltInSource}
+                  size={24}
+                />
+                <Text style={styles.identityText}>
+                  {identityName
+                    ? `Comment publicly as ${identityName}`
+                    : 'Comment publicly — no display name is set on your profile.'}
+                </Text>
+              </View>
+            )}
             {postError ? (
               <Text style={styles.errorText} accessibilityRole="alert">
                 {postError} Your draft is kept below — tap Send to retry.
@@ -445,27 +538,39 @@ export function VideoCommentsSheet({
                 {deleteError}
               </Text>
             ) : null}
-            <View style={styles.inputRow}>
-              <View style={styles.inputPill}>
-                <TextInput
-                  ref={inputRef}
-                  style={styles.input}
-                  value={draft}
-                  onChangeText={setDraft}
-                  placeholder="Add a comment…"
-                  placeholderTextColor={colors.textSecondary}
-                  maxLength={MAX_COMMENT_LENGTH}
-                  multiline
-                  returnKeyType="send"
-                  onSubmitEditing={() => void handleSend()}
-                  blurOnSubmit={false}
-                  enterKeyHint="send"
+            {isPanel ? (
+              // The removed LiveChatCard's composer, verbatim in
+              // shape: the viewer's own DP, a pill input ("Chat…"),
+              // and a send arrow OUTSIDE the pill — over the same
+              // working comments stream underneath.
+              <View style={styles.chatComposerRow}>
+                <ChatAvatar
+                  userId={user.id}
+                  displayName={identityName}
+                  avatarUrl={user.avatarUrl ?? null}
+                  builtInSource={ownBuiltInSource}
+                  size={32}
                 />
+                <View style={styles.chatInputPill}>
+                  <TextInput
+                    ref={inputRef}
+                    style={styles.chatInput}
+                    value={draft}
+                    onChangeText={setDraft}
+                    placeholder="Chat…"
+                    placeholderTextColor={colors.textSecondary}
+                    maxLength={MAX_COMMENT_LENGTH}
+                    returnKeyType="send"
+                    onSubmitEditing={() => void handleSend()}
+                    blurOnSubmit={false}
+                    enterKeyHint="send"
+                  />
+                </View>
                 <Pressable
                   onPress={() => void handleSend()}
                   disabled={!draft.trim() || posting}
                   accessibilityRole="button"
-                  accessibilityLabel="Post comment"
+                  accessibilityLabel="Send message"
                   accessibilityState={{ disabled: !draft.trim() || posting }}
                   hitSlop={SMALL_ICON_HIT_SLOP}
                   style={!draft.trim() ? styles.sendDisabled : undefined}
@@ -481,7 +586,45 @@ export function VideoCommentsSheet({
                   )}
                 </Pressable>
               </View>
-            </View>
+            ) : (
+              <View style={styles.inputRow}>
+                <View style={styles.inputPill}>
+                  <TextInput
+                    ref={inputRef}
+                    style={styles.input}
+                    value={draft}
+                    onChangeText={setDraft}
+                    placeholder="Add a comment…"
+                    placeholderTextColor={colors.textSecondary}
+                    maxLength={MAX_COMMENT_LENGTH}
+                    multiline
+                    returnKeyType="send"
+                    onSubmitEditing={() => void handleSend()}
+                    blurOnSubmit={false}
+                    enterKeyHint="send"
+                  />
+                  <Pressable
+                    onPress={() => void handleSend()}
+                    disabled={!draft.trim() || posting}
+                    accessibilityRole="button"
+                    accessibilityLabel="Post comment"
+                    accessibilityState={{ disabled: !draft.trim() || posting }}
+                    hitSlop={SMALL_ICON_HIT_SLOP}
+                    style={!draft.trim() ? styles.sendDisabled : undefined}
+                  >
+                    {posting ? (
+                      <ActivityIndicator size="small" color={colors.accent} />
+                    ) : (
+                      <MaterialIcons
+                        name="send"
+                        size={22}
+                        color={draft.trim() ? colors.accent : colors.textSecondary}
+                      />
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+            )}
           </>
         ) : (
           <View style={styles.signInRow}>
@@ -568,6 +711,9 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     gap: spacing.xs,
     marginTop: spacing.xs,
+    // A real tap target, not just the 12px label (the affordance
+    // must be easy to hit on a phone, in both presentations).
+    paddingVertical: spacing.xs,
     alignSelf: 'flex-start',
   },
   deleteText: { fontSize: 12, color: colors.textSecondary },
@@ -603,6 +749,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   identityText: { ...typography.metadata, color: colors.textSecondary, flex: 1 },
   errorText: {
     ...typography.metadata,
+    fontWeight: '600',
     color: colors.danger,
     marginHorizontal: spacing.lg,
     marginTop: spacing.sm,
@@ -623,6 +770,51 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.sm,
   },
   input: { flex: 1, ...typography.body, color: colors.text, maxHeight: 100, paddingVertical: 2 },
+  // Live-panel composer (the removed LiveChatCard's): own DP +
+  // pill input + send arrow, under a hairline, mirroring the
+  // card's inputRow — surfaceVariant pill on the panel's surface
+  // ground, the same relationship the sheet's pill uses.
+  chatComposerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.sm,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  chatInputPill: {
+    flex: 1,
+    backgroundColor: colors.surfaceVariant,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.lg,
+    minHeight: 40,
+    justifyContent: 'center',
+  },
+  chatInput: { ...typography.body, color: colors.text, paddingVertical: 8 },
+  // "New messages" pill (LiveChatCard's, same tokens): floats over
+  // the panel's list bottom when the reader has scrolled up and
+  // new messages land below.
+  newPill: {
+    position: 'absolute',
+    bottom: spacing.sm,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    backgroundColor: colors.subscribeBackground,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  newPillText: { ...typography.chip, color: colors.subscribeText },
   sendDisabled: { opacity: 0.5 },
   signInRow: { alignItems: 'center', paddingBottom: spacing.lg },
 });
