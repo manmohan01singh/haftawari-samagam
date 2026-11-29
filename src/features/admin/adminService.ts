@@ -422,6 +422,38 @@ export async function createSession(
   actorId: string,
 ): Promise<SamagamSession> {
   const supabase = requireSupabase();
+  // Known-end gate (PERMANENT RULE, user 29 Nov 2026): a session's end
+  // is ALWAYS start + the recording's real length — never an estimate
+  // or a cap. If no explicit end was given and the video's duration is
+  // unknown, fetch it from YouTube right now and store it; if it still
+  // cannot be verified, refuse to create the session. (The 29 Nov
+  // Haftawari fault — a session demanding a live position past the
+  // recording's end and starting at 0:00 — came from a session created
+  // with duration NULL. Migration 0016 enforces the same rule at the
+  // database for the SQL path.)
+  if (input.scheduledEndAt == null) {
+    const { data: videoRow, error: videoError } = await supabase
+      .from('videos')
+      .select('id, youtube_video_id, duration_seconds')
+      .eq('id', input.videoId)
+      .maybeSingle();
+    if (videoError) throw videoError;
+    if (!videoRow) throw new Error('That video no longer exists — the session was not created.');
+    if (videoRow.duration_seconds == null) {
+      let fetched: number | null = null;
+      if (videoRow.youtube_video_id) {
+        const metadata = await validateVideoUrlOrId(videoRow.youtube_video_id);
+        fetched = metadata ? parseIso8601Duration(metadata.durationIso8601) : null;
+      }
+      if (fetched != null && fetched > 0) {
+        await setVideoDuration(input.videoId, fetched, actorId);
+      } else {
+        throw new Error(
+          "This video's length could not be verified from YouTube, so the session was not created. A session's end must be its start plus the recording's real length — try again once the length is available.",
+        );
+      }
+    }
+  }
   // Duplicate guard (audit P2, 28 Nov 2026): the twin-session
   // incident (two sessions for the same video 4 s apart) happened
   // AFTER the first submit completed, so the form's busy flag could
