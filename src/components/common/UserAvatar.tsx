@@ -1,12 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { Image } from 'expo-image';
+import { Image, type ImageSource } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useTheme, type ThemeColors } from '../../theme';
 
 interface UserAvatarProps {
   /** Real profile photo URL (e.g. the synced Google DP), when one exists. */
   avatarUrl?: string | null;
+  /**
+   * The user's chosen built-in avatar (src/config/avatars.ts), when
+   * one is selected. It wins over the photo/initial on the surfaces
+   * that pass it (Profile hero, Settings account row): picking an
+   * avatar is an explicit act, so what the user picked is what they
+   * see. Surfaces that do not pass it keep the photo/initial rule.
+   */
+  builtInSource?: ImageSource | null;
   /** Fallback initial (display name / email first letter). */
   initial?: string | null;
   size?: number;
@@ -23,7 +31,7 @@ interface UserAvatarProps {
  * header/nav components (AppHeader, BottomNav) apply the same rule
  * in their own avatar slots.
  */
-export function UserAvatar({ avatarUrl, initial, size = 40, initialFontSize }: UserAvatarProps) {
+export function UserAvatar({ avatarUrl, builtInSource, initial, size = 40, initialFontSize }: UserAvatarProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   // Remember WHICH url failed: a new URL (sign-in as someone else,
@@ -31,6 +39,21 @@ export function UserAvatar({ avatarUrl, initial, size = 40, initialFontSize }: U
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   const circle = { width: size, height: size, borderRadius: size / 2 };
+  if (builtInSource) {
+    // The built-in renders are transparent busts, not square photos:
+    // they sit on the surface-variant disc, framed from the top so
+    // the face — not the chest — fills the circle.
+    return (
+      <View style={[styles.builtInDisc, circle]}>
+        <Image
+          source={builtInSource}
+          style={{ width: size, height: size }}
+          contentFit="cover"
+          contentPosition="top"
+        />
+      </View>
+    );
+  }
   if (avatarUrl && failedUrl !== avatarUrl) {
     return (
       <Image
@@ -56,6 +79,10 @@ export function UserAvatar({ avatarUrl, initial, size = 40, initialFontSize }: U
 }
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
+  builtInDisc: {
+    backgroundColor: colors.surfaceVariant,
+    overflow: 'hidden',
+  },
   fallback: {
     backgroundColor: colors.subscribeBackground,
     alignItems: 'center',

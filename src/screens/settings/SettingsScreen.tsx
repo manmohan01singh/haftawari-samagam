@@ -24,6 +24,9 @@ import { Toast, useToast } from '../../components/common/Toast';
 import { clearLocalHistory } from '../../features/library/localHistory';
 import { clearSearchHistory } from '../../features/search/history';
 import { UserAvatar } from '../../components/common/UserAvatar';
+import { AvatarPickerSheet } from '../../components/avatar/AvatarPickerSheet';
+import { avatarById } from '../../config/avatars';
+import { useAvatarStore } from '../../features/avatar/avatarStore';
 import type { RootStackParamList } from '../../navigation/types';
 import {
   radii,
@@ -66,6 +69,8 @@ const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
  *    signed out, a real prompt with Sign in / Create account buttons.
  *  - General: the official channel inside the app and the channel on
  *    YouTube — real destinations.
+ *  - Avatar (29 Nov 2026): opens the built-in avatar picker (the
+ *    same sheet as the Profile hero); the choice is device-local.
  *  - Appearance (Phase 12): Theme — System default / Light / Dark,
  *    applied app-wide the moment it is picked (ThemeContext) and
  *    persisted. (Phase 13 removed the Phase 12 "Blur effects"
@@ -98,6 +103,11 @@ export function SettingsScreen({ navigation }: Props) {
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
+  // Built-in avatar (user order, 29 Nov 2026): the Avatar row
+  // under Appearance opens the same picker as the Profile hero.
+  const avatarId = useAvatarStore((s) => s.avatarId);
+  const selectedAvatar = avatarById(avatarId);
+  const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
 
   const libraryRows: SettingsRow[] = [
     {
@@ -156,8 +166,14 @@ export function SettingsScreen({ navigation }: Props) {
             accessibilityRole="button"
             accessibilityLabel="Account"
           >
-            {profile?.avatar_url ? (
-              <UserAvatar avatarUrl={profile.avatar_url} initial={initial} size={40} initialFontSize={17} />
+            {profile?.avatar_url || selectedAvatar ? (
+              <UserAvatar
+                avatarUrl={profile?.avatar_url ?? null}
+                builtInSource={selectedAvatar?.image ?? null}
+                initial={initial}
+                size={40}
+                initialFontSize={17}
+              />
             ) : (
               <View style={styles.avatar}>
                 <Text style={styles.avatarInitial}>{initial}</Text>
@@ -247,6 +263,20 @@ export function SettingsScreen({ navigation }: Props) {
         </Pressable>
 
         <Text style={styles.sectionLabel}>Appearance</Text>
+        {/* Avatar picker (user order, 29 Nov 2026): the same sheet
+            the Profile hero opens — Female/Male slider, swipeable
+            avatars, names under each. Device-local choice. */}
+        <Pressable
+          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+          onPress={() => setAvatarPickerOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Avatar"
+        >
+          <MaterialIcons name="face" size={24} color={colors.text} />
+          <Text style={styles.rowText}>Avatar</Text>
+          <Text style={styles.rowValue}>{selectedAvatar?.name ?? 'None'}</Text>
+          <MaterialIcons name="chevron-right" size={22} color={colors.textSecondary} />
+        </Pressable>
         {/* Dual UI (Phase 5, user order 29 Nov 2026): the Settings
             toggle between the classic YouTube-style interface and
             the Advanced cream interface. The whole app re-palettes
@@ -468,6 +498,7 @@ export function SettingsScreen({ navigation }: Props) {
         }}
         onCancel={() => setConfirmingSignOut(false)}
       />
+      <AvatarPickerSheet visible={avatarPickerOpen} onClose={() => setAvatarPickerOpen(false)} />
       <Toast message={toast} />
     </View>
   );

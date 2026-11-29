@@ -36,6 +36,9 @@ import { resumeRatio } from '../../features/library/format';
 import type { HistoryItem, LikedItem, PlaylistSummary } from '../../features/library/types';
 import type { LibraryRootStackParamList } from '../../features/library/screenTypes';
 import { CreatePlaylistSheet } from '../../features/library/components/CreatePlaylistSheet';
+import { AvatarPickerSheet } from '../../components/avatar/AvatarPickerSheet';
+import { avatarById } from '../../config/avatars';
+import { useAvatarStore } from '../../features/avatar/avatarStore';
 import { listThumbnailUrl } from '../../components/video/cardData';
 import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { UserAvatar } from '../../components/common/UserAvatar';
@@ -86,6 +89,13 @@ export function LibraryScreen({ navigation }: Props) {
   // "sign in" line when the user has watched while signed out.
   const local = useLocalHistory();
   const [createOpen, setCreateOpen] = useState(false);
+  // Built-in avatar (user order, 29 Nov 2026): the device-local
+  // pick from the picker below; it replaces the photo/initial in
+  // the hero the moment it is chosen (the store is reactive, so
+  // there is nothing to reload here).
+  const avatarId = useAvatarStore((s) => s.avatarId);
+  const selectedAvatar = avatarById(avatarId);
+  const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const reloadLocal = local.reload;
   const reloadHistory = history.reload;
   const reloadSaved = saved.reload;
@@ -279,7 +289,23 @@ export function LibraryScreen({ navigation }: Props) {
         ) : user ? (
           <View style={[styles.heroCard, advanced && styles.heroCardAdvanced]}>
             <View style={[styles.profileBlock, styles.profileBlockInCard]}>
-              <UserAvatar avatarUrl={profile?.avatar_url ?? null} initial={initial} size={80} initialFontSize={30} />
+              <Pressable
+                onPress={() => setAvatarPickerOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Change your avatar"
+                style={({ pressed }) => pressed && styles.cardPressed}
+              >
+                <UserAvatar
+                  avatarUrl={profile?.avatar_url ?? null}
+                  builtInSource={selectedAvatar?.image ?? null}
+                  initial={initial}
+                  size={80}
+                  initialFontSize={30}
+                />
+                <View style={styles.avatarEditBadge}>
+                  <MaterialIcons name="edit" size={13} color={colors.subscribeText} />
+                </View>
+              </Pressable>
               <View style={styles.profileLines}>
                 <Text style={[styles.profileName, advanced && styles.profileNameAdvanced]} numberOfLines={1}>
                   {displayName ?? 'Sangat member'}
@@ -340,9 +366,20 @@ export function LibraryScreen({ navigation }: Props) {
         ) : (
           <View style={styles.signInBlock}>
             <View style={styles.signInRow}>
-              <View style={styles.signInAvatar}>
-                <MaterialIcons name="person" size={32} color={colors.textSecondary} />
-              </View>
+              <Pressable
+                onPress={() => setAvatarPickerOpen(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Choose an avatar"
+                style={({ pressed }) => pressed && styles.cardPressed}
+              >
+                {selectedAvatar ? (
+                  <UserAvatar builtInSource={selectedAvatar.image} size={64} />
+                ) : (
+                  <View style={styles.signInAvatar}>
+                    <MaterialIcons name="person" size={32} color={colors.textSecondary} />
+                  </View>
+                )}
+              </Pressable>
               <View style={styles.signInLines}>
                 <Text style={styles.signInTitle}>Sign in to sync your library</Text>
                 <Text style={styles.signInText}>
@@ -731,6 +768,7 @@ export function LibraryScreen({ navigation }: Props) {
       </ScrollView>
 
       <CreatePlaylistSheet visible={createOpen} onCreate={handleCreate} onClose={() => setCreateOpen(false)} />
+      <AvatarPickerSheet visible={avatarPickerOpen} onClose={() => setAvatarPickerOpen(false)} />
     </View>
   );
 }
@@ -809,6 +847,22 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   heroCardAdvanced: { borderRadius: 24 },
   profileBlockInCard: { paddingHorizontal: 0, paddingTop: 0 },
+  cardPressed: { opacity: 0.85 },
+  // The little pencil disc on the hero avatar: the signal that the
+  // avatar itself is the button that opens the picker.
+  avatarEditBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: colors.subscribeBackground,
+    borderWidth: 2,
+    borderColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   buttonsInCard: { paddingHorizontal: 0 },
   memberSince: { fontSize: 13, color: colors.textSecondary, marginTop: 3 },
   statsRow: {
