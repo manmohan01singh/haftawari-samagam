@@ -103,7 +103,13 @@ export async function clearHistory(userId: string): Promise<void> {
 
 // ── Saved videos ─────────────────────────────────────────────────────
 
-export async function fetchSavedItems(userId: string, limit = 100): Promise<SavedItem[]> {
+/** Fetch caps behind the Library counts: a loaded list that reaches
+ *  its cap is displayed as "N+" (user, 29 Nov 2026 — an exact-looking
+ *  capped number is a wrong number; "50+ vi chalega"). */
+export const SAVED_FETCH_LIMIT = 100;
+export const LIKED_FETCH_LIMIT = 50;
+
+export async function fetchSavedItems(userId: string, limit = SAVED_FETCH_LIMIT): Promise<SavedItem[]> {
   const client = requireSupabase();
   const { data, error } = await client
     .from('saved_videos')
@@ -126,7 +132,7 @@ export async function fetchSavedItems(userId: string, limit = 100): Promise<Save
  * batched YouTube metadata call. Likes that resolve to nothing
  * (deleted recording) are skipped, never faked.
  */
-export async function fetchLikedItems(userId: string, limit = 50): Promise<LikedItem[]> {
+export async function fetchLikedItems(userId: string, limit = LIKED_FETCH_LIMIT): Promise<LikedItem[]> {
   const client = requireSupabase();
   const { data, error } = await client
     .from('video_likes')

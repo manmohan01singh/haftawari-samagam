@@ -31,7 +31,12 @@ import {
   useSavedItems,
 } from '../../features/library/hooks';
 import { useAuth } from '../../features/auth';
-import { createPlaylist, removeHistoryEntry } from '../../features/library/libraryService';
+import {
+  createPlaylist,
+  LIKED_FETCH_LIMIT,
+  removeHistoryEntry,
+  SAVED_FETCH_LIMIT,
+} from '../../features/library/libraryService';
 import { resumeRatio } from '../../features/library/format';
 import type { HistoryItem, LikedItem, PlaylistSummary } from '../../features/library/types';
 import type { LibraryRootStackParamList } from '../../features/library/screenTypes';
@@ -249,6 +254,10 @@ export function LibraryScreen({ navigation }: Props) {
     return date.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
   })();
   const statsReady = !saved.loading && !liked.loading && !summaries.loading;
+  // Counts come from the loaded lists; a list that reached its
+  // fetch cap shows "N+" instead of a wrong exact number (user,
+  // 29 Nov 2026). Playlists have no fetch cap — their count is exact.
+  const cappedCount = (n: number, cap: number) => (n >= cap ? `${cap}+` : `${n}`);
   const historyShelf = history.data.slice(0, 10);
   const savedPreview = saved.data.slice(0, 4);
   const playlistPreview = summaries.data.slice(0, 4);
@@ -352,12 +361,12 @@ export function LibraryScreen({ navigation }: Props) {
             {statsReady ? (
               <View style={styles.statsRow}>
                 <View style={styles.stat}>
-                  <Text style={styles.statValue}>{saved.data.length}</Text>
+                  <Text style={styles.statValue}>{cappedCount(saved.data.length, SAVED_FETCH_LIMIT)}</Text>
                   <Text style={styles.statLabel}>Saved</Text>
                 </View>
                 <View style={styles.statDivider} />
                 <View style={styles.stat}>
-                  <Text style={styles.statValue}>{liked.data.length}</Text>
+                  <Text style={styles.statValue}>{cappedCount(liked.data.length, LIKED_FETCH_LIMIT)}</Text>
                   <Text style={styles.statLabel}>Liked</Text>
                 </View>
                 <View style={styles.statDivider} />
@@ -770,7 +779,7 @@ export function LibraryScreen({ navigation }: Props) {
                 {user
                   ? saved.error
                     ? 'Could not be loaded — use Retry above'
-                    : `Private · ${saved.data.length} ${saved.data.length === 1 ? 'recording' : 'recordings'}`
+                    : `Private · ${cappedCount(saved.data.length, SAVED_FETCH_LIMIT)} ${saved.data.length === 1 ? 'recording' : 'recordings'}`
                   : 'Sign in to save samagams here'}
               </Text>
             </View>

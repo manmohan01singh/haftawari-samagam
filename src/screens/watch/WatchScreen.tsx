@@ -445,26 +445,28 @@ export function WatchScreen({ route, navigation }: Props) {
   // holds. Dislike remains that honest toast: there is no dislike
   // backend and YouTube shows no dislike count either.
   const [authAction, setAuthAction] = useState<string | null>(null);
-  const [adNoteVisible, setAdNoteVisible] = useState(false);
-  useEffect(() => {
-    let active = true;
-    void AsyncStorage.getItem('haftawari.adNoteSeen').then((v) => {
-      if (active && v !== '1') setAdNoteVisible(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-  const dismissAdNote = useCallback(() => {
-    setAdNoteVisible(false);
-    void AsyncStorage.setItem('haftawari.adNoteSeen', '1');
-  }, []);
+  // Ad note (Part D8, user order): a ONE-TIME toast, not the old
+  // permanent box — the first time a YouTube-source video opens on
+  // this device the note toasts once, the seen flag is written
+  // immediately, and it never appears again. Devices that already
+  // dismissed the old box carry the same flag and are not re-nagged.
+  const adNoteCheckedRef = useRef(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
   // "Save to playlist" target row id (P10): the main ⋮ menu targets
   // the current video's row; an Up Next row's ⋮ menu targets THAT
   // row. One sheet, whichever id is set.
   const [playlistTargetId, setPlaylistTargetId] = useState<string | null>(null);
   const { toast, showToast } = useToast();
+  useEffect(() => {
+    if (adNoteCheckedRef.current || resolved?.source !== 'youtube') return;
+    adNoteCheckedRef.current = true;
+    void AsyncStorage.getItem('haftawari.adNoteSeen').then((v) => {
+      if (v !== '1') {
+        showToast('Videos play via YouTube, which may show an ad first.');
+        void AsyncStorage.setItem('haftawari.adNoteSeen', '1');
+      }
+    });
+  }, [resolved?.source, showToast]);
   const saved =
     resolved?.row && savedState?.rowId === resolved.row.id ? savedState.saved : false;
   const localHistoryRecordedFor = useRef<string | null>(null);
@@ -1389,21 +1391,6 @@ export function WatchScreen({ route, navigation }: Props) {
                 <MaterialIcons name="expand-more" size={24} color={colors.text} />
               </Pressable>
             </View>
-            {adNoteVisible && resolved.source === 'youtube' ? (
-              <View style={styles.adNote}>
-                <Text style={styles.adNoteText}>
-                  Videos play via YouTube, which may show an ad first.
-                </Text>
-                <Pressable
-                  onPress={dismissAdNote}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Dismiss"
-                >
-                  <MaterialIcons name="close" size={16} color={colors.textSecondary} />
-                </Pressable>
-              </View>
-            ) : null}
             <Text style={styles.title} numberOfLines={expanded ? undefined : 2}>
               {resolved.title}
             </Text>
@@ -2115,17 +2102,6 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // the style had drifted to 20/26/600 against the token's
   // 20/28/700.
   title: { ...typography.watchTitle, color: colors.text },
-  adNote: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: colors.surfaceVariant,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 10,
-  },
-  adNoteText: { flex: 1, fontSize: 13, color: colors.textSecondary },
   metaLine: { fontSize: 14, color: colors.textSecondary, marginTop: spacing.md },
   moreText: { color: colors.text, fontWeight: '600' },
   channelRow: {

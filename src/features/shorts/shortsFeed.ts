@@ -9,7 +9,7 @@ import {
 /**
  * Shorts feed (user, 28 Nov 2026 — Shorts return, but ONLY from the
  * app's own channels): every active panel channel's uploads are
- * scanned through the SWR uploads cache (first TWO pages per
+ * scanned through the SWR uploads cache (first FIVE pages per
  * channel — no search.list, no extra quota beyond the cached pages
  * the rest of the app already fetches) and filtered with the app's
  * own isShortVideo rule (#shorts tag, or a real duration of 60 s or
@@ -47,7 +47,7 @@ export function spreadByChannel(items: ShortItem[]): ShortItem[] {
   return out;
 }
 
-export async function fetchShorts(limit = 90): Promise<ShortItem[]> {
+export async function fetchShorts(limit = 150): Promise<ShortItem[]> {
   const channels = await fetchActiveChannels();
   const perChannel = await Promise.all(
     channels
@@ -57,11 +57,14 @@ export async function fetchShorts(limit = 90): Promise<ShortItem[]> {
           const playlistId = uploadsPlaylistIdFor(ch.youtubeChannelId);
           const first = await getUploadsPageCached(playlistId);
           let videos = first.videos;
-          // THREE pages per channel (fix round 6 — the user asked
-          // for MORE Shorts): ~150 uploads scanned per channel
-          // through the same SWR cache the app already keeps.
+          // FIVE pages per channel (Round 2 / Part D3 — the user
+          // wants a deep pool, ~50-60+ shorts, so a long swipe
+          // doesn't cycle back): ~250 uploads scanned per channel
+          // through the same SWR cache the app already keeps (the
+          // extra pages are playlistItems calls the cache shares
+          // with Home/Channel — no search.list, no new quota kind).
           let token = first.nextPageToken;
-          for (let page = 0; page < 2 && token; page++) {
+          for (let page = 0; page < 4 && token; page++) {
             try {
               const next = await getUploadsPageCached(playlistId, token);
               videos = [...videos, ...next.videos];
