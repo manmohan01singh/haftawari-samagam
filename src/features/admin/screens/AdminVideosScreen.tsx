@@ -315,6 +315,10 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
         disabled={adding || !urlInput.trim() || !isYouTubeConfigured}
         onPress={onAdd}
       />
+      <Text style={styles.notice}>
+        Note: adding + Publish only lists a video on Home as a normal video. To play a video LIVE
+        as a Samagam session (NOW PLAYING), use Admin → Sessions → “Quick create — paste a link”.
+      </Text>
     </View>
 
     {error ? <ErrorBanner message={error} onRetry={load} /> : null}
