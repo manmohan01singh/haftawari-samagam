@@ -12,7 +12,6 @@ import {
   Text,
   TextInput,
   View,
-  type GestureResponderEvent,
 } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -31,7 +30,6 @@ import {
 } from '../../features/presence/presenceService';
 import { useOfficialChannel } from '../../features/channel';
 import { formatCount } from '../../lib/format';
-import { formatClock } from '../../features/library/format';
 import { SessionStatusBadge } from '../../features/sessions/components/SessionStatusBadge';
 import {
   HostedPlayer,
@@ -39,9 +37,10 @@ import {
 } from '../../components/video/HostedPlayer';
 import {
   getSessionPlayer,
-  onSessionPlayerPlaying,
   onSessionPlayerReady,
   onSessionPlayerTime,
+  onSessionResyncRequest,
+  onSessionUserSeek,
 } from '../../features/playback/playerBridge';
 import {
   fetchHostedPlaybackUrl,
@@ -245,15 +244,6 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     if (hostedRef.current) hostedRef.current.pause();
     else if (itemKeyRef.current) getSessionPlayer(itemKeyRef.current)?.pause();
   };
-  // Ref-stable transport for the live bar's scrub handlers: the
-  // scrub handlers are plain responder props, and the dispatcher
-  // they call is re-created per render — the ref (kept current by
-  // an effect) lets the handlers always reach the latest one.
-  const transportRef = useRef({ seek: activeSeekTo });
-  useEffect(() => {
-    transportRef.current = { seek: activeSeekTo };
-  });
-
   // Admin live control (Phase 6 §C, migration 0015): the control
   // columns are consumed ONLY for hosted sessions — the YouTube
   // embed path ignores them entirely, by design, so an embed
@@ -421,30 +411,22 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     return () => usePlaybackStore.getState().setActiveSessionId(null);
   }, [sessionId]);
 
-  // The live bar's transport state for the embed surface: driven
-  // by the embed's own reported state through the bridge below,
-  // never a guess. (Declared here, ahead of the subscription —
-  // the live-bar section further down only consumes it.)
-  const [embedPlaying, setEmbedPlaying] = useState(true);
   // Bridge subscriptions: the host instance's reports become this
-  // screen's player state — the ready gate, the position ref the
-  // live bar and drift checks read, and the live bar's transport
-  // state. Subscribing catches up instantly when returning from
-  // the dock: the instance never unmounted, so the bridge replays
-  // its last ready/playing from memory.
+  // screen's player state — the ready gate and the position ref
+  // the drift checks read. (The overlay's transport state is the
+  // host's own store flag; it needs no wire back.) Subscribing
+  // catches up instantly when returning from the dock: the
+  // instance never unmounted, so the bridge replays its last
+  // ready report from memory.
   useEffect(() => {
     if (!itemKey || !youtubeDriven) return;
     const offTime = onSessionPlayerTime(itemKey, (seconds) => {
       playerTimeRef.current = seconds;
     });
     const offReady = onSessionPlayerReady(itemKey, () => setPlayerReady(true));
-    const offPlaying = onSessionPlayerPlaying(itemKey, (playing) =>
-      setEmbedPlaying(playing),
-    );
     return () => {
       offTime();
       offReady();
-      offPlaying();
     };
   }, [itemKey, youtubeDriven]);
 
@@ -479,12 +461,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           : null),
       sessionId,
       sessionStartedAt: session.scheduled_start_at,
+      sessionDurationSeconds: durationSeconds,
       sessionLive: live,
       startSeconds: live ? offsetRef.current : 0,
       hideControls: live,
       playerEpoch: 0,
     });
-  }, [session, video, itemKey, youtubeDriven, status, joinReady, sessionId, officialChannel]);
+  }, [session, video, itemKey, youtubeDriven, status, joinReady, sessionId, officialChannel, durationSeconds]);
 
   // Live → completed while watching: the presentation flips with
   // the Samagam (chromeless live → replay with controls, from 0).
@@ -538,6 +521,20 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       playerEpoch: (st.item.playerEpoch ?? 0) + 1,
     });
   }, [status, itemKey, sessionId]);
+
+  // Keep the held item's duration current for the host overlay's
+  // edge derivation (live-controls redesign): the duration is
+  // NOT mount-captured by the embed, so this patches WITHOUT an
+  // epoch bump — no remount — whenever the loaded row's value
+  // differs from the item's (a dock return opened before the
+  // duration landed, a backfill arriving late).
+  useEffect(() => {
+    if (!itemKey) return;
+    const st = usePlaybackStore.getState();
+    if (st.item?.key !== itemKey || st.item?.sessionId !== sessionId) return;
+    if ((st.item.sessionDurationSeconds ?? null) === durationSeconds) return;
+    st.updateItem({ sessionDurationSeconds: durationSeconds });
+  }, [itemKey, sessionId, durationSeconds]);
 
   // Slot measurement (mirrors WatchScreen): the host positions
   // its player exactly over this screen's player box.
@@ -728,28 +725,30 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     behindLiveRef.current = behindLive;
   }, [behindLive]);
   // The live edge (seconds of the Samagam played so far), ticking
-  // every 1 s while NOW PLAYING — the hosted player's seek cap and
-  // the embed live bar's track end.
+  // every 1 s while NOW PLAYING — the hosted player's seek cap.
+  // (The embed overlay derives its OWN edge inside PlaybackHost,
+  // from the item's sessionStartedAt + sessionDurationSeconds.)
   const [liveEdge, setLiveEdge] = useState(0);
-  // ── Live bar state (Phase 1, embed NOW PLAYING) ──────────────────
-  // The embed now loads with controls=0, so the app draws the live
-  // transport itself: play/pause (driven by the embed's own reported
-  // state, never a guess — embedPlaying is declared with the bridge
-  // subscriptions above and fed from there), an elapsed-only
-  // position, and a scrubber whose track ENDS at the live edge —
-  // the recording's total length exists nowhere on this screen
-  // while the session is live.
+  // ── Live transport state (embed NOW PLAYING) ─────────────────────
+  // The embed loads with controls=0, so the app draws the live
+  // transport itself — in PlaybackHost's on-picture overlay
+  // (live-controls redesign): play/pause from the embed's own
+  // reported state, an elapsed-only position, and a scrub line
+  // whose track ENDS at the live edge — the recording's total
+  // length exists nowhere on this screen while the session is
+  // live. This screen keeps only the session-side bookkeeping
+  // the overlay reports back over the bridge: behindLive (which
+  // gates drift correction) and the position ref.
   // The drag-down-on-the-video minimize gesture that lived here
   // was removed on the user's order (29 Nov 2026): docking now
   // happens ONLY via Back — the beforeRemove listener
   // (dock-on-leave, below) performs the dock, so the header back
   // and hardware back are the one path.
-  // The live bar's ticking state (position, scrub, its own edge)
-  // lives inside EmbedLiveBar below (deepest-audit fix): the
-  // 500 ms position ticker and the 1 s edge ticker used to
-  // re-render this ENTIRE screen — sheet, chat card, meta — twice
-  // a second for the whole live session. The screen now re-renders
-  // on real events only; the bar ticks itself.
+  // The overlay's ticking state (position, scrub, its own edge)
+  // lives inside the overlay: the 500 ms position ticker and the
+  // 1 s edge ticker used to re-render this ENTIRE screen — sheet,
+  // chat card, meta — twice a second for the whole live session.
+  // The screen now re-renders on real events only.
   // Leaving NOW PLAYING (the Samagam ended) clears the behind state —
   // replay seeks the whole recording freely. Render-phase reset, the
   // React pattern for state that tracks another value.
@@ -893,10 +892,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   }, []);
 
   // ── Live edge ticker (NOW PLAYING, hosted source) ────────────────
-  // The hosted scrubber cap reads this state. The embed's live bar
-  // derives its OWN edge inside EmbedLiveBar (deepest-audit fix),
-  // so this ticker runs for hosted sessions only — embed sessions
-  // no longer re-render the screen once a second for the edge.
+  // The hosted scrubber cap reads this state. The embed overlay
+  // derives its OWN edge inside PlaybackHost, so this ticker runs
+  // for hosted sessions only — embed sessions no longer re-render
+  // the screen once a second for the edge.
   useEffect(() => {
     if (status !== 'now_playing' || !isHosted) return;
     const update = () =>
@@ -990,6 +989,37 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     // activeSeekTo dispatches on isHosted (in deps).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, playerReady, session, durationSeconds, isHosted]);
+
+  // ── Overlay transport reports (live-controls redesign) ────────────
+  // The live transport lives in PlaybackHost's on-picture overlay
+  // now; its committed scrubs and LIVE-pill resyncs arrive over
+  // the bridge. A scrub lands the position ref immediately (the
+  // embed's own next time report can be seconds away, and the
+  // edge lock above reads this ref) and updates the intentionally-
+  // behind flag with the same threshold the lock latches — the
+  // lock keeps reconciling from the position reports as before.
+  // A resync is exactly the sheet's Sync button: clear behind,
+  // force-seek through the path that remounts when far.
+  useEffect(() => {
+    if (!itemKey || !youtubeDriven) return;
+    const offSeek = onSessionUserSeek(itemKey, (seconds) => {
+      playerTimeRef.current = seconds;
+      const edge = deriveOffsetSeconds({
+        scheduledStartAt: session?.scheduled_start_at ?? '',
+        durationSeconds,
+        nowMs: serverClock.nowMs(),
+      });
+      setBehindLive(seconds < edge - EMBED_BEHIND_THRESHOLD_SECONDS);
+    });
+    const offResync = onSessionResyncRequest(itemKey, () => {
+      setBehindLive(false);
+      seekToSessionPosition(true);
+    });
+    return () => {
+      offSeek();
+      offResync();
+    };
+  }, [itemKey, youtubeDriven, session, durationSeconds, seekToSessionPosition]);
 
   // ── Hosted playback URL (signed, short-lived, members only) ───────
   useEffect(() => {
@@ -1320,40 +1350,19 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         )}
           </View>
         </View>
-        {/* ── Live bar (Phase 1, embed NOW PLAYING) ─────────────────
-            The embed runs chromeless (controls=0), so this is the
-            transport: play/pause from the embed's own state, the
-            ELAPSED position only, a red line whose track ends at
-            the live edge (scrubbing can never pass it, and the
-            recording's total length appears nowhere), a LIVE pill
-            that lights up and re-syncs when the viewer is behind,
-            and fullscreen. Hosted sessions keep the HostedPlayer's
-            own equivalent bar. The bar is theme-styled (page
-            surface + ink, never the player's black) — see
-            EmbedLiveBar's note. */}
-        {isPlaying && !isHosted && video?.youtube_video_id ? (
-          <EmbedLiveBar
-            styles={styles}
-            colors={colors}
-            playerTimeRef={playerTimeRef}
-            scheduledStartAt={session?.scheduled_start_at ?? ''}
-            durationSeconds={durationSeconds}
-            embedPlaying={embedPlaying}
-            behindLive={behindLive}
-            onTogglePlay={() => (embedPlaying ? activePause() : activePlay())}
-            onSeek={(seconds) => transportRef.current.seek(seconds)}
-            onBehindChange={setBehindLive}
-            onGoLive={() => {
-              setBehindLive(false);
-              seekToSessionPosition(true);
-            }}
-            onFullscreen={() => {
-              if (itemKeyRef.current) {
-                getSessionPlayer(itemKeyRef.current)?.goFullscreen?.();
-              }
-            }}
-          />
-        ) : null}
+        {/* ── Live transport (live-controls redesign) ───────────────
+            NOTHING renders below the player for a live session:
+            the embed runs chromeless (controls=0) and its ONE
+            control set is PlaybackHost's on-picture overlay —
+            centre play/pause, a gradient-scrim bottom row
+            (play/pause, ELAPSED only, LIVE pill resync,
+            fullscreen) and the red live line flush with the
+            picture's bottom edge, scrub capped at the live edge.
+            The overlay's scrubs/resyncs report back over the
+            bridge (see the overlay-transport subscription
+            above). Hosted sessions keep the HostedPlayer's own
+            in-player controls. The sheet below therefore starts
+            directly under the player. */}
       </View>
 
       {/* Below the player: EITHER the info sheet (title, meta,
@@ -1707,192 +1716,6 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   );
 }
 
-/**
- * The embed live transport bar, extracted from SessionWatchScreen
- * (deepest-audit fix, 29 Nov 2026). It owns the ticking state —
- * the reported position (500 ms), the live edge (1 s) and the
- * in-progress scrub — so those ticks re-render THIS bar only, not
- * the whole watch screen. Behaviour is unchanged from the inline
- * version: elapsed-only time, track ends at the live edge (the
- * recording's total length appears nowhere), scrubbing can never
- * pass the edge, and the LIVE pill re-syncs a behind viewer.
- *
- * This bar is the ONE persistent control set for a live session:
- * the on-picture overlay (PlaybackHost's SessionLiveOverlay) is
- * only a transient centre play/pause button, so nothing is
- * duplicated. It is styled entirely from the active theme
- * ("black ptti" fix, 29 Nov 2026): it used to sit on
- * colors.playerBackground — pure black in EVERY palette — with
- * white text/icons, so in the Advanced cream UI it read as a
- * black strip glued under the picture, duplicating the player's
- * own options. Now it takes the page surface and ink of the
- * theme in use (cream page in Advanced UI; YouTube-live dark in
- * the default theme), flush with the sheet below it.
- */
-function EmbedLiveBar({
-  styles,
-  colors,
-  playerTimeRef,
-  scheduledStartAt,
-  durationSeconds,
-  embedPlaying,
-  behindLive,
-  onTogglePlay,
-  onSeek,
-  onBehindChange,
-  onGoLive,
-  onFullscreen,
-}: {
-  styles: ReturnType<typeof createStyles>;
-  colors: ThemeColors;
-  playerTimeRef: React.RefObject<number | null>;
-  scheduledStartAt: string;
-  durationSeconds: number | null;
-  embedPlaying: boolean;
-  behindLive: boolean;
-  onTogglePlay: () => void;
-  onSeek: (seconds: number) => void;
-  onBehindChange: (behind: boolean) => void;
-  onGoLive: () => void;
-  onFullscreen: () => void;
-}) {
-  const [livePos, setLivePos] = useState(0);
-  const [scrubPos, setScrubPos] = useState<number | null>(null);
-  const [liveEdge, setLiveEdge] = useState(0);
-  const trackWidth = useRef(0);
-  const scrubTargetRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const update = () => {
-      if (typeof playerTimeRef.current === 'number') {
-        setLivePos(playerTimeRef.current);
-      }
-    };
-    update();
-    const timer = setInterval(update, 500);
-    return () => clearInterval(timer);
-  }, [playerTimeRef]);
-
-  useEffect(() => {
-    const update = () =>
-      setLiveEdge(
-        deriveOffsetSeconds({
-          scheduledStartAt,
-          durationSeconds,
-          nowMs: serverClock.nowMs(),
-        }),
-      );
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [scheduledStartAt, durationSeconds]);
-
-  const seekFromTrackX = (locationX: number) => {
-    const width = trackWidth.current;
-    if (width <= 0 || liveEdge <= 0) return;
-    const fraction = Math.max(0, Math.min(1, locationX / width));
-    scrubTargetRef.current = fraction * liveEdge;
-    setScrubPos(scrubTargetRef.current);
-  };
-  const commitScrub = () => {
-    const target = scrubTargetRef.current;
-    scrubTargetRef.current = null;
-    setScrubPos(null);
-    if (target == null) return;
-    const edge = deriveOffsetSeconds({
-      scheduledStartAt,
-      durationSeconds,
-      nowMs: serverClock.nowMs(),
-    });
-    const clamped = Math.max(0, Math.min(target, edge));
-    onSeek(clamped);
-    playerTimeRef.current = clamped;
-    setLivePos(clamped);
-    onBehindChange(clamped < edge - EMBED_BEHIND_THRESHOLD_SECONDS);
-  };
-  const cancelScrub = () => {
-    scrubTargetRef.current = null;
-    setScrubPos(null);
-  };
-
-  const shownPos = scrubPos ?? livePos;
-  const fillPct =
-    liveEdge > 0 ? Math.max(0, Math.min(100, (shownPos / liveEdge) * 100)) : 0;
-
-  return (
-    <View style={styles.liveBar}>
-      <View style={styles.liveBarRow}>
-        <Pressable
-          onPress={onTogglePlay}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel={embedPlaying ? 'Pause' : 'Play'}
-          style={styles.liveBarButton}
-        >
-          <MaterialIcons
-            name={embedPlaying ? 'pause' : 'play-arrow'}
-            size={26}
-            color={colors.text}
-          />
-        </Pressable>
-        <Text style={styles.liveBarTime}>
-          {formatClock(Math.max(0, Math.floor(shownPos)))}
-        </Text>
-        <View style={styles.liveBarSpacer} />
-        {behindLive ? (
-          <Text style={styles.liveBarBehind}>
-            {formatClock(Math.max(0, Math.floor(liveEdge - shownPos)))} behind
-          </Text>
-        ) : null}
-        <Pressable
-          onPress={() => {
-            if (!behindLive) return;
-            onGoLive();
-          }}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel={behindLive ? 'Go to live' : 'Live'}
-          style={[styles.livePill, behindLive ? styles.livePillBehind : styles.livePillAtEdge]}
-        >
-          <View style={[styles.liveDot, behindLive && styles.liveDotBehind]} />
-          <Text style={[styles.livePillText, behindLive && styles.livePillTextBehind]}>LIVE</Text>
-        </Pressable>
-        {Platform.OS === 'web' ? (
-          <Pressable
-            onPress={onFullscreen}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel="Fullscreen"
-            style={styles.liveBarButton}
-          >
-            <MaterialIcons name="fullscreen" size={24} color={colors.text} />
-          </Pressable>
-        ) : null}
-      </View>
-      <View
-        style={styles.liveTrack}
-        onLayout={(e) => {
-          trackWidth.current = e.nativeEvent.layout.width;
-        }}
-        onStartShouldSetResponder={() => liveEdge > 0}
-        onMoveShouldSetResponder={() => liveEdge > 0}
-        onResponderGrant={(e: GestureResponderEvent) =>
-          seekFromTrackX(e.nativeEvent.locationX)
-        }
-        onResponderMove={(e: GestureResponderEvent) =>
-          seekFromTrackX(e.nativeEvent.locationX)
-        }
-        onResponderRelease={commitScrub}
-        onResponderTerminate={cancelScrub}
-      >
-        <View style={styles.liveTrackBackground} />
-        <View style={[styles.liveTrackFill, { width: `${fillPct}%` }]} />
-        <View style={[styles.liveTrackThumb, { left: `${fillPct}%` }]} />
-      </View>
-    </View>
-  );
-}
-
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.playerBackground },
   playerSkeleton: {
@@ -2113,65 +1936,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // Its surface colour matches the panel's own so no seam can
   // show between the player and the panel.
   chatPanelHost: { flex: 1, backgroundColor: colors.surface },
-  // ── Live bar (Phase 1; theme-styled by the "black ptti" fix —
-  // the surface/ink all come from the active palette, never the
-  // player's black, so the bar belongs to the page below the
-  // picture instead of reading as part of the player) ─────────────
-  liveBar: {
-    backgroundColor: colors.surface,
-    paddingHorizontal: spacing.md,
-    paddingTop: spacing.xs,
-    paddingBottom: spacing.xs,
-  },
-  liveBarRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  liveBarButton: {
-    width: 36,
-    height: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  liveBarTime: { color: colors.text, fontSize: 13, fontWeight: '600' },
-  liveBarSpacer: { flex: 1 },
-  liveBarBehind: { color: colors.textSecondary, fontSize: 12, fontWeight: '500' },
-  livePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    borderRadius: radii.badge,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
-  },
-  livePillAtEdge: { backgroundColor: colors.surfaceVariant },
-  livePillBehind: { backgroundColor: colors.accent },
-  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent },
-  liveDotBehind: { backgroundColor: '#FFFFFF' },
-  livePillText: { color: colors.text, fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
-  livePillTextBehind: { color: colors.onAccent },
-  // 44px hit area (deepest-audit fix): the scrub track was 24 tall —
-  // half the tap floor for the primary seek control. The visible
-  // line stays the same centred 3px track/fill/thumb.
-  liveTrack: { height: 44, justifyContent: 'center', marginTop: 0 },
-  liveTrackBackground: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: colors.surfaceVariant,
-  },
-  liveTrackFill: {
-    position: 'absolute',
-    left: 0,
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: colors.accent,
-  },
-  liveTrackThumb: {
-    position: 'absolute',
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    marginLeft: -6,
-    backgroundColor: colors.accent,
-  },
+  // The live transport's styles live with the overlay itself
+  // (PlaybackHost's SessionLiveOverlay — live-controls redesign):
+  // nothing is styled for a below-player bar any more.
 });
