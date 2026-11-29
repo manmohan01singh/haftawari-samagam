@@ -427,17 +427,37 @@ export function PlaybackHost({
     item != null &&
     item.sessionId != null &&
     item.sessionId === activeSessionId;
+  // Foreign-to-session guard (hosted-session fault, 29 Nov 2026):
+  // the park/hide rules below key off routeName, which is fed by
+  // the NavigationContainer's state callbacks — on a fresh load it
+  // is null until onReady, and it can lag a navigation by a frame
+  // or more. In those windows a restored or held item from ANOTHER
+  // session (or a plain video) was briefly visible — and mounted
+  // visible-first, latching shownKey — on a session surface that
+  // never started it: a guest on a HOSTED live session saw a
+  // foreign YouTube iframe in the player area under the hosted
+  // gate's own poster. activeSessionId is the second signal: the
+  // SessionWatch screen sets it synchronously on mount, before any
+  // navigation callback lands. While a session surface is up, an
+  // item that is not THAT session's is foreign — never full, never
+  // a mini, parked + paused like any bar-hidden route — no matter
+  // what routeName currently says. The session's own item
+  // (sessionId === activeSessionId) is untouched by this guard.
+  const foreignToActiveSession =
+    activeSessionId != null && item != null && item.sessionId !== activeSessionId;
   const fullVisible =
     mode === 'full' &&
     slotRect != null &&
     item != null &&
+    !foreignToActiveSession &&
     slotRect.key === item.key &&
     ((isWatchRoute && watchKind === 'plain') || sessionRouteOwns);
   const barHidden =
     (routeName != null &&
       (BAR_HIDDEN_ROUTES.has(routeName) || routeName.startsWith('Admin')) &&
       !sessionRouteOwns) ||
-    (isWatchRoute && watchKind === 'session');
+    (isWatchRoute && watchKind === 'session') ||
+    foreignToActiveSession;
   const miniCardVisible = mode === 'mini' && item?.kind === 'youtube' && !barHidden;
   const hostedMiniVisible = mode === 'mini' && item?.kind === 'hosted' && !barHidden;
   // Bridge (Part D-N4 smoothness): expanding the mini flips the
