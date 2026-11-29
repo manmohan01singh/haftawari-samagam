@@ -644,7 +644,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   errorText: {
     ...typography.metadata,
-    color: colors.accent,
+    color: colors.danger,
     marginHorizontal: spacing.lg,
     marginTop: spacing.sm,
   },

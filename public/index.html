@@ -145,16 +145,6 @@
         margin-left: 3px;
         letter-spacing: 0;
       }
-      .app-splash-glow {
-        position: absolute;
-        top: -185px;
-        left: -185px;
-        width: 470px;
-        height: 470px;
-        border-radius: 50%;
-        background: radial-gradient(circle, rgba(255, 32, 32, 0.07) 0%, rgba(255, 32, 32, 0.03) 55%, rgba(255, 32, 32, 0) 100%);
-        pointer-events: none;
-      }
       /* No hero block (user's phone finding, 28 Nov 2026): the
          earlier splash opened with a 92px red ੴ + "Loading…" over
          detached skeleton bars and read as broken/misassembled.
@@ -181,10 +171,19 @@
         .app-splash { background-color: #0f0f0f; color: #ffffff; }
         .app-splash-suffix { color: #aaaaaa; }
         .app-splash-thumb, .app-splash-line, .app-splash-chip, .app-splash-avatar { background-color: #2E2E2E; }
-        .app-splash-glow { background: radial-gradient(circle, rgba(255, 32, 32, 0.15) 0%, rgba(255, 32, 32, 0.05) 55%, rgba(255, 32, 32, 0) 100%); }
-      }
+        }
       .app-splash-card {
         padding-bottom: 16px;
+      }
+      /* Skeleton pulse, matching the in-app SkeletonCard rhythm
+         (0.55 <-> 1, 1100ms legs) so the shell reads as loading,
+         not frozen. */
+      @keyframes app-splash-pulse {
+        0%, 100% { opacity: 0.55; }
+        50% { opacity: 1; }
+      }
+      .app-splash-thumb, .app-splash-line, .app-splash-chip, .app-splash-avatar {
+        animation: app-splash-pulse 2.2s ease-in-out infinite;
       }
       .app-splash-thumb {
         width: 100%;
@@ -228,7 +227,6 @@
          (below) is replaced by React on mount. -->
     <div id="root">
       <div class="app-splash" aria-hidden="true">
-        <div class="app-splash-glow"></div>
         <div class="app-splash-bar">
           <img class="app-splash-mark" src="brand-mark.png" alt="" />
           <div class="app-splash-name">YouTube<span class="app-splash-suffix">Gurbani</span></div>

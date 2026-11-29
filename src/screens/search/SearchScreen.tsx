@@ -317,8 +317,8 @@ export function SearchScreen({ navigation, route }: Props) {
         <Text style={styles.hint}>Searching suggestions…</Text>
       ) : (
         <Text style={styles.hint}>
-          Search the published archive and the official channel of Bhai Gursharan Singh Ji. Try a
-          shabad title, a word from it, or the channel name.
+          Search YouTube across all the channels added to this app. Try a shabad title, a word
+          from it, or the channel name.
         </Text>
       )}
 

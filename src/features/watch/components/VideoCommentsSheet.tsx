@@ -385,7 +385,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     alignSelf: 'flex-start',
   },
   deleteText: { fontSize: 12, color: colors.textSecondary },
-  deleteTextConfirm: { color: colors.accent, fontWeight: '600' },
+  deleteTextConfirm: { color: colors.danger, fontWeight: '600' },
   centerState: {
     flex: 1,
     alignItems: 'center',
@@ -417,7 +417,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   identityText: { ...typography.metadata, color: colors.textSecondary, flex: 1 },
   errorText: {
     ...typography.metadata,
-    color: colors.accent,
+    color: colors.danger,
     marginHorizontal: spacing.lg,
     marginTop: spacing.sm,
   },

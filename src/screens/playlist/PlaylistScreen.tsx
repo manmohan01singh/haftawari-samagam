@@ -216,7 +216,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   playlistTitle: { fontSize: 20, fontWeight: '700', color: colors.text, marginTop: spacing.md },
   playlistDescription: { fontSize: 14, lineHeight: 20, color: colors.textSecondary, marginTop: spacing.xs },
   playlistMeta: { fontSize: 13, color: colors.textSecondary, marginTop: spacing.xs },
-  errorLine: { color: colors.accent, fontSize: 13, paddingTop: spacing.sm },
+  errorLine: { color: colors.danger, fontSize: 13, paddingTop: spacing.sm },
   playAllButton: {
     flexDirection: 'row',
     alignItems: 'center',

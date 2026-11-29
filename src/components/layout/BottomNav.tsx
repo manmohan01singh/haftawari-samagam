@@ -10,7 +10,7 @@ import { useOwnBuiltInAvatarSource } from '../../features/avatar/useOwnBuiltInAv
 
 export interface BottomNavItem {
   key: string;
-  /** Kept for accessibility; NOT rendered — the native reference bar is icon-only. */
+  /** Rendered under the icon (labels ON — user decision 28 Nov 2026) and used for accessibility. */
   label: string;
   /** MaterialIcons glyph name for icon slots. */
   icon?: string;

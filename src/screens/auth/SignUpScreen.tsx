@@ -310,9 +310,9 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     color: colors.text,
     marginBottom: spacing.md,
   },
-  error: { ...typography.body, color: colors.accent, marginBottom: spacing.md },
+  error: { ...typography.body, color: colors.danger, marginBottom: spacing.md },
   label: { ...typography.chip, color: colors.text, marginBottom: spacing.xs, marginTop: spacing.sm },
-  fieldError: { ...typography.metadata, color: colors.accent, marginBottom: spacing.sm },
+  fieldError: { ...typography.metadata, color: colors.danger, marginBottom: spacing.sm },
   rules: { ...typography.metadata, color: colors.textSecondary, marginBottom: spacing.sm },
   helper: { ...typography.metadata, color: colors.textSecondary, textAlign: 'center', marginTop: spacing.sm },
   passwordRow: {

@@ -218,10 +218,14 @@ const createStyles = (colors: ThemeColors) =>
     },
     signinButton: {
       marginTop: spacing.md,
-      backgroundColor: '#FFFFFF',
+      // Theme tokens (deepest-audit fix): the hard-coded white/black
+      // pill ignored the Advanced cream palette's brown subscribe pair.
+      backgroundColor: colors.subscribeBackground,
       paddingHorizontal: spacing.lg,
       paddingVertical: 10,
       borderRadius: 20,
+      minHeight: 44,
+      justifyContent: 'center',
     },
-    signinButtonText: { color: '#0F0F0F', fontSize: 14, fontWeight: '600' },
+    signinButtonText: { color: colors.subscribeText, fontSize: 14, fontWeight: '600' },
   });

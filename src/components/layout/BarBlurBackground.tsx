@@ -63,13 +63,24 @@ export const BarBlurBackground = memo(function BarBlurBackground({
    */
   variant?: 'bar' | 'nav';
 }) {
-  const { isDark } = useTheme();
+  const { isDark, uiMode, colors } = useTheme();
+
+  // Advanced cream (deepest-audit fix, 29 Nov 2026): ThemeContext
+  // forces isDark=false in Advanced mode, so keying only off
+  // isDark painted the bars pure white over the cream page. The
+  // cream tokens carry their own bar tones — headerBlockBackground
+  // for the glass header, the cream background for the solid nav.
+  const advanced = uiMode === 'advanced';
 
   const tintStyle = useMemo(
     () => ({
-      backgroundColor: isDark ? 'rgba(15,15,15,0.85)' : 'rgba(255,255,255,0.68)',
+      backgroundColor: advanced
+        ? colors.headerBlockBackground
+        : isDark
+          ? 'rgba(15,15,15,0.85)'
+          : 'rgba(255,255,255,0.68)',
     }),
-    [isDark],
+    [advanced, colors, isDark],
   );
 
   // The NAV bar is SOLID (fix round 4, Chat 2 #3/#50/N7): even at
@@ -79,7 +90,10 @@ export const BarBlurBackground = memo(function BarBlurBackground({
   if (variant === 'nav') {
     return (
       <View
-        style={[StyleSheet.absoluteFill, { backgroundColor: isDark ? '#0F0F0F' : '#FFFFFF' }]}
+        style={[
+          StyleSheet.absoluteFill,
+          { backgroundColor: advanced ? colors.background : isDark ? '#0F0F0F' : '#FFFFFF' },
+        ]}
         pointerEvents="none"
       />
     );

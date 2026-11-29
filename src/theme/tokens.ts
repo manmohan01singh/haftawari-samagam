@@ -222,15 +222,17 @@ export const creamColors: ThemeColors = {
  */
 export const nativeApp = {
   /**
-   * Bottom nav: 4 icon-only slots, no labels. Slot 2 is Subscriptions —
-   * NOT Shorts: the user decided (26 Nov 2026) the app has no Shorts
-   * anywhere, overriding the reference screenshots on this point.
+   * Bottom nav (CORRECTED 29 Nov 2026, deepest audit): the shipped
+   * bar has 4 slots WITH text labels — Home · Shorts · Subscriptions
+   * · You (avatar). Labels were turned ON by the user (28 Nov 2026,
+   * readability first) and Shorts returned the same day (registry
+   * channels only). The earlier record here (icon-only, no Shorts)
+   * described a superseded decision and contradicted the code.
    */
   bottomNav: {
-    showLabels: false,
+    showLabels: true,
     slotCount: 4,
-    slots: ['Home', 'Subscriptions', 'Create', 'Avatar'] as const,
-    createIcon: 'circledPlus' as const,
+    slots: ['Home', 'Shorts', 'Subscriptions', 'You'] as const,
     profileSlot: 'avatar' as const,
   },
   /** Secondary tab row under the top bar: Home / Subs / Music / Live / More. */

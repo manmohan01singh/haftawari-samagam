@@ -443,7 +443,7 @@ export function HistoryScreen({ navigation }: Props) {
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   listPad: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, flexGrow: 1 },
-  errorLine: { color: colors.accent, fontSize: 13, paddingBottom: spacing.sm },
+  errorLine: { color: colors.danger, fontSize: 13, paddingBottom: spacing.sm },
   localSection: { paddingTop: spacing.lg },
   localSectionHeader: {
     flexDirection: 'row',

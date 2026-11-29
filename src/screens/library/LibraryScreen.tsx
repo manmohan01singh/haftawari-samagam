@@ -921,12 +921,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.md,
     marginHorizontal: spacing.lg,
     marginTop: spacing.lg,
-    backgroundColor: colors.surfaceVariant,
+    // Danger semantics (deepest-audit fix): an error banner sits on
+    // dangerSurface with danger text, not the neutral chip surface —
+    // in Advanced cream the two palettes diverge visibly.
+    backgroundColor: colors.dangerSurface,
     borderRadius: radii.card,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
   },
-  errorBannerText: { flex: 1, fontSize: 13, color: colors.textSecondary },
+  errorBannerText: { flex: 1, fontSize: 13, color: colors.danger },
   errorBannerAction: { fontSize: 14, fontWeight: '700', color: colors.text },
   signInBlock: { paddingHorizontal: spacing.lg, paddingTop: spacing.md },
   signInTitle: { fontSize: 17, fontWeight: '600', color: colors.text },

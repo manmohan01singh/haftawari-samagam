@@ -175,7 +175,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     marginTop: spacing.xxl,
   },
   signOutText: { fontSize: 15, fontWeight: '600', color: colors.text },
-  signOutError: { fontSize: 13, color: colors.accent, textAlign: 'center', marginTop: spacing.xl },
+  signOutError: { fontSize: 13, color: colors.danger, textAlign: 'center', marginTop: spacing.xl },
   primaryButton: {
     backgroundColor: colors.subscribeBackground,
     borderRadius: radii.pill,

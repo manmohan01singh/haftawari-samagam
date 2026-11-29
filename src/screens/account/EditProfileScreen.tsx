@@ -236,7 +236,7 @@ const createStyles = (colors: ThemeColors) =>
     },
     readOnlyText: { fontSize: 16, color: colors.textSecondary },
     hint: { fontSize: 13, color: colors.textSecondary, marginTop: spacing.sm },
-    error: { fontSize: 14, color: colors.accent, marginTop: spacing.sm },
+    error: { fontSize: 14, color: colors.danger, marginTop: spacing.sm },
     note: { fontSize: 15, lineHeight: 21, color: colors.text, marginTop: spacing.xl },
     saveButton: {
       backgroundColor: colors.subscribeBackground,

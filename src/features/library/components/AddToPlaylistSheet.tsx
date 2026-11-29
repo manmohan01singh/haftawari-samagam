@@ -240,7 +240,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     borderBottomColor: colors.border,
   },
   newText: { fontSize: 15, fontWeight: '500', color: colors.text },
-  error: { color: colors.accent, fontSize: 13, marginTop: spacing.sm },
+  error: { color: colors.danger, fontSize: 13, marginTop: spacing.sm },
   loadingBox: { paddingVertical: spacing.lg, gap: spacing.md },
   skeletonRow: {
     height: 44,

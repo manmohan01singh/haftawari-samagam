@@ -163,7 +163,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   radioLines: { flex: 1 },
   radioTitle: { fontSize: 15, fontWeight: '500', color: colors.text },
   radioMeta: { fontSize: 13, color: colors.textSecondary, marginTop: 1 },
-  error: { color: colors.accent, fontSize: 13, marginTop: spacing.sm },
+  error: { color: colors.danger, fontSize: 13, marginTop: spacing.sm },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm, marginTop: spacing.lg },
   cancelButton: {
     borderRadius: radii.pill,

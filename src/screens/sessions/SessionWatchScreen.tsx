@@ -1385,7 +1385,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   pressed: { opacity: 0.8 },
   signInNote: { ...typography.body, color: colors.textSecondary },
   stateScreen: { flex: 1, backgroundColor: colors.background },
-  joinError: { fontSize: 13, color: colors.accent, marginTop: spacing.sm },
+  joinError: { fontSize: 13, color: colors.danger, marginTop: spacing.sm },
   note: {
     ...typography.body,
     color: colors.textSecondary,
@@ -1431,7 +1431,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingVertical: 4,
   },
   livePillAtEdge: { backgroundColor: 'rgba(255,255,255,0.16)' },
-  livePillBehind: { backgroundColor: '#E8112D' },
+  livePillBehind: { backgroundColor: colors.accent },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FFFFFF' },
   livePillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
   liveTrack: { height: 24, justifyContent: 'center', marginTop: 2 },
@@ -1448,7 +1448,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     left: 0,
     height: 3,
     borderRadius: 2,
-    backgroundColor: '#E8112D',
+    backgroundColor: colors.accent,
   },
   liveTrackThumb: {
     position: 'absolute',
@@ -1456,6 +1456,6 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     height: 12,
     borderRadius: 6,
     marginLeft: -6,
-    backgroundColor: '#E8112D',
+    backgroundColor: colors.accent,
   },
 });

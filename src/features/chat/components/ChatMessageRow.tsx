@@ -106,7 +106,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   failedText: {
     fontSize: 12,
     lineHeight: 16,
-    color: colors.accent,
+    color: colors.danger,
     fontWeight: '600',
     marginTop: 2,
   },

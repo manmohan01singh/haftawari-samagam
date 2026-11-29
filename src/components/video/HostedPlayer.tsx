@@ -781,7 +781,7 @@ export const HostedPlayer = memo(
                     <MaterialIcons name="closed-caption" size={22} color={colors.textSecondary} />
                     <Text style={[styles.sheetRowLabel, styles.sheetRowDimText]}>Captions</Text>
                     <Text style={styles.sheetRowDimText}>Unavailable</Text>
-                    <MaterialIcons name="chevron-right" size={20} color="#555555" />
+                    <MaterialIcons name="chevron-right" size={20} color={colors.textSecondary} />
                   </View>
                 </>
               ) : sheetView === 'speed' ? (
