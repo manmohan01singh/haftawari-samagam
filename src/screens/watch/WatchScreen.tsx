@@ -5,7 +5,6 @@ import {
   BackHandler,
   FlatList,
   Modal,
-  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -175,9 +174,13 @@ export function WatchScreen({ route, navigation }: Props) {
   // persistent player (see the Phase E block below); a SESSION
   // watch keeps its in-screen player + mini bar.
   const persistent = !sessionId;
-  // Minimize affordances (sheet drag-down, header chevron): a plain
-  // watch minimizes to the persistent bar and leaves the screen; a
-  // session watch collapses to the in-screen mini bar.
+  // THE minimize path (user order, 29 Nov 2026): Back — and only
+  // Back — docks the player. A plain watch minimizes to the
+  // persistent bar and leaves the screen; a session watch
+  // collapses to the in-screen mini bar. The header drag-down
+  // gesture and the chevron "Minimise player" button that also
+  // lived here were removed on the same order: no gesture, no
+  // separate mini button — Back does it.
   const minimizeAndLeave = useCallback(() => {
     if (persistent) {
       usePlaybackStore.getState().minimize();
@@ -186,22 +189,6 @@ export function WatchScreen({ route, navigation }: Props) {
       setMini(true);
     }
   }, [persistent, navigation]);
-  // Drag-down gesture on the sheet's header zone (back row + title):
-  // a clearly-vertical drag past the snap threshold collapses to
-  // mini. Taps are untouched (the responder only claims a gesture
-  // once it is unambiguously a vertical drag), and the chevron-down
-  // button in the header row is the non-gesture affordance.
-  const sheetPanResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponder: (_e, g) =>
-          g.dy > 10 && Math.abs(g.dy) > Math.abs(g.dx) * 1.5,
-        onPanResponderRelease: (_e, g) => {
-          if (g.dy > nativeApp.chatSheet.dragSnapThreshold || g.vy > 0.5) minimizeAndLeave();
-        },
-      }),
-    [minimizeAndLeave],
-  );
   // The drag-down-on-the-video minimize gesture that lived here
   // was removed on the user's order (29 Nov 2026): docking now
   // happens ONLY via Back (minimizeAndLeave / the beforeRemove
@@ -1440,24 +1427,10 @@ export function WatchScreen({ route, navigation }: Props) {
     return (
       <View style={styles.headerWrap}>
         <View style={styles.sheet}>
-          {/* Mini-player gesture zone: drag DOWN on this header strip
-              (back row + title) collapses to the mini bar; the
-              chevron-down at the row's right is the tap affordance.
-              The responder only claims clearly-vertical drags, so
-              the back tap and the meta line's tap still work. */}
-          <View {...sheetPanResponder.panHandlers}>
-            <View style={styles.backRowLine}>
-              {backRow}
-              <Pressable
-                onPress={minimizeAndLeave}
-                style={styles.backButton}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Minimise player"
-              >
-                <MaterialIcons name="expand-more" size={24} color={colors.text} />
-              </Pressable>
-            </View>
+          {/* Back is the ONLY way to the mini player (user order,
+              29 Nov 2026) — no header drag, no minimise chevron. */}
+          <View>
+            <View style={styles.backRowLine}>{backRow}</View>
             <Text style={styles.title} numberOfLines={expanded ? undefined : 2}>
               {resolved.title}
             </Text>
@@ -1766,7 +1739,6 @@ export function WatchScreen({ route, navigation }: Props) {
     sessionId,
     presenceCount,
     mini,
-    sheetPanResponder,
     minimizeAndLeave,
     colors,
     styles,
