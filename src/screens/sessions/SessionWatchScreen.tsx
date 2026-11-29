@@ -175,6 +175,8 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     | null
   >(null);
   const playerTimeRef = useRef<number | null>(null);
+  // Which session the one-time initial join sync (below) has run for.
+  const initialSyncForRef = useRef<string | null>(null);
   const presenceChannelRef = useRef<RealtimeChannel | null>(null);
 
   const session = item?.session ?? null;
@@ -436,6 +438,26 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     return () => sub.remove();
   }, [seekToSessionPosition]);
 
+  // ── Initial join sync ─────────────────────────────────────────────
+  // The embed freezes startSeconds at mount; if it mounted before the
+  // session/clock data landed it starts at 0:00 — and the live-edge
+  // lock below reads that as "intentionally behind" within a second,
+  // latching behindLive, which disables drift correction and blocks
+  // the non-forced re-seek. The viewer is then stranded at the start
+  // with the LIVE pill showing (field report, 29 Nov 2026: a phone
+  // join played from 0:00 with "2:13:18 behind" while the session was
+  // 2 h 13 min in). So: the moment the player is ready in a NOW
+  // PLAYING session, force ONE seek to the derived live position —
+  // before the lock can latch, regardless of the behind flag. Runs
+  // once per session; a viewer who later scrubs back on purpose is
+  // still treated as intentionally behind, exactly as before.
+  useEffect(() => {
+    if (status !== 'now_playing' || !playerReady) return;
+    if (initialSyncForRef.current === sessionId) return;
+    initialSyncForRef.current = sessionId;
+    void serverClock.sync().then(() => seekToSessionPosition(true));
+  }, [status, playerReady, sessionId, seekToSessionPosition]);
+
   // ── Live edge ticker (NOW PLAYING, hosted source) ────────────────
   // The hosted scrubber cap reads this state. The embed's live bar
   // derives its OWN edge inside EmbedLiveBar (deepest-audit fix),
@@ -498,6 +520,9 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   useEffect(() => {
     if (status !== 'now_playing' || !playerReady || isHosted) return;
     const timer = setInterval(() => {
+      // Do not judge "behind" before the initial join sync has run —
+      // a cold-mounted player sits at 0 through no choice of the viewer.
+      if (initialSyncForRef.current !== sessionId) return;
       const reported = playerTimeRef.current;
       if (reported == null) return;
       const edge = deriveOffsetSeconds({
