@@ -8,7 +8,6 @@ import { useScrollToTop } from '@react-navigation/native';
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { AppHeader } from '../../components/layout/AppHeader';
-import { IkOnkarMark } from '../../components/layout/IkOnkarMark';
 import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import { ChipsRow } from '../../components/layout/ChipsRow';
 import { Toast, useToast } from '../../components/common/Toast';
@@ -1115,15 +1114,16 @@ export function HomeScreen({ navigation }: Props) {
       ) : loading && items.length === 0 ? (
         <View>
           {/* Skeleton-first loading (Chat 2 fault 1, 28 Nov 2026):
-              the structure of the feed is visible immediately, the
-              ੴ is small, and a caption says what is happening —
-              never a lone symbol on a blank screen. The skeleton
-              shows ONLY when there is nothing to display: with
-              keep-previous-data (round 2, fault 1/N2) a chip change
-              keeps the current list on screen until the new first
-              page lands, so a filter tap is never a full-screen
-              reload again. */}
-          <IkOnkarMark size={56} label="Gathering the sangat…" />
+              the structure of the feed is visible immediately and a
+              plain caption says what is happening. NO Ik Onkar mark
+              here (user order, 29 Nov 2026: the mark comes off the
+              loading screen entirely — he judged its rendering
+              'bekar'). The skeleton shows ONLY when there is nothing
+              to display: with keep-previous-data (round 2, fault
+              1/N2) a chip change keeps the current list on screen
+              until the new first page lands, so a filter tap is
+              never a full-screen reload again. */}
+          <Text style={styles.loadingCaption}>Gathering the sangat…</Text>
           <SkeletonCard variant="feed" />
           <SkeletonCard variant="feed" />
           <SkeletonCard variant="feed" />
@@ -1260,5 +1260,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.lg,
   },
   endOfFeedText: { ...typography.metadata, color: colors.textSecondary, textAlign: 'center' },
+  // The loading caption that replaced the Ik Onkar mark on the
+  // loading state (user order, 29 Nov 2026): same words, plain
+  // text, calm spacing above the skeleton cards.
+  loadingCaption: {
+    fontSize: 15,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    paddingTop: 28,
+    paddingBottom: 20,
+  },
   pressed: { opacity: 0.85 },
 });

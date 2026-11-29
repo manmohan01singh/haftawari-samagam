@@ -7,11 +7,6 @@
     <title>%WEB_TITLE%</title>
     <meta name="theme-color" content="#FFFFFF" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F0F0F" />
-    <!-- Preload the splash's ੴ font (fix round 6, first-open black
-         flash): without it the hero mark waits on the stylesheet's
-         @font-face and a dark-mode first paint is a bare black page
-         until the font lands. -->
-    <link rel="preload" href="fonts/noto-serif-gurmukhi.woff2" as="font" type="font/woff2" crossorigin />
     <meta name="description" content="Haftawari and Amritvela kirtan samagams, scheduled and shared." />
     <!-- SPA fallback restore (pairs with public/404.html): GitHub
          Pages serves 404.html for deep app URLs; that page redirects
@@ -126,13 +121,6 @@
         gap: 8px;
         padding: 0 16px;
       }
-      .app-splash-mark {
-        width: 30px;
-        height: 30px;
-        border-radius: 8px;
-        flex: none;
-        display: block;
-      }
       .app-splash-name {
         font-size: 19px;
         font-weight: 700;
@@ -145,12 +133,15 @@
         margin-left: 3px;
         letter-spacing: 0;
       }
-      /* No hero block (user's phone finding, 28 Nov 2026): the
-         earlier splash opened with a 92px red ੴ + "Loading…" over
-         detached skeleton bars and read as broken/misassembled.
-         The shell now mirrors the Home page it leads to — brand
-         bar, chips row, feed cards in their real proportions —
-         and nothing else. */
+      /* No hero block and NO brand image (user's phone findings,
+         28 + 29 Nov 2026): an earlier splash opened with a big red
+         mark + "Loading…" over detached skeleton bars and read as
+         broken; the brand <img> beside the wordmark then showed a
+         broken-image icon whenever the app was opened from a deep
+         link (its relative src resolved under the deep path and
+         404'd). The shell now mirrors the Home page it leads to —
+         wordmark-only brand bar, chips row, feed cards in their
+         real proportions — and nothing else. */
       .app-splash-chips {
         display: flex;
         gap: 8px;
@@ -161,17 +152,6 @@
         border-radius: 8px;
         background-color: #e5e5e5;
       }
-      @font-face {
-        font-family: 'Noto Serif Gurmukhi';
-        src: url('fonts/noto-serif-gurmukhi.woff2') format('woff2');
-        font-weight: 700;
-        font-display: swap;
-      }
-      @media (prefers-color-scheme: dark) {
-        .app-splash { background-color: #0f0f0f; color: #ffffff; }
-        .app-splash-suffix { color: #aaaaaa; }
-        .app-splash-thumb, .app-splash-line, .app-splash-chip, .app-splash-avatar { background-color: #2E2E2E; }
-        }
       .app-splash-card {
         padding-bottom: 16px;
       }
@@ -214,6 +194,18 @@
       }
       .app-splash-meta-lines { flex: 1; }
       .app-splash-meta-lines .app-splash-line { height: 13px; }
+      /* Dark theme LAST (fix, 29 Nov 2026): this block used to sit
+         mid-sheet, and the base .app-splash-thumb / -line / -avatar
+         rules BELOW it (same specificity, later in the sheet) won
+         the cascade — so in dark mode the thumbs and lines painted
+         LIGHT grey #e5e5e5 on the black page: huge harsh slabs.
+         Kept at the end, the dark tones (the app's own dark
+         surfaceVariant #272727 on the #0f0f0f ground) always win. */
+      @media (prefers-color-scheme: dark) {
+        .app-splash { background-color: #0f0f0f; color: #ffffff; }
+        .app-splash-suffix { color: #aaaaaa; }
+        .app-splash-thumb, .app-splash-line, .app-splash-chip, .app-splash-avatar { background-color: #272727; }
+      }
     </style>
   </head>
 
@@ -228,7 +220,6 @@
     <div id="root">
       <div class="app-splash" aria-hidden="true">
         <div class="app-splash-bar">
-          <img class="app-splash-mark" src="brand-mark.png" alt="" />
           <div class="app-splash-name">YouTube<span class="app-splash-suffix">Gurbani</span></div>
         </div>
         <div class="app-splash-chips">
