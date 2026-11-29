@@ -455,7 +455,14 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     if (status !== 'now_playing' || !playerReady) return;
     if (initialSyncForRef.current === sessionId) return;
     initialSyncForRef.current = sessionId;
-    void serverClock.sync().then(() => seekToSessionPosition(true));
+    // Seek at once on the best clock already held — a failed or slow
+    // clock sync must never strand the join — then seek once more
+    // when the fresh sync settles, whichever way it settles.
+    seekToSessionPosition(true);
+    void serverClock.sync().then(
+      () => seekToSessionPosition(true),
+      () => seekToSessionPosition(true),
+    );
   }, [status, playerReady, sessionId, seekToSessionPosition]);
 
   // ── Live edge ticker (NOW PLAYING, hosted source) ────────────────
