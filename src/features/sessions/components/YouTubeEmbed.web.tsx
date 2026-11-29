@@ -10,9 +10,13 @@ import React, {
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import { layout, useTheme, type ThemeColors } from '../../../theme';
-import type { YouTubeEmbedHandle } from './YouTubeEmbed';
+import type {
+  EmbedQualityState,
+  EmbedVolumeState,
+  YouTubeEmbedHandle,
+} from './YouTubeEmbed';
 
-export type { YouTubeEmbedHandle };
+export type { EmbedQualityState, EmbedVolumeState, YouTubeEmbedHandle };
 
 interface YouTubeEmbedProps {
   youtubeVideoId: string;
@@ -32,6 +36,13 @@ interface YouTubeEmbedProps {
   hideControls?: boolean;
   /** The embed's reported transport state (IFrame API playerState). */
   onPlayingChange?: (playing: boolean) => void;
+  /** The embed's reported volume state (redesign v2): forwarded
+   *  only when an infoDelivery payload actually carries the
+   *  fields — never synthesised here. */
+  onVolumeState?: (state: EmbedVolumeState) => void;
+  /** The embed's reported quality state (redesign v2): same
+   *  rule — forwarded only when the player reports it. */
+  onQualityState?: (state: EmbedQualityState) => void;
 }
 
 // react-native-web has no WebView; on web the official embed is a plain
@@ -48,7 +59,7 @@ const Iframe = 'iframe' as unknown as React.ElementType;
 export const YouTubeEmbed = memo(
   forwardRef<YouTubeEmbedHandle, YouTubeEmbedProps>(
   function YouTubeEmbed(
-    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange },
+    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange, onVolumeState, onQualityState },
     ref,
   ) {
     const { colors } = useTheme();
@@ -84,8 +95,14 @@ export const YouTubeEmbed = memo(
     // never covers the player, controls or ads once playing.
     const [readyVideoId, setReadyVideoId] = useState<string | null>(null);
     const frameRef = useRef<{ contentWindow: Window | null } | null>(null);
-    const callbacks = useRef({ onTimeUpdate, onReady, onPlayingChange });
-    callbacks.current = { onTimeUpdate, onReady, onPlayingChange };
+    const callbacks = useRef({ onTimeUpdate, onReady, onPlayingChange, onVolumeState, onQualityState });
+    callbacks.current = { onTimeUpdate, onReady, onPlayingChange, onVolumeState, onQualityState };
+    // Last quality levels the player reported (infoDelivery can
+    // carry the current quality without re-listing the levels;
+    // the two halves are merged here so a levels-only or
+    // current-only report never wipes the other half).
+    const lastLevelsRef = useRef<string[]>([]);
+    const lastQualityRef = useRef<string | null>(null);
     const videoIdRef = useRef(youtubeVideoId);
     videoIdRef.current = youtubeVideoId;
 
@@ -100,6 +117,13 @@ export const YouTubeEmbed = memo(
       seekTo: (seconds: number) => command('seekTo', [Math.max(0, Math.floor(seconds)), true]),
       play: () => command('playVideo'),
       pause: () => command('pauseVideo'),
+      // Live-overlay transport (redesign v2): documented IFrame
+      // API functions through the same command protocol.
+      setVolume: (volume: number) =>
+        command('setVolume', [Math.max(0, Math.min(100, Math.floor(volume)))]),
+      mute: () => command('mute'),
+      unMute: () => command('unMute'),
+      setPlaybackQuality: (quality: string) => command('setPlaybackQuality', [quality]),
       // With controls=0 the embed has no fullscreen button of its
       // own; fullscreen the iframe element itself instead (the
       // video fills the screen, still chromeless).
@@ -120,7 +144,17 @@ export const YouTubeEmbed = memo(
         // onReady lifted every player's facade.
         if (!frameRef.current?.contentWindow || event.source !== frameRef.current.contentWindow) return;
         if (typeof event.data !== 'string') return;
-        let parsed: { event?: string; info?: { currentTime?: number; playerState?: number } };
+        let parsed: {
+          event?: string;
+          info?: {
+            currentTime?: number;
+            playerState?: number;
+            volume?: number;
+            muted?: boolean;
+            playbackQuality?: string;
+            availableQualityLevels?: string[];
+          };
+        };
         try {
           parsed = JSON.parse(event.data) as typeof parsed;
         } catch {
@@ -136,6 +170,50 @@ export const YouTubeEmbed = memo(
           }
           if (typeof parsed.info.playerState === 'number') {
             callbacks.current.onPlayingChange?.(parsed.info.playerState === 1);
+          }
+          // Volume / quality read-back (redesign v2): forwarded
+          // ONLY when this payload actually carries the fields —
+          // the postMessage protocol has no getter round-trip, so
+          // an absent field means "not reported", and the overlay
+          // keeps its last-commanded state instead of a guess.
+          if (
+            typeof parsed.info.volume === 'number' &&
+            typeof parsed.info.muted === 'boolean'
+          ) {
+            callbacks.current.onVolumeState?.({
+              volume: parsed.info.volume,
+              muted: parsed.info.muted,
+            });
+          }
+          if (
+            typeof parsed.info.playbackQuality === 'string' ||
+            Array.isArray(parsed.info.availableQualityLevels)
+          ) {
+            if (typeof parsed.info.playbackQuality === 'string') {
+              lastQualityRef.current = parsed.info.playbackQuality;
+            }
+            if (Array.isArray(parsed.info.availableQualityLevels)) {
+              lastLevelsRef.current = parsed.info.availableQualityLevels.filter(
+                (level): level is string => typeof level === 'string',
+              );
+            }
+            callbacks.current.onQualityState?.({
+              current: lastQualityRef.current,
+              levels: lastLevelsRef.current,
+            });
+          }
+        }
+        if (parsed.event === 'onPlaybackQualityChange') {
+          // Some player builds send the quality-change event with
+          // the level as a bare string payload (the declared info
+          // shape above is the object form; read this one raw).
+          const rawInfo: unknown = (parsed as { info?: unknown }).info;
+          if (typeof rawInfo === 'string') {
+            lastQualityRef.current = rawInfo;
+            callbacks.current.onQualityState?.({
+              current: lastQualityRef.current,
+              levels: lastLevelsRef.current,
+            });
           }
         }
       };
