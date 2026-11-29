@@ -25,6 +25,7 @@ import { normalizeText, tokenize } from './normalize';
 import { tokenSimilarity } from './fuzzy';
 import { fetchPublishedVideos, searchLocalCatalogue } from './localCatalogue';
 import { loadSearchChannels, MAX_YOUTUBE_SEARCH_CHANNELS } from './channelRegistry';
+import { OFFICIAL_CHANNEL } from './config';
 import {
   fetchChannelCard,
   fetchChannelRecentResults,
@@ -302,8 +303,11 @@ async function runLegs(query: string, options: SearchOptions): Promise<LegsOutco
  * official channel alone produced 25+ high-scoring matches and the
  * Amritvela Trust's own videos never surfaced. At most ~40% of the
  * page comes from a single channel in the first pass; overflow
- * results fill any slots left over, in ranked order. Results with
- * no channel identity (local catalogue rows) are never capped.
+ * results fill any slots left over, in ranked order. Local catalogue
+ * rows count toward the OFFICIAL channel's share (Round 2 / Part
+ * D-N2): they are that channel's videos, and exempting them let the
+ * catalogue — mostly the official channel's samagams — fill the
+ * first screen uncapped while other channels' matches sat below.
  */
 function capPerChannel(results: VideoResult[], limit: number): VideoResult[] {
   const cap = Math.max(3, Math.floor(limit * 0.4));
@@ -311,7 +315,8 @@ function capPerChannel(results: VideoResult[], limit: number): VideoResult[] {
   const kept: VideoResult[] = [];
   const overflow: VideoResult[] = [];
   for (const result of results) {
-    const channelId = result.channelId;
+    const channelId =
+      result.channelId ?? (result.source === 'local' ? OFFICIAL_CHANNEL.id : null);
     if (!channelId) {
       kept.push(result);
       continue;

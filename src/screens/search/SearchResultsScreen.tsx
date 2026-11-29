@@ -650,7 +650,13 @@ export function SearchResultsScreen({ route, navigation }: Props) {
           </View>
         </View>
 
-        {loading ? (
+        {/* Part D-N2 (user order): while stage 2 (all channels) is
+            still running, the labelled searching skeleton stays up —
+            stage 1's local-only list (mostly one channel's catalogue)
+            no longer paints as a first page that the rest then joins
+            late. The 6s cap (remoteCapped) still settles the page
+            with whatever has arrived. */}
+        {loading || (remotePending && !remoteCapped) ? (
           <View style={styles.listPad}>
             {/* QA issues 4/9: a labelled searching state — the user
                 must be able to tell their tap registered and a search
