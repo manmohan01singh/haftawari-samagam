@@ -2,9 +2,10 @@
  * Built-in avatar registry (user order, 29 Nov 2026).
  *
  * Every avatar here was hand-picked by the user: the first two
- * were his ❤️ final picks in the Avatar Building chat, and six
+ * were his ❤️ final picks in the Avatar Building chat, and eleven
  * more were sent by him directly the same day ("Use these avatar
- * also, am sending more") — no avatar ships without his pick.
+ * also, am sending more"; the shipped files are his rembg-cleaned
+ * transparent versions) — no avatar ships without his pick.
  * Adding or renaming an avatar is a one-line change HERE; no
  * other file should hard-code an avatar id, name or image.
  * Stored picks use these ids, so an id must never be renamed or
@@ -61,6 +62,36 @@ export const BUILT_IN_AVATARS: BuiltInAvatar[] = [
     name: 'Yellow Floral',
     gender: 'female',
     image: require('../../assets/avatars/yellow-floral.png'),
+  },
+  {
+    id: 'mint-chunni',
+    name: 'Mint Chunni',
+    gender: 'female',
+    image: require('../../assets/avatars/mint-chunni.png'),
+  },
+  {
+    id: 'salmon-chunni',
+    name: 'Salmon Chunni',
+    gender: 'female',
+    image: require('../../assets/avatars/salmon-chunni.png'),
+  },
+  {
+    id: 'lavender-floral',
+    name: 'Lavender Floral',
+    gender: 'female',
+    image: require('../../assets/avatars/lavender-floral.png'),
+  },
+  {
+    id: 'sage-floral',
+    name: 'Sage Floral',
+    gender: 'female',
+    image: require('../../assets/avatars/sage-floral.png'),
+  },
+  {
+    id: 'peach-chunni',
+    name: 'Peach Chunni',
+    gender: 'female',
+    image: require('../../assets/avatars/peach-chunni.png'),
   },
   {
     id: 'royal-blue-dumala',
