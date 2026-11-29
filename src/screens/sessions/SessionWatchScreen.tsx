@@ -914,10 +914,19 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           onPress={() => setDescOpen((v) => !v)}
           accessibilityRole="button"
           accessibilityLabel={descOpen ? 'Hide description' : 'Show description'}
+          style={styles.titleRow}
         >
-          <Text style={styles.title} numberOfLines={2}>
+          <Text style={[styles.title, styles.titleText]} numberOfLines={2}>
             {title}
           </Text>
+          {/* Affordance glyph (deepest-audit fix): the title tap was
+              invisible — nothing on screen hinted the title opens
+              the description. */}
+          <MaterialIcons
+            name={descOpen ? 'expand-less' : 'expand-more'}
+            size={22}
+            color={colors.textSecondary}
+          />
         </Pressable>
 
         {/* YouTube-live meta line: the red NOW PLAYING badge chip
@@ -1379,13 +1388,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: 5,
   },
-  presenceDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#2E7D32' },
   countChipText: { fontSize: 13, fontWeight: '600', color: colors.text },
-  signInExplain: {
-    ...typography.body,
-    color: colors.textSecondary,
-    marginTop: spacing.sm,
-  },
   playerArea: {
     backgroundColor: colors.playerBackground,
     width: '100%',
@@ -1419,6 +1422,8 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // the watchTitle token says 20/28 w700 and neither screen used it.
   // Token type, matching Watch (deepest-audit fix).
   title: { ...typography.watchTitle, color: colors.text },
+  titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+  titleText: { flex: 1 },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1481,28 +1486,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     color: colors.text,
     marginTop: spacing.md,
   },
-  actionRow: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.lg },
-  joinPill: {
-    backgroundColor: colors.subscribeBackground,
-    borderRadius: radii.pill,
-    paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.sm + 2,
-    minHeight: 44,
-    justifyContent: 'center',
-  },
-  joinPillText: { color: colors.subscribeText, fontSize: 14, fontWeight: '600' },
-  joinedPill: {
-    backgroundColor: colors.surfaceVariant,
-    borderRadius: radii.pill,
-    paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.sm + 2,
-    minHeight: 44,
-    justifyContent: 'center',
-  },
-  joinedPillText: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  disabled: { opacity: 0.5 },
+  // Dead styles removed (deepest-audit fix): actionRow, the join /
+  // joined pills (no Join step exists — opening a Samagam auto-joins),
+  // disabled, signInNote and the hard-coded-green presenceDot were
+  // defined but never rendered.
   pressed: { opacity: 0.8 },
-  signInNote: { ...typography.body, color: colors.textSecondary },
   stateScreen: { flex: 1, backgroundColor: colors.background },
   joinError: { fontSize: 13, color: colors.danger, marginTop: spacing.sm },
   note: {
@@ -1552,7 +1540,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   livePillBehind: { backgroundColor: colors.accent },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FFFFFF' },
   livePillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
-  liveTrack: { height: 24, justifyContent: 'center', marginTop: 2 },
+  // 44px hit area (deepest-audit fix): the scrub track was 24 tall —
+  // half the tap floor for the primary seek control. The visible
+  // line stays the same centred 3px track/fill/thumb.
+  liveTrack: { height: 44, justifyContent: 'center', marginTop: 2 },
   liveTrackBackground: {
     position: 'absolute',
     left: 0,
