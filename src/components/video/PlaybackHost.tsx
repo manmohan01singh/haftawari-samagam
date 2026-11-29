@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import {
+  Animated,
+  PanResponder,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+  type ViewStyle,
+} from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import type { NavigationContainerRef } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -78,6 +87,60 @@ export function PlaybackHost({
   // button would promise control it cannot deliver.
   const [hostedReadyKey, setHostedReadyKey] = useState<string | null>(null);
 
+  // Draggable hosted mini (Part D-B4, user order: "fad ke kithe vi
+  // rakh sakde, upar thalle jidhar marzi"): the floating hosted mini
+  // can be dragged anywhere on screen and parked there. The offset
+  // is session-only (it may reset per item/session — the user asked
+  // for no persistence) and clamps so the mini can never leave the
+  // screen or slide under the status bar / bottom nav zone.
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const [miniDrag] = useState(() => new Animated.ValueXY({ x: 0, y: 0 }));
+  const [miniOffset, setMiniOffset] = useState({ x: 0, y: 0 });
+  const miniItemKey = item?.key ?? null;
+  const [miniKeySeen, setMiniKeySeen] = useState(miniItemKey);
+  if (miniItemKey !== miniKeySeen) {
+    // New item: the mini returns to its home corner (render-phase
+    // state adjustment, the pattern this repo's hooks lint accepts).
+    setMiniKeySeen(miniItemKey);
+    setMiniOffset({ x: 0, y: 0 });
+    miniDrag.setValue({ x: 0, y: 0 });
+  }
+  const clampMiniOffset = (x: number, y: number) => {
+    const minX = -(windowWidth - 168 - 20);
+    const maxUp = -(windowHeight - (layout.bottomNavHeight + Math.max(insets.bottom, 12) + 8) - 8 - 95 - insets.top - 44);
+    return {
+      x: Math.min(0, Math.max(minX, x)),
+      y: Math.min(0, Math.max(maxUp, y)),
+    };
+  };
+  const miniPan = useMemo(
+    () =>
+      PanResponder.create({
+        // Claim a drag only once the finger has actually travelled —
+        // plain taps fall through to the expand Pressable inside.
+        onMoveShouldSetPanResponderCapture: (_e, g) =>
+          Math.abs(g.dx) + Math.abs(g.dy) > 6,
+        onPanResponderGrant: () => {
+          miniDrag.setOffset(miniOffset);
+          miniDrag.setValue({ x: 0, y: 0 });
+        },
+        onPanResponderMove: Animated.event([null, { dx: miniDrag.x, dy: miniDrag.y }], {
+          useNativeDriver: false,
+        }),
+        onPanResponderRelease: (_e, g) => {
+          miniDrag.flattenOffset();
+          const next = clampMiniOffset(miniOffset.x + g.dx, miniOffset.y + g.dy);
+          setMiniOffset(next);
+          miniDrag.setValue(next);
+        },
+        onPanResponderTerminationRequest: () => false,
+      }),
+    // clampMiniOffset closes over the live dimensions/insets; the
+    // responder is rebuilt when they or the base offset change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [miniDrag, miniOffset, windowWidth, windowHeight, insets.bottom, insets.top],
+  );
+
   // HOOKS FIRST, always (regression fix, 28 Nov 2026): the Batch A
   // parked-pause effect was placed after an early
   // `if (!item) return null`, so the first video open rendered MORE
@@ -100,7 +163,21 @@ export function PlaybackHost({
     (isWatchRoute && watchKind === 'session');
   const miniCardVisible = mode === 'mini' && item?.kind === 'youtube' && !barHidden;
   const hostedMiniVisible = mode === 'mini' && item?.kind === 'hosted' && !barHidden;
-  const playerVisible = fullVisible || miniCardVisible || hostedMiniVisible;
+  // Bridge (Part D-N4 smoothness): expanding the mini flips the
+  // store to 'full' at once, but the Watch slot only measures a few
+  // hundred ms later — until then fullVisible is false and the
+  // player used to fall into the parked off-screen style, so the
+  // picture vanished mid-transition (a black gap on every expand /
+  // fresh open). While the Watch route owns the screen and the slot
+  // is still coming, the player now stays at its mini geometry —
+  // visible, playing, same single instance — and the slot takes
+  // over the moment it measures. No remount, no restart.
+  const bridging =
+    mode === 'full' && isWatchRoute && watchKind === 'plain' && item != null && !barHidden && !fullVisible;
+  const bridgeYouTubeVisible = bridging && item?.kind === 'youtube';
+  const bridgeHostedVisible = bridging && item?.kind === 'hosted';
+  const playerVisible =
+    fullVisible || miniCardVisible || hostedMiniVisible || bridgeYouTubeVisible || bridgeHostedVisible;
 
   // Publish dock visibility for content insets (N-3): tab screens
   // pad their scroll content by the dock height while it shows.
@@ -316,8 +393,10 @@ export function PlaybackHost({
       // renders may ever paint over the sheet below it.
       overflow: 'hidden',
     };
-  } else if (hostedMiniVisible) {
-    // Floating mini: 168 wide, 16:9 → ~94.5 tall.
+  } else if (hostedMiniVisible || bridgeHostedVisible) {
+    // Floating mini: 168 wide, 16:9 → ~94.5 tall. Draggable in mini
+    // mode (Part D-B4): the transform carries the parked offset;
+    // the same geometry bridges an expand until the slot lands.
     playerStyle = {
       position: 'absolute',
       right: 12,
@@ -326,8 +405,9 @@ export function PlaybackHost({
       height: 168 / layout.thumbnailAspectRatio,
       borderRadius: 8,
       overflow: 'hidden',
+      transform: miniDrag.getTranslateTransform(),
     };
-  } else if (miniCardVisible) {
+  } else if (miniCardVisible || bridgeYouTubeVisible) {
     // The YouTube mini sits in the left of the mini DOCK, rebuilt
     // slim like YouTube's own miniplayer (user's phone finding,
     // 28 Nov 2026: the 200-wide window in a 129-tall strip read as
@@ -401,7 +481,11 @@ export function PlaybackHost({
           </Pressable>
         </View>
       ) : null}
-      <View style={playerStyle} pointerEvents={playerVisible ? 'auto' : 'none'}>
+      <Animated.View
+        style={playerStyle}
+        pointerEvents={playerVisible ? 'auto' : 'none'}
+        {...(hostedMiniVisible ? miniPan.panHandlers : {})}
+      >
         <View style={miniCardVisible ? styles.miniStage : styles.stageFill}>
           {mountPlayer && item.kind === 'youtube' && item.youtubeVideoId ? (
             <YouTubePlayer
@@ -467,30 +551,40 @@ export function PlaybackHost({
             accessibilityLabel="Expand player"
           />
         ) : null}
-      </View>
+      </Animated.View>
 
       {hostedMiniVisible ? (
-        <Pressable
-          style={[styles.miniClose, { bottom: bottomOffset + 8 + 168 / layout.thumbnailAspectRatio - 30, right: 18 }]}
-          onPress={close}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="Close player"
+        // The mini's buttons ride the SAME drag transform in an
+        // overlay box anchored exactly over the mini, so a drag
+        // carries picture and controls together (Part D-B4).
+        <Animated.View
+          pointerEvents="box-none"
+          style={[
+            styles.miniButtonBox,
+            { bottom: bottomOffset + 8, transform: miniDrag.getTranslateTransform() },
+          ]}
         >
-          <MaterialIcons name="close" size={16} color="#FFFFFF" />
-        </Pressable>
-      ) : null}
-
-      {hostedMiniVisible && hostedReadyKey === item.key ? (
-        <Pressable
-          style={[styles.miniClose, { bottom: bottomOffset + 14, right: 18 }]}
-          onPress={togglePlay}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel={playing ? 'Pause' : 'Play'}
-        >
-          <MaterialIcons name={playing ? 'pause' : 'play-arrow'} size={16} color="#FFFFFF" />
-        </Pressable>
+          <Pressable
+            style={[styles.miniClose, styles.miniCloseTop]}
+            onPress={close}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Close player"
+          >
+            <MaterialIcons name="close" size={16} color="#FFFFFF" />
+          </Pressable>
+          {hostedReadyKey === item.key ? (
+            <Pressable
+              style={[styles.miniClose, styles.miniCloseBottom]}
+              onPress={togglePlay}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel={playing ? 'Pause' : 'Play'}
+            >
+              <MaterialIcons name={playing ? 'pause' : 'play-arrow'} size={16} color="#FFFFFF" />
+            </Pressable>
+          ) : null}
+        </Animated.View>
       ) : null}
 
     </>
@@ -547,4 +641,15 @@ const createStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
+    // Overlay box exactly covering the floating hosted mini; the
+    // buttons anchor to its corners (same visual spots as the old
+    // bottom/right-computed styles).
+    miniButtonBox: {
+      position: 'absolute',
+      right: 12,
+      width: 168,
+      height: 168 / layout.thumbnailAspectRatio,
+    },
+    miniCloseTop: { top: 6, right: 6 },
+    miniCloseBottom: { bottom: 6, right: 6 },
   });
