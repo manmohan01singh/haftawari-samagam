@@ -77,6 +77,16 @@ export interface HostedPlayerProps {
   lockRate?: boolean;
   /** Fired when the VIEWER commits a seek (scrub release, ∓10 s buttons, double-tap, LIVE pill). */
   onUserSeek?: (seconds: number) => void;
+  /**
+   * An admin has PAUSED this live broadcast (Phase 6 §C — session
+   * use only): the LIVE pill becomes a PAUSED pill, a calm paused
+   * notice sits over the frozen frame, and the centre play button
+   * is disabled — a viewer must never be able to play ahead of the
+   * held group position. The actual pause is driven by the host
+   * screen through the imperative handle; this prop is presentation
+   * + input locking only.
+   */
+  sessionPaused?: boolean;
   /** Video title shown at the player's top-left while chrome is up (YouTube's player carries the title there). */
   title?: string;
   /** The player's own transport state, as it changes. */
@@ -128,6 +138,7 @@ export const HostedPlayer = memo(
       liveEdgeSeconds = null,
       lockRate,
       onUserSeek,
+      sessionPaused = false,
       onPlayingChange,
       title,
       mini = false,
@@ -630,6 +641,22 @@ export const HostedPlayer = memo(
             <ActivityIndicator color="#FFFFFF" size="large" />
           </View>
         ) : null}
+        {sessionPaused ? (
+          // The held broadcast, stated plainly over the frozen frame
+          // (Phase 6 §C truthfulness): nothing on this player may
+          // claim motion that is not happening — the pill below says
+          // PAUSED, the elapsed time is frozen, and this notice says
+          // why. pointerEvents none: the tap layer still toggles the
+          // chrome so the viewer can read the state.
+          <View style={styles.pausedNotice} pointerEvents="none">
+            <View style={styles.pausedNoticeChip}>
+              <MaterialIcons name="pause-circle-outline" size={20} color="#FFFFFF" />
+              <Text style={styles.pausedNoticeText}>
+                Paused — the samagam will resume shortly
+              </Text>
+            </View>
+          </View>
+        ) : null}
         {controlsVisible ? (
           <>
             {/* Top bar: the video title at the left (YouTube's player
@@ -689,6 +716,10 @@ export const HostedPlayer = memo(
               )}
               <Pressable
                 onPress={() => {
+                  // While an admin pause holds the broadcast, the
+                  // centre button must not let a viewer play ahead
+                  // of the sangat's frozen position (Phase 6 §C).
+                  if (sessionPaused) return;
                   if (isPlaying) player.pause();
                   else player.play();
                   pokeControls();
@@ -726,16 +757,31 @@ export const HostedPlayer = memo(
                 tappable while the viewer is behind the edge (it
                 jumps back to the edge); calm dark once at the edge. */}
             {liveEdge != null ? (
-              <Pressable
-                onPress={goToLiveEdge}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={behindLive ? 'Go to live' : 'Live'}
-                style={[styles.livePill, behindLive ? styles.livePillBehind : styles.livePillAtEdge]}
-              >
-                <View style={styles.liveDot} />
-                <Text style={styles.livePillText}>LIVE</Text>
-              </Pressable>
+              sessionPaused ? (
+                // PAUSED replaces LIVE for as long as the admin hold
+                // lasts (Phase 6 §C): the red LIVE pill claims a
+                // flowing broadcast, and right now there is none.
+                // Not pressable — there is no live edge to jump to
+                // while the edge itself is frozen.
+                <View
+                  style={[styles.livePill, styles.livePillPaused]}
+                  accessibilityLabel="Paused"
+                >
+                  <MaterialIcons name="pause" size={12} color="#FFFFFF" />
+                  <Text style={styles.livePillText}>PAUSED</Text>
+                </View>
+              ) : (
+                <Pressable
+                  onPress={goToLiveEdge}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={behindLive ? 'Go to live' : 'Live'}
+                  style={[styles.livePill, behindLive ? styles.livePillBehind : styles.livePillAtEdge]}
+                >
+                  <View style={styles.liveDot} />
+                  <Text style={styles.livePillText}>LIVE</Text>
+                </Pressable>
+              )
             ) : null}
             <Text style={styles.timeText}>
               {liveEdge != null
@@ -1001,6 +1047,26 @@ const createStyles = (colors: ThemeColors) =>
     },
     livePillBehind: { backgroundColor: '#FF0000' },
     livePillAtEdge: { backgroundColor: 'rgba(0,0,0,0.55)' },
+    livePillPaused: { backgroundColor: 'rgba(70,70,70,0.9)' },
+    pausedNotice: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    pausedNoticeChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      backgroundColor: 'rgba(0,0,0,0.65)',
+      borderRadius: radii.pill,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+    },
+    pausedNoticeText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
     liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FFFFFF' },
     livePillText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', letterSpacing: 0.5 },
     centerRow: {

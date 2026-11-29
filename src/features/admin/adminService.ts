@@ -17,7 +17,9 @@ import type {
   PublishState,
   SamagamSession,
   SessionStatus,
+  SessionTemplate,
   Video,
+  VideoSource,
 } from '../../types/database';
 
 /**
@@ -438,6 +440,8 @@ export interface SessionVideoRef {
   youtube_video_id: string | null;
   thumbnail_url: string | null;
   duration_seconds: number | null;
+  /** Which player/source the recording plays from (migration 0005). */
+  source: VideoSource;
 }
 
 export interface SessionWithVideo extends SamagamSession {
@@ -448,7 +452,7 @@ export async function listSessionsWithVideo(): Promise<SessionWithVideo[]> {
   const supabase = requireSupabase();
   const { data, error } = await supabase
     .from('sessions')
-    .select('*, videos ( id, title, youtube_video_id, thumbnail_url, duration_seconds )')
+    .select('*, videos ( id, title, youtube_video_id, thumbnail_url, duration_seconds, source )')
     .order('scheduled_start_at', { ascending: false });
   if (error) throw error;
   return ((data ?? []) as (SamagamSession & { videos: SessionVideoRef | null })[]).map(
@@ -680,6 +684,118 @@ export async function endSessionNow(session: SamagamSession, actorId: string): P
   });
 }
 
+// ── Session templates (migration 0013) + live control (0015) ─────
+
+export interface SessionTemplateWithVideo extends SessionTemplate {
+  video: SessionVideoRef | null;
+}
+
+const TEMPLATE_VIDEO_SELECT =
+  'videos ( id, title, youtube_video_id, thumbnail_url, duration_seconds, source )';
+
+/**
+ * True when the failure is simply "migration 0013 not applied yet":
+ * the session_templates table does not exist. The Sessions screen
+ * turns this into a plain "not enabled yet" state instead of an
+ * error (same pattern as the channels table / migration 0003).
+ */
+export function isTemplatesUnavailable(error: unknown): boolean {
+  const e = error as { code?: string; message?: string } | null;
+  const raw = `${e?.code ?? ''} ${e?.message ?? ''}`;
+  return (
+    /session_templates/.test(raw) &&
+    /(PGRST205|does not exist|not found|schema cache)/i.test(raw)
+  );
+}
+
+export async function listSessionTemplates(): Promise<SessionTemplateWithVideo[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('session_templates')
+    .select(`*, ${TEMPLATE_VIDEO_SELECT}`)
+    .order('local_time', { ascending: true });
+  if (error) throw error;
+  return ((data ?? []) as (SessionTemplate & { videos: SessionVideoRef | null })[]).map(
+    (row) => {
+      const { videos, ...template } = row;
+      return { ...template, video: videos ?? null };
+    },
+  );
+}
+
+export async function createSessionTemplate(
+  input: {
+    videoId: string;
+    title: string | null;
+    /** Wall-clock 'HH:MM' in the template's timezone — never UTC-converted. */
+    localTime: string;
+    timezone: string;
+    /** Postgres dow (0 = Sunday … 6 = Saturday); null = every day. */
+    weekdays: number[] | null;
+    windowMinutes: number | null;
+  },
+  actorId: string,
+): Promise<SessionTemplate> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('session_templates')
+    .insert({
+      video_id: input.videoId,
+      title: input.title,
+      local_time: input.localTime,
+      timezone: input.timezone,
+      weekdays: input.weekdays,
+      window_minutes: input.windowMinutes,
+      active: true,
+      created_by: actorId,
+    })
+    .select('*')
+    .single();
+  if (error) throw error;
+  const template = data as SessionTemplate;
+  await writeAuditLog(actorId, 'session_template.create', 'session_template', template.id, {
+    video_id: template.video_id,
+    local_time: template.local_time,
+    timezone: template.timezone,
+    weekdays: template.weekdays,
+  });
+  return template;
+}
+
+export async function setSessionTemplateActive(
+  template: SessionTemplate,
+  active: boolean,
+  actorId: string,
+): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase
+    .from('session_templates')
+    .update({ active, updated_at: new Date().toISOString() })
+    .eq('id', template.id);
+  if (error) throw error;
+  await writeAuditLog(
+    actorId,
+    active ? 'session_template.activate' : 'session_template.deactivate',
+    'session_template',
+    template.id,
+    { video_id: template.video_id, local_time: template.local_time },
+  );
+}
+
+export async function deleteSessionTemplate(
+  template: SessionTemplate,
+  actorId: string,
+): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase.from('session_templates').delete().eq('id', template.id);
+  if (error) throw error;
+  await writeAuditLog(actorId, 'session_template.delete', 'session_template', template.id, {
+    video_id: template.video_id,
+    local_time: template.local_time,
+    timezone: template.timezone,
+  });
+}
+
 /**
  * GO LIVE in one tap (user, 29 Nov 2026): publish the recording if it
  * is still a draft, then create a session that starts THIS moment —
@@ -730,6 +846,71 @@ export async function listSessionsForAdmin(): Promise<SamagamSession[]> {
     .limit(200);
   if (error) throw error;
   return (data ?? []) as SamagamSession[];
+}
+
+/**
+ * Sessions the materialiser created from templates (template_id set),
+ * soonest first — the admin's view of what the recurrence engine has
+ * put on the calendar. Before migration 0013 the template_id column
+ * itself is missing; the screen only calls this after the templates
+ * list has succeeded, so the column is known to exist.
+ */
+export async function listTemplateSessions(): Promise<SessionWithVideo[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('sessions')
+    .select(`*, ${TEMPLATE_VIDEO_SELECT}`)
+    .not('template_id', 'is', null)
+    .order('scheduled_start_at', { ascending: true });
+  if (error) throw error;
+  return ((data ?? []) as (SamagamSession & { videos: SessionVideoRef | null })[]).map(
+    (row) => {
+      const { videos, ...session } = row;
+      return { ...session, video: videos ?? null };
+    },
+  );
+}
+
+/**
+ * True when the failure is "migration 0015 not applied yet": the
+ * session_control RPC does not exist. The Sessions screen answers
+ * with a "not enabled yet" notice, not an error.
+ */
+export function isSessionControlUnavailable(error: unknown): boolean {
+  const e = error as { code?: string; message?: string } | null;
+  const raw = `${e?.code ?? ''} ${e?.message ?? ''}`;
+  return (
+    /session_control/.test(raw) &&
+    /(PGRST202|does not exist|not found|schema cache)/i.test(raw)
+  );
+}
+
+export type SessionControlAction = 'pause' | 'resume' | 'seek';
+
+/**
+ * Admin live control for a HOSTED session now playing (Phase 6 §C).
+ * All writes go through the session_control RPC — it re-derives the
+ * session's status server-side, refuses non-live sessions, clamps
+ * seeks, and stamps the server's now(); the app never writes the
+ * control columns directly. The change reaches every viewer as a
+ * normal session-row realtime update.
+ */
+export async function controlSession(
+  sessionId: string,
+  action: SessionControlAction,
+  deltaSeconds: number | null,
+  actorId: string,
+): Promise<void> {
+  const supabase = requireSupabase();
+  const { error } = await supabase.rpc('session_control', {
+    p_session_id: sessionId,
+    p_action: action,
+    p_delta_seconds: deltaSeconds,
+  });
+  if (error) throw error;
+  await writeAuditLog(actorId, `session.${action}`, 'session', sessionId, {
+    ...(deltaSeconds != null ? { delta_seconds: deltaSeconds } : {}),
+  });
 }
 
 // ── Categories ───────────────────────────────────────────────────────
