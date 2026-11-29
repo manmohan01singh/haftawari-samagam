@@ -39,7 +39,23 @@ async function readAll(): Promise<LocalHistoryEntry[]> {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as LocalHistoryEntry[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    // Normalise on read (history-recency fix, 29 Nov 2026): ONE
+    // entry per recording — if stored data somehow holds the same
+    // youtubeVideoId twice, the newest watchedAt wins — and the list
+    // is strictly last-watched-first regardless of the order the
+    // stored array was left in (older builds, interrupted writes).
+    // Every consumer (History screen, Library shelf) therefore sees
+    // YouTube's rule: the most recently watched recording is on top.
+    const byId = new Map<string, LocalHistoryEntry>();
+    for (const e of parsed) {
+      if (!e || typeof e.youtubeVideoId !== 'string') continue;
+      const prev = byId.get(e.youtubeVideoId);
+      if (!prev || e.watchedAt > prev.watchedAt) byId.set(e.youtubeVideoId, e);
+    }
+    return [...byId.values()].sort((a, b) =>
+      a.watchedAt < b.watchedAt ? 1 : a.watchedAt > b.watchedAt ? -1 : 0,
+    );
   } catch {
     return [];
   }
@@ -77,7 +93,7 @@ export async function recordLocalWatch(entry: Omit<LocalHistoryEntry, 'watchedAt
     if (!prev || e.watchedAt > prev.watchedAt) byId.set(e.youtubeVideoId, e);
   }
   const merged = [...byId.values()]
-    .sort((a, b) => (a.watchedAt < b.watchedAt ? 1 : -1))
+    .sort((a, b) => (a.watchedAt < b.watchedAt ? 1 : a.watchedAt > b.watchedAt ? -1 : 0))
     .slice(0, MAX_ENTRIES);
   await writeAll(merged);
 }

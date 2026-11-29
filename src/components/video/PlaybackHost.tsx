@@ -689,6 +689,32 @@ export function PlaybackHost({
   const accumRef = useRef<{ key: string; ms: number }>({ key: '', ms: 0 });
   const localDoneRef = useRef<string | null>(null);
   const serverDoneRef = useRef<string | null>(null);
+  // RE-WATCH RESTAMP (user, 29 Nov 2026): the done-markers below mean
+  // "already written for THIS continuous viewing" — they must not
+  // outlive the viewing. The item key is the video's stable identity
+  // (YouTube id / row id), not a per-open id, so without this reset a
+  // marker left over from an earlier viewing of the SAME video blocks
+  // its re-watch forever within one app session: watch A → close →
+  // open A again recorded nothing, and A kept its old timestamp and
+  // its old place in History instead of moving back to the top.
+  // Whenever the current item's key differs from a marker's key (a
+  // different video took over, or the player closed), the marker and
+  // the play-time accumulator reset, so the next viewing of any video
+  // earns a fresh 5 s gate and a fresh watched_at in both stores.
+  // Declared BEFORE the accumulator effect so the reset lands first
+  // on the commit where the item changes.
+  const currentItemKey = item?.key ?? null;
+  useEffect(() => {
+    if (localDoneRef.current !== null && localDoneRef.current !== currentItemKey) {
+      localDoneRef.current = null;
+    }
+    if (serverDoneRef.current !== null && serverDoneRef.current !== currentItemKey) {
+      serverDoneRef.current = null;
+    }
+    if (accumRef.current.key !== (currentItemKey ?? '')) {
+      accumRef.current = { key: currentItemKey ?? '', ms: 0 };
+    }
+  }, [currentItemKey]);
   useEffect(() => {
     if (!item || !playing) return;
     const key = item.key;
