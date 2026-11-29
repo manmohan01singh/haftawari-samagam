@@ -64,6 +64,12 @@ export interface Video {
   category_id: string | null;
   thumbnail_url: string | null;
   duration_seconds: number | null;
+  /** The YouTube channel this recording originally came from
+   *  (Part 5 columns; optional — rows fetched before they were
+   *  added simply lack the keys). A session runs under this
+   *  channel unless the admin picked another (user, 29 Nov 2026). */
+  channel_id?: string | null;
+  channel_title?: string | null;
   publish_state: PublishState;
   is_featured: boolean;
   published_at: string | null;
@@ -138,6 +144,11 @@ export interface SamagamSession {
   id: string;
   video_id: string;
   title: string | null;
+  /** The channel this session is presented under: the admin's
+   *  pick in the create flow, defaulting to the recording's
+   *  original channel (Part 5 columns; optional for older rows). */
+  channel_id?: string | null;
+  channel_title?: string | null;
   scheduled_start_at: string; // ISO 8601 timestamptz
   scheduled_end_at: string | null;
   status: SessionStatus;
