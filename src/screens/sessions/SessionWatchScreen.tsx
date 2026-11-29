@@ -1,4 +1,5 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useIsFocused } from '@react-navigation/native';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -31,13 +32,15 @@ import { formatCount } from '../../lib/format';
 import { formatClock } from '../../features/library/format';
 import { SessionStatusBadge } from '../../features/sessions/components/SessionStatusBadge';
 import {
-  YouTubeEmbed,
-  type YouTubeEmbedHandle,
-} from '../../features/sessions/components/YouTubeEmbed';
-import {
   HostedPlayer,
   type HostedPlayerHandle,
 } from '../../components/video/HostedPlayer';
+import {
+  getSessionPlayer,
+  onSessionPlayerPlaying,
+  onSessionPlayerReady,
+  onSessionPlayerTime,
+} from '../../features/playback/playerBridge';
 import {
   fetchHostedPlaybackUrl,
   HostedNotConfiguredError,
@@ -161,15 +164,18 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   const officialChannel = useOfficialChannel();
   const [presenceCount, setPresenceCount] = useState<number | null>(null);
   const [playerReady, setPlayerReady] = useState(false);
-  // Join gate + embed remount counter (live-join repair, 29 Nov 2026):
-  // the embed's ONLY reliable start position is the ?start= baked into
-  // its src at mount — postMessage seekTo proved unreliable in the
-  // field (the Sync button itself failed to move the player). So a
-  // NOW PLAYING embed mounts only once the session is loaded and the
-  // server clock has settled (joinReady), and a forced sync far from
-  // the target remounts the embed (embedMounts) with a fresh ?start=.
+  // Join gate (live-join repair, 29 Nov 2026): the embed's ONLY
+  // reliable start position is the ?start= baked into its src at
+  // mount — postMessage seekTo proved unreliable in the field
+  // (the Sync button itself failed to move the player). So a NOW
+  // PLAYING player opens only once the session is loaded and the
+  // server clock has settled (joinReady), and a forced sync far
+  // from the target remounts the player (the store item's
+  // playerEpoch, see seekToSessionPosition) with a fresh ?start=.
+  // Since the seamless-player fix the player itself is the root
+  // PlaybackHost's single instance — this screen owns the slot it
+  // covers and drives it through playerBridge.
   const [joinReady, setJoinReady] = useState(false);
-  const [embedMounts, setEmbedMounts] = useState(0);
   // NOTE (UX perf pass): this screen passes the live offsetSeconds as
   // the embed's startSeconds, which changes on every clock tick. The
   // embed components freeze that value at mount (see YouTubeEmbed),
@@ -194,8 +200,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     });
   }, [item, sessionId, showToast]);
 
-  const embedRef = useRef<YouTubeEmbedHandle>(null);
   const hostedRef = useRef<HostedPlayerHandle>(null);
+  // The YouTube surface's player lives in PlaybackHost now; this
+  // screen reaches it through playerBridge under the item key
+  // (the video's YouTube id — the same key dockSession always
+  // used). itemKeyRef keeps the current key available to the
+  // stable callbacks below.
+  const itemKeyRef = useRef<string | null>(null);
   // Hosted sessions mint their signed playback URL per video (member
   // session required — the r2-playback function rejects anonymous
   // callers, unlike the public YouTube embed).
@@ -218,17 +229,19 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   const activeSeekTo = (seconds: number) => {
     // Whichever player is actually mounted wins — this also covers
     // the completed-session guest fallback, where a hosted video's
-    // YouTube embed is what is on screen.
+    // YouTube embed is what is on screen. The hosted player is
+    // still in-screen; the YouTube player is PlaybackHost's single
+    // instance, reached through the bridge.
     if (hostedRef.current) hostedRef.current.seekTo(seconds);
-    else embedRef.current?.seekTo(seconds);
+    else if (itemKeyRef.current) getSessionPlayer(itemKeyRef.current)?.seekTo(seconds);
   };
   const activePlay = () => {
     if (hostedRef.current) hostedRef.current.play();
-    else embedRef.current?.play();
+    else if (itemKeyRef.current) getSessionPlayer(itemKeyRef.current)?.play();
   };
   const activePause = () => {
     if (hostedRef.current) hostedRef.current.pause();
-    else embedRef.current?.pause();
+    else if (itemKeyRef.current) getSessionPlayer(itemKeyRef.current)?.pause();
   };
   // Ref-stable transport for the live bar's scrub handlers: the
   // scrub handlers are plain responder props, and the dispatcher
@@ -261,15 +274,24 @@ export function SessionWatchScreen({ route, navigation }: Props) {
 
   // ── Dock on leave (user fault report, 29 Nov 2026: "Sessions da
   // mini player v nhi a") ────────────────────────────────────────
-  // While WATCHING, this screen keeps its own player (presence,
-  // chat, group sync). On LEAVE it now hands the playback to the
-  // persistent dock as a session item — the samagam keeps playing
-  // in the mini player, and the dock's expand returns here, to the
-  // session, not to the plain Watch page. The hand-off position:
-  // for a COMPLETED session, where this viewer actually is; for a
-  // NOW PLAYING session the host re-derives the synced offset
-  // from the schedule at mount (fresher than any saved value) and
-  // polices the live edge in the mini player from there.
+  // While WATCHING, this screen keeps the session logic (presence,
+  // chat, group sync). On LEAVE the playback continues in the
+  // persistent dock as a session item, and the dock's expand
+  // returns here, to the session, not to the plain Watch page.
+  //
+  // YouTube source (seamless-player fix): the player NEVER changes
+  // hands — the surface effect below already opened this session
+  // in the host, so docking is only a minimize: the same instance
+  // shrinks into the dock at whatever position it holds (a live
+  // session's edge is policed by the host from the schedule; a
+  // completed session simply keeps playing from where the viewer
+  // is). Only a leave that raced ahead of the surface open (still
+  // loading / join gate) opens the item here, as the old hand-off
+  // did. Hosted source keeps the position hand-off: its in-screen
+  // player is a different component from the host's (see the fix
+  // report), so a COMPLETED session hands over where this viewer
+  // actually is, and a NOW PLAYING one lets the host re-derive
+  // the synced offset from the schedule at mount.
   const dockSession = useCallback(() => {
     if (!session || !video) return;
     const live = status === 'now_playing';
@@ -282,9 +304,43 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       : video.youtube_video_id != null;
     if (!playerMounted) return;
     const key = video.youtube_video_id ?? `row:${video.id}`;
+    const st = usePlaybackStore.getState();
+    if (!useHostedPlayer) {
+      if (st.item?.sessionId === sessionId && st.item?.key === key) {
+        // The one instance is already this session's player: a
+        // stale hand-back for the same key must not linger (a
+        // future fresh mount would read it as a position/autoplay
+        // source), then simply shrink to the dock.
+        if (st.rescuePosition?.key === key) st.setRescuePosition(null);
+        st.minimize();
+        return;
+      }
+      const item: PlaybackItem = {
+        key,
+        kind: 'youtube',
+        youtubeVideoId: video.youtube_video_id ?? null,
+        videoRowId: video.id,
+        title: session.title?.trim() || video.title?.trim() || 'Samagam',
+        channelLine: officialChannel?.title ?? '',
+        thumbnailUrl:
+          video.thumbnail_url ??
+          (video.youtube_video_id
+            ? `https://i.ytimg.com/vi/${video.youtube_video_id}/hqdefault.jpg`
+            : null),
+        sessionId,
+        sessionStartedAt: session.scheduled_start_at,
+        sessionLive: live,
+        startSeconds: live ? offsetSeconds : (playerTimeRef.current ?? 0),
+        hideControls: live,
+        playerEpoch: 0,
+      };
+      st.open(item);
+      st.minimize();
+      return;
+    }
     const item: PlaybackItem = {
       key,
-      kind: useHostedPlayer ? 'hosted' : 'youtube',
+      kind: 'hosted',
       youtubeVideoId: video.youtube_video_id ?? null,
       videoRowId: video.id,
       title: session.title?.trim() || video.title?.trim() || 'Samagam',
@@ -298,7 +354,6 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       sessionStartedAt: session.scheduled_start_at,
       sessionLive: live,
     };
-    const st = usePlaybackStore.getState();
     if (!live) {
       const pos = playerTimeRef.current;
       if (pos != null && pos > 1) st.setRescuePosition({ key, seconds: pos });
@@ -311,7 +366,169 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     }
     st.open(item);
     st.minimize();
-  }, [session, video, status, isHosted, user, hostedPlayback, officialChannel, sessionId]);
+  }, [session, video, status, isHosted, user, hostedPlayback, officialChannel, sessionId, offsetSeconds]);
+
+  // ── Seamless surface (seamless-player fix, 29 Nov 2026) ───────
+  // A YouTube session's player is PlaybackHost's single instance:
+  // this screen owns the session logic and a measured slot, and
+  // drives the instance through playerBridge. Docking/expanding
+  // are then geometry changes of one element — the reload
+  // hand-off between an in-screen embed and the host's player is
+  // gone. (Hosted sessions keep their in-screen player; see
+  // dockSession.)
+  const itemKey = video ? (video.youtube_video_id ?? `row:${video.id}`) : null;
+  useEffect(() => {
+    itemKeyRef.current = itemKey;
+  }, [itemKey]);
+  // The completed-session guest fallback plays the video's YouTube
+  // copy — that surface is YouTube-driven too (same predicate the
+  // render uses for its player branch).
+  const guestFallbackNow =
+    status === 'completed' && isHosted && !user && video?.youtube_video_id != null;
+  const youtubeDriven = !isHosted || guestFallbackNow;
+  const offsetRef = useRef(0);
+  useEffect(() => {
+    offsetRef.current = offsetSeconds;
+  }, [offsetSeconds]);
+  const isFocused = useIsFocused();
+  const slotRef = useRef<React.ElementRef<typeof View>>(null);
+
+  // This screen's session is the host's active session surface
+  // while it exists (the host matches it against the item's
+  // sessionId before rendering full over the slot).
+  useEffect(() => {
+    usePlaybackStore.getState().setActiveSessionId(sessionId);
+    return () => usePlaybackStore.getState().setActiveSessionId(null);
+  }, [sessionId]);
+
+  // The live bar's transport state for the embed surface: driven
+  // by the embed's own reported state through the bridge below,
+  // never a guess. (Declared here, ahead of the subscription —
+  // the live-bar section further down only consumes it.)
+  const [embedPlaying, setEmbedPlaying] = useState(true);
+  // Bridge subscriptions: the host instance's reports become this
+  // screen's player state — the ready gate, the position ref the
+  // live bar and drift checks read, and the live bar's transport
+  // state. Subscribing catches up instantly when returning from
+  // the dock: the instance never unmounted, so the bridge replays
+  // its last ready/playing from memory.
+  useEffect(() => {
+    if (!itemKey || !youtubeDriven) return;
+    const offTime = onSessionPlayerTime(itemKey, (seconds) => {
+      playerTimeRef.current = seconds;
+    });
+    const offReady = onSessionPlayerReady(itemKey, () => setPlayerReady(true));
+    const offPlaying = onSessionPlayerPlaying(itemKey, (playing) =>
+      setEmbedPlaying(playing),
+    );
+    return () => {
+      offTime();
+      offReady();
+      offPlaying();
+    };
+  }, [itemKey, youtubeDriven]);
+
+  // Surface open: hand the session to the host in full mode. The
+  // gate is exactly where the in-screen embed's mount used to be:
+  // NOW PLAYING waits for joinReady so the frozen ?start= is the
+  // true live offset; COMPLETED opens at once, from 0, with the
+  // default controls. While the store already holds THIS session's
+  // item the effect is a no-op — returning from the dock
+  // re-attaches to the warm instance, no open and no remount.
+  useEffect(() => {
+    if (!session || !video || !itemKey || !youtubeDriven) return;
+    if (status !== 'now_playing' && status !== 'completed') return;
+    if (status === 'now_playing' && !joinReady) return;
+    const st = usePlaybackStore.getState();
+    if (st.item?.key === itemKey && st.item?.sessionId === sessionId) {
+      if (st.mode === 'mini') st.expand();
+      return;
+    }
+    const live = status === 'now_playing';
+    st.open({
+      key: itemKey,
+      kind: 'youtube',
+      youtubeVideoId: video.youtube_video_id ?? null,
+      videoRowId: video.id,
+      title: session.title?.trim() || video.title?.trim() || 'Samagam',
+      channelLine: officialChannel?.title ?? '',
+      thumbnailUrl:
+        video.thumbnail_url ??
+        (video.youtube_video_id
+          ? `https://i.ytimg.com/vi/${video.youtube_video_id}/hqdefault.jpg`
+          : null),
+      sessionId,
+      sessionStartedAt: session.scheduled_start_at,
+      sessionLive: live,
+      startSeconds: live ? offsetRef.current : 0,
+      hideControls: live,
+      playerEpoch: 0,
+    });
+  }, [session, video, itemKey, youtubeDriven, status, joinReady, sessionId, officialChannel]);
+
+  // Live → completed while watching: the presentation flips with
+  // the Samagam (chromeless live → replay with controls, from 0).
+  // This is the ONE deliberate remount left in the model — it
+  // mirrors the old in-screen key change ('playing' → 'replay')
+  // and happens when the live event itself ends, never on a
+  // dock/expand.
+  useEffect(() => {
+    if (!itemKey) return;
+    const st = usePlaybackStore.getState();
+    if (st.item?.key !== itemKey || st.item?.sessionId !== sessionId) return;
+    if (status === 'completed' && st.item.sessionLive) {
+      st.updateItem({
+        sessionLive: false,
+        hideControls: false,
+        startSeconds: 0,
+        playerEpoch: (st.item.playerEpoch ?? 0) + 1,
+      });
+      playerTimeRef.current = 0;
+    }
+  }, [status, itemKey, sessionId]);
+
+  // Slot measurement (mirrors WatchScreen): the host positions
+  // its player exactly over this screen's player box.
+  const measureSlot = useCallback(() => {
+    const key = itemKeyRef.current;
+    if (!key) return;
+    slotRef.current?.measureInWindow((x, y, width, height) => {
+      if (width > 0) usePlaybackStore.getState().setSlotRect({ key, x, y, width, height });
+    });
+  }, []);
+  useEffect(() => {
+    if (!isFocused) return;
+    measureSlot();
+    const t = setTimeout(measureSlot, 400);
+    return () => clearTimeout(t);
+  }, [isFocused, measureSlot]);
+  // Re-measure when the store's open() lands without a rect for
+  // this item (the slow-phone order WatchScreen's fix round 6
+  // documented) so the host covers the slot promptly.
+  const storeItemKey = usePlaybackStore((s) => s.item?.key ?? null);
+  const storeRectKey = usePlaybackStore((s) => s.slotRect?.key ?? null);
+  useEffect(() => {
+    if (!isFocused) return;
+    if (!itemKey || storeItemKey !== itemKey || storeRectKey === itemKey) return;
+    measureSlot();
+    const t = setTimeout(measureSlot, 300);
+    return () => clearTimeout(t);
+  }, [isFocused, itemKey, storeItemKey, storeRectKey, measureSlot]);
+
+  // Forced-sync remount (field-proven path, kept): when a forced
+  // sync is far from the target, a postMessage seek is not trusted
+  // — the host remounts its instance under a bumped epoch with
+  // ?start= set to the target.
+  const remountEmbedAt = useCallback((target: number) => {
+    const key = itemKeyRef.current;
+    if (!key) return;
+    const st = usePlaybackStore.getState();
+    if (st.item?.key !== key) return;
+    st.updateItem({
+      startSeconds: target,
+      playerEpoch: (st.item.playerEpoch ?? 0) + 1,
+    });
+  }, []);
 
   const refreshJoinedCount = useCallback(async () => {
     try {
@@ -465,10 +682,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // ── Live bar state (Phase 1, embed NOW PLAYING) ──────────────────
   // The embed now loads with controls=0, so the app draws the live
   // transport itself: play/pause (driven by the embed's own reported
-  // state, never a guess), an elapsed-only position, and a scrubber
-  // whose track ENDS at the live edge — the recording's total length
-  // exists nowhere on this screen while the session is live.
-  const [embedPlaying, setEmbedPlaying] = useState(true);
+  // state, never a guess — embedPlaying is declared with the bridge
+  // subscriptions above and fed from there), an elapsed-only
+  // position, and a scrubber whose track ENDS at the live edge —
+  // the recording's total length exists nowhere on this screen
+  // while the session is live.
   // Drag-down-to-minimize on the video (user order, 29 Nov 2026):
   // the player follows the finger (shared minimizeDrag value) and
   // past the threshold the release simply navigates away — the
@@ -498,9 +716,12 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         if (hostedRef.current) {
           if (hostedPlaying) hostedRef.current.pause();
           else hostedRef.current.play();
-        } else if (embedRef.current) {
-          if (embedPlaying) embedRef.current.pause();
-          else embedRef.current.play();
+        } else if (itemKeyRef.current) {
+          const handle = getSessionPlayer(itemKeyRef.current);
+          if (handle) {
+            if (embedPlaying) handle.pause();
+            else handle.play();
+          }
         }
       },
     },
@@ -532,10 +753,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     if (force && !isHosted) {
       // Forced sync on the embed: if the player is far from the live
       // position, do not trust a postMessage seekTo (field-proven
-      // unreliable) — remount the embed so its ?start= IS the target.
+      // unreliable) — remount the host's instance so its ?start= IS
+      // the target.
       const reported = playerTimeRef.current;
       if (reported != null && Math.abs(target - reported) > 30) {
-        setEmbedMounts((m) => m + 1);
+        remountEmbedAt(target);
         playerTimeRef.current = target;
         return;
       }
@@ -544,7 +766,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     playerTimeRef.current = target;
     // activeSeekTo is re-created per render and dispatches on isHosted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, session, durationSeconds, isHosted]);
+  }, [status, session, durationSeconds, isHosted, remountEmbedAt]);
 
   // ── Reconnect / foreground: re-sync clock (hook) + re-seek ──────────
   useEffect(() => {
@@ -1016,17 +1238,26 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             </View>
           )
         ) : showEmbed && video.youtube_video_id && (!isPlaying || joinReady) ? (
-          <YouTubeEmbed
-            key={`${video.youtube_video_id}-${isPlaying ? 'playing' : 'replay'}-${embedMounts}`}
-            ref={embedRef}
-            youtubeVideoId={video.youtube_video_id}
-            startSeconds={isPlaying ? offsetSeconds : 0}
-            autoplay={isPlaying}
-            onReady={handlePlayerReady}
-            onTimeUpdate={handleTimeUpdate}
-            hideControls={isPlaying}
-            onPlayingChange={setEmbedPlaying}
-          />
+          // Seamless surface (seamless-player fix): a measured
+          // SLOT, not a player — PlaybackHost's single instance
+          // covers it, and keeps covering it (shrunk) when this
+          // screen docks. The poster + spinner inside are the
+          // loading face until the host lands, exactly like the
+          // plain Watch slot. The surface-open effect above hands
+          // the session to the host under the same gate this
+          // branch renders by.
+          <View ref={slotRef} onLayout={measureSlot} style={styles.slotBox}>
+            {thumbnailUrl ? (
+              <Image source={{ uri: thumbnailUrl }} style={styles.thumbnail} contentFit="cover" cachePolicy="memory-disk" />
+            ) : (
+              <View style={[styles.thumbnail, styles.thumbnailEmpty]}>
+                <Image source={require('../../../assets/icon.png')} style={styles.thumbnailFallbackMark} contentFit="contain" />
+              </View>
+            )}
+            <View style={styles.slotSpinner}>
+              <ActivityIndicator color="#FFFFFF" />
+            </View>
+          </View>
         ) : (
           <View style={styles.thumbnailWrap}>
             {thumbnailUrl ? (
@@ -1044,9 +1275,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           </View>
         )}
           </View>
-          {Platform.OS === 'web' && playerMountedNow && playerReady ? (
-            // Web drag-capture layer: top zone only — the embed's
-            // bottom control strip (completed sessions) stays
+          {Platform.OS === 'web' && playerMountedNow && playerReady && isHosted && !guestYoutubeFallback ? (
+            // Web drag-capture layer — HOSTED surface only now:
+            // the YouTube surface's player lives in PlaybackHost,
+            // which renders its own capture layer over it (the
+            // layer must sit over the iframe, and the iframe is
+            // the host's element, above this screen). Top zone
+            // only — the player's bottom control strip stays
             // directly tappable, and the live bar below the player
             // is outside this block entirely. Waits for the
             // player's ready report so the loading facade is
@@ -1078,7 +1313,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
               setBehindLive(false);
               seekToSessionPosition(true);
             }}
-            onFullscreen={() => embedRef.current?.goFullscreen?.()}
+            onFullscreen={() => {
+              if (itemKeyRef.current) {
+                getSessionPlayer(itemKeyRef.current)?.goFullscreen?.();
+              }
+            }}
           />
         ) : null}
       </View>
@@ -1666,6 +1905,23 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     height: '72%',
   },
   thumbnailWrap: { position: 'relative' },
+  // The seamless surface's measured slot (PlaybackHost's player
+  // covers it): the same 16:9 box the embed used to occupy.
+  slotBox: {
+    position: 'relative',
+    width: '100%',
+    aspectRatio: layout.thumbnailAspectRatio,
+    backgroundColor: colors.playerBackground,
+  },
+  slotSpinner: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   thumbnail: {
     width: '100%',
     aspectRatio: layout.thumbnailAspectRatio,

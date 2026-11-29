@@ -20,13 +20,20 @@
  *               session/admin surfaces (design: sessions are the
  *               live event itself and stay self-contained).
  *
- * Session watches (Watch route WITH a sessionId, and SessionWatch)
- * deliberately do NOT use this store WHILE WATCHING: presence, chat
- * and group sync belong to their screen, so they keep their
- * in-screen player. On LEAVE, however, SessionWatch hands its
- * playback to this store as a session item (see PlaybackItem's
- * session fields) so the samagam keeps playing in the dock and the
- * dock can return the viewer to the session.
+ * Session watches (Watch route WITH a sessionId) deliberately do
+ * NOT use this store WHILE WATCHING: presence, chat and group sync
+ * belong to their screen, so they keep their in-screen player.
+ *
+ * SessionWatch (YouTube source) DOES use this store while watching
+ * since the seamless-player fix (29 Nov 2026): the screen keeps
+ * all session logic but owns only a measured slot — the host's
+ * single player sits over it, so leaving (dock) and returning
+ * (expand) are geometry changes of one instance, never a reload
+ * hand-off between the screen's embed and the host's player. The
+ * screen drives the instance through playerBridge.ts. Hosted
+ * sessions keep the older arrangement (in-screen HostedPlayer;
+ * on leave, a position hand-off to the host's hosted player) —
+ * see the fix report for why.
  */
 import { create } from 'zustand';
 import { Platform } from 'react-native';
@@ -136,6 +143,29 @@ export interface PlaybackItem {
   sessionStartedAt?: string | null;
   /** True when the session was NOW PLAYING at dock time. */
   sessionLive?: boolean;
+  /**
+   * Session presentation (seamless-player fix, 29 Nov 2026): a
+   * session item's player is mounted BY THE HOST even while the
+   * SessionWatch surface is up — the screen owns a measured slot,
+   * never a second player — so the mount-time presentation the
+   * session screen used to bake into its own embed travels on the
+   * item instead: the frozen start offset (the embed's ?start=)
+   * and the chromeless live presentation (controls=0 while NOW
+   * PLAYING). Both are mount-captured by the embed, so they may
+   * only change together with a `playerEpoch` bump.
+   */
+  startSeconds?: number;
+  /** Chromeless embed (controls=0) — the NOW PLAYING presentation. */
+  hideControls?: boolean;
+  /**
+   * Presentation generation. The host keys a session item's player
+   * by `key:playerEpoch`; SessionWatch bumps it ONLY when the
+   * presentation itself must change — the live→replay flip when a
+   * Samagam ends, or a forced sync too far from the target for a
+   * seek (the field-proven remount path). Dock/expand NEVER touch
+   * it: those transitions are pure geometry of the one instance.
+   */
+  playerEpoch?: number;
 }
 
 export interface SlotRect {
@@ -163,6 +193,23 @@ interface PlaybackState {
    * own player when a session watch is pushed over a plain watch.
    */
   watchKind: 'plain' | 'session';
+  /**
+   * The session the SessionWatch surface is currently showing
+   * (set by SessionWatchScreen on mount, cleared on unmount).
+   * The host renders a session item FULL over that screen's slot
+   * only when the item's sessionId matches — a docked item from
+   * any other session (or a plain video) stays parked/paused
+   * there, exactly as before.
+   */
+  activeSessionId: string | null;
+  setActiveSessionId: (sessionId: string | null) => void;
+  /**
+   * Patch the current item in place (session presentation
+   * changes: live→replay flip, forced-sync remount). Identity
+   * (key) never changes through this — only presentation fields
+   * and the epoch.
+   */
+  updateItem: (patch: Partial<PlaybackItem>) => void;
   /**
    * The item key the host is actually rendering visibly right now
    * (set by PlaybackHost when its player is on screen in the Watch
@@ -213,6 +260,10 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
   slotRect: null,
   routeName: null,
   watchKind: 'plain',
+  activeSessionId: null,
+  setActiveSessionId: (activeSessionId) => set({ activeSessionId }),
+  updateItem: (patch) =>
+    set((s) => (s.item ? { item: { ...s.item, ...patch } } : s)),
   coveredKey: null,
   setCoveredKey: (coveredKey) => set({ coveredKey }),
   suppressedKey: null,

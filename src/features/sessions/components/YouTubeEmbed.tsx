@@ -86,6 +86,15 @@ export const YouTubeEmbed = memo(
     const [initialStartSeconds] = useState(() =>
       Math.max(0, Math.floor(startSeconds)),
     );
+    // Autoplay + hideControls are baked into the WebView source
+    // html, so they are captured once at mount like the start
+    // offset (seamless-player fix, 29 Nov 2026 — parity with the
+    // web variant): the host owns this embed across the session
+    // surface AND the dock, and a live prop flip would rebuild
+    // the source and reload the player mid-watch. Presentation
+    // changes travel through the host's playerEpoch remount.
+    const [initialAutoplay] = useState(() => autoplay);
+    const [initialHideControls] = useState(() => hideControls);
     // Loading facade (same as the web embed): real thumbnail +
     // spinner until the player posts 'ready'; pointer-events-none
     // and removed on ready — never over the playing embed.
@@ -106,7 +115,7 @@ export const YouTubeEmbed = memo(
       pause: () => run('window.__sessionPlayer && window.__sessionPlayer.pauseVideo()'),
     }));
 
-    const html = buildEmbedHtml(youtubeVideoId, initialStartSeconds, autoplay, hideControls);
+    const html = buildEmbedHtml(youtubeVideoId, initialStartSeconds, initialAutoplay, initialHideControls);
 
     const onMessage = (event: WebViewMessageEvent): void => {
       const msg = event.nativeEvent.data;
