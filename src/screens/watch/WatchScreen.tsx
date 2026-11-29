@@ -1754,6 +1754,22 @@ export function WatchScreen({ route, navigation }: Props) {
               <View style={[styles.skelLine, { width: '28%', height: 12, marginTop: 6 }]} />
             </View>
           </View>
+          {/* Full-sheet mirror (deepest-audit fix): the skeleton
+              used to stop at the channel row, so the page visibly
+              GREW when the real sheet landed. It now carries the
+              meta line, the action-pill row, the comments box and
+              the Up Next heading in their real geometry. */}
+          <View style={[styles.skelLine, { width: '48%', height: 13, marginTop: spacing.lg }]} />
+          <View style={styles.skelPillsRow}>
+            <View style={[styles.skelPill, { width: 108 }]} />
+            <View style={[styles.skelPill, { width: 84 }]} />
+            <View style={[styles.skelPill, { width: 84 }]} />
+          </View>
+          <View style={styles.skelCommentsBox}>
+            <View style={[styles.skelLine, { width: '34%', height: 15 }]} />
+            <View style={[styles.skelLine, { width: '72%', height: 13, marginTop: 10 }]} />
+          </View>
+          <View style={[styles.skelLine, { width: '26%', height: 17, marginTop: spacing.xl }]} />
         </View>
       </View>
     );
@@ -2092,7 +2108,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingBottom: spacing.md,
     zIndex: 1,
   },
-  title: { fontSize: 20, lineHeight: 26, fontWeight: '600', color: colors.text },
+  // Token type (deepest-audit fix): typography.watchTitle —
+  // the style had drifted to 20/26/600 against the token's
+  // 20/28/700.
+  title: { ...typography.watchTitle, color: colors.text },
   adNote: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2142,6 +2161,8 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: spacing.md + 2,
     paddingVertical: 9,
+    // 44px tap floor (deepest-audit fix): the pill was ≈37px tall.
+    minHeight: 44,
   },
   channelPillText: { fontSize: 13, fontWeight: '600', color: colors.text },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 20, flexShrink: 0 },
@@ -2156,7 +2177,8 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.surfaceVariant,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.md,
-    minHeight: 40,
+    // 44px tap floor (deepest-audit fix): was minHeight 40.
+    minHeight: 44,
   },
   likeDivider: { width: 1, height: 20, backgroundColor: colors.border, marginHorizontal: spacing.sm },
   actionPressed: { opacity: 0.6 },
@@ -2227,5 +2249,13 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     height: 40,
     borderRadius: 20,
     backgroundColor: colors.surfaceVariant,
+  },
+  skelPillsRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg },
+  skelPill: { height: 40, borderRadius: radii.pill, backgroundColor: colors.surfaceVariant },
+  skelCommentsBox: {
+    marginTop: spacing.lg,
+    backgroundColor: colors.surfaceVariant,
+    borderRadius: nativeApp.chatCard.radius,
+    padding: spacing.md,
   },
 });

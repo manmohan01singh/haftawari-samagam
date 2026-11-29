@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -16,7 +17,7 @@ import { StackHeader } from '../../components/layout/StackHeader';
 import { StackTabBar } from '../../components/layout/StackTabBar';
 import { ScreenMessage } from '../../features/library/components/ScreenMessage';
 import { SkeletonCard } from '../../components/video/SkeletonCard';
-import { OFFICIAL_CHANNEL } from '../../features/search/config';
+import { listThumbnailUrl } from '../../components/video/cardData';
 import { SwipeableRow } from '../../features/library/components/SwipeableRow';
 import { VideoListRow } from '../../features/library/components/VideoListRow';
 import { ROW_LIST_PERF } from '../../lib/listPerf';
@@ -36,6 +37,11 @@ export function PlaylistScreen({ navigation, route }: Props) {
   const { playlistId } = route.params;
   const { user } = useCurrentUser();
   const detailState = usePlaylistDetail(playlistId);
+  // Web pull-to-refresh (deepest-audit fix): RefreshControl is a
+  // no-op stub in the PWA — Library already wires this hook;
+  // these list screens only had the native control, so PWA
+  // users had no pull gesture at all.
+  const ptr = useWebPullToRefresh({ onRefresh: detailState.refresh, refreshing: detailState.refreshing });
   const { detail } = detailState;
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -76,7 +82,9 @@ export function PlaylistScreen({ navigation, route }: Props) {
       const row = (
         <VideoListRow
           video={item.video}
-          channelLine={OFFICIAL_CHANNEL.title}
+          // No channel line (deepest-audit fix): playlist rows
+          // carry no channel data — the official channel's name
+          // here was wrong for every non-BGSJ video.
           metaLine={`#${item.item.position + 1}`}
           onPress={(video) => navigation.navigate('Watch', { videoRowId: video.id })}
           actionIcon={isOwner ? 'close' : undefined}
@@ -99,9 +107,19 @@ export function PlaylistScreen({ navigation, route }: Props) {
 
   const header = detail ? (
     <View style={styles.header}>
-      {detail.items[0]?.video.thumbnail_url ? (
+      {/* Cover via the shared list-thumbnail helper (deepest-audit
+          fix): the raw stored URL is often maxresdefault — the
+          heaviest image on the screen — and a null stored URL
+          showed the empty glyph even when a thumbnail is
+          derivable from the YouTube id, as every row below does. */}
+      {listThumbnailUrl(detail.items[0]?.video.youtube_video_id ?? null, detail.items[0]?.video.thumbnail_url ?? null) ? (
         <Image
-          source={{ uri: detail.items[0].video.thumbnail_url }}
+          source={{
+            uri: listThumbnailUrl(
+              detail.items[0]?.video.youtube_video_id ?? null,
+              detail.items[0]?.video.thumbnail_url ?? null,
+            ) as string,
+          }}
           style={styles.cover}
           contentFit="cover"
           cachePolicy="memory-disk"
@@ -168,7 +186,10 @@ export function PlaylistScreen({ navigation, route }: Props) {
           onAction={() => goBackOrTab(navigation, 'Library')}
         />
       ) : (
-        <FlatList
+        <>
+          {ptr.indicator}
+          <FlatList
+          {...ptr.listProps}
           data={detail.items}
           renderItem={renderItem}
           keyExtractor={keyExtractor}
@@ -185,6 +206,7 @@ export function PlaylistScreen({ navigation, route }: Props) {
           }
           {...ROW_LIST_PERF}
         />
+        </>
       )}
       <StackTabBar navigation={navigation} activeTab="Library" />
     </View>
@@ -227,6 +249,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: 9,
     marginTop: spacing.md,
+    // 44px tap floor (deepest-audit fix): the screen's primary
+    // action was ≈38px tall.
+    minHeight: 44,
+    justifyContent: 'center',
   },
   playAllText: { fontSize: 14, fontWeight: '600', color: colors.subscribeText },
 });

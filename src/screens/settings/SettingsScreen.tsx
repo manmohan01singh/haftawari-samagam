@@ -101,6 +101,10 @@ export function SettingsScreen({ navigation }: Props) {
   const setHostedSpeed = usePreferencesStore((s) => s.setHostedSpeed);
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
+  // Destructive clears confirm first (deepest-audit fix): they
+  // used to fire on the first tap — unlike sign-out, which has
+  // always had a ConfirmModal — and a rejected clear was silent.
+  const [clearKind, setClearKind] = useState<'watch' | 'search' | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   // Built-in avatar (user order, 29 Nov 2026): the Avatar row
@@ -293,6 +297,8 @@ export function SettingsScreen({ navigation }: Props) {
             value={uiMode === 'advanced'}
             onValueChange={(on) => setUiMode(on ? 'advanced' : 'youtube')}
             accessibilityLabel="Advanced UI"
+            trackColor={{ false: colors.surfaceVariant, true: colors.text }}
+            thumbColor={colors.background}
           />
         </View>
         <Pressable
@@ -353,6 +359,8 @@ export function SettingsScreen({ navigation }: Props) {
             value={autoplay}
             onValueChange={setAutoplay}
             accessibilityLabel="Autoplay"
+            trackColor={{ false: colors.surfaceVariant, true: colors.text }}
+            thumbColor={colors.background}
           />
         </View>
         {/* Hosted recordings speed (fix round 4, fault 35): a real
@@ -438,9 +446,7 @@ export function SettingsScreen({ navigation }: Props) {
         <Text style={styles.sectionLabel}>Data &amp; privacy</Text>
         <Pressable
           style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-          onPress={() => {
-            void clearLocalHistory().then(() => showToast('Watch history on this device cleared'));
-          }}
+          onPress={() => setClearKind('watch')}
           accessibilityRole="button"
         >
           <MaterialIcons name="history" size={24} color={colors.text} />
@@ -448,9 +454,7 @@ export function SettingsScreen({ navigation }: Props) {
         </Pressable>
         <Pressable
           style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-          onPress={() => {
-            void clearSearchHistory(user?.id ?? null).then(() => showToast('Search history cleared'));
-          }}
+          onPress={() => setClearKind('search')}
           accessibilityRole="button"
         >
           <MaterialIcons name="search-off" size={24} color={colors.text} />
@@ -469,7 +473,7 @@ export function SettingsScreen({ navigation }: Props) {
           playbacks of recordings, labelled UPCOMING, NOW PLAYING or COMPLETED.
         </Text>
         <Pressable
-          style={styles.row}
+          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
           onPress={() => navigation.navigate('Terms')}
           accessibilityRole="button"
         >
@@ -477,7 +481,7 @@ export function SettingsScreen({ navigation }: Props) {
           <Text style={styles.rowText}>Terms of Use</Text>
         </Pressable>
         <Pressable
-          style={styles.row}
+          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
           onPress={() => navigation.navigate('Privacy')}
           accessibilityRole="button"
         >
@@ -497,6 +501,30 @@ export function SettingsScreen({ navigation }: Props) {
           void doSignOut();
         }}
         onCancel={() => setConfirmingSignOut(false)}
+      />
+      <ConfirmModal
+        visible={clearKind !== null}
+        title={clearKind === 'watch' ? 'Clear watch history?' : 'Clear search history?'}
+        message={
+          clearKind === 'watch'
+            ? 'The watch history stored on this device will be removed. This cannot be undone.'
+            : 'Your recent searches will be removed. This cannot be undone.'
+        }
+        confirmLabel="Clear"
+        onConfirm={() => {
+          const kind = clearKind;
+          setClearKind(null);
+          if (kind === 'watch') {
+            void clearLocalHistory()
+              .then(() => showToast('Watch history on this device cleared'))
+              .catch(() => showToast('Could not clear watch history — please try again'));
+          } else if (kind === 'search') {
+            void clearSearchHistory(user?.id ?? null)
+              .then(() => showToast('Search history cleared'))
+              .catch(() => showToast('Could not clear search history — please try again'));
+          }
+        }}
+        onCancel={() => setClearKind(null)}
       />
       <AvatarPickerSheet visible={avatarPickerOpen} onClose={() => setAvatarPickerOpen(false)} />
       <Toast message={toast} />
@@ -549,6 +577,10 @@ const createStyles = (colors: ThemeColors) =>
       borderWidth: 1,
       borderColor: colors.border,
       backgroundColor: colors.surface,
+      // 44px tap floor (deepest-audit fix): the chips were ≈33px
+      // tall for a precision 5-option control.
+      minHeight: 44,
+      justifyContent: 'center',
     },
     speedChipActive: { backgroundColor: colors.text, borderColor: colors.text },
     speedChipText: { fontSize: 13, fontWeight: '600', color: colors.text },

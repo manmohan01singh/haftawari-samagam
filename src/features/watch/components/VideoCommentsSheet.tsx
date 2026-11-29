@@ -359,7 +359,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingBottom: spacing.sm,
     gap: spacing.sm,
   },
-  title: { fontSize: 24, lineHeight: 30, fontWeight: '700', color: colors.text },
+  // Sheet-title parity (deepest-audit fix): matches SessionChat's
+  // "Live chat" header exactly — the two sheets share a gesture
+  // and a screen, and YouTube's sheet titles are compact
+  // semibold, not page headlines (this was 24/30/700).
+  title: { fontSize: 18, lineHeight: 24, fontWeight: '600', color: colors.text },
   headerCount: { ...typography.body, color: colors.textSecondary },
   headerSpacer: { flex: 1 },
   listArea: { flex: 1, minHeight: 0 },

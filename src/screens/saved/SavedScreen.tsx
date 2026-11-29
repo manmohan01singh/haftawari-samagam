@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { isSupabaseConfigured } from '../../lib/supabase';
@@ -7,7 +8,6 @@ import { spacing, useTheme, type ThemeColors } from '../../theme';
 import { useCurrentUser, useSavedItems } from '../../features/library/hooks';
 import { removeSavedVideo } from '../../features/library/libraryService';
 import { formatDateLine } from '../../features/library/format';
-import { OFFICIAL_CHANNEL } from '../../features/search/config';
 import type { SavedItem } from '../../features/library/types';
 import type { LibraryRootStackParamList } from '../../features/library/screenTypes';
 import { ScreenMessage } from '../../features/library/components/ScreenMessage';
@@ -32,6 +32,11 @@ export function SavedScreen({ navigation }: Props) {
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { user, loading: authLoading } = useCurrentUser();
   const saved = useSavedItems(user?.id ?? null);
+  // Web pull-to-refresh (deepest-audit fix): RefreshControl is a
+  // no-op stub in the PWA — Library already wires this hook;
+  // these list screens only had the native control, so PWA
+  // users had no pull gesture at all.
+  const ptr = useWebPullToRefresh({ onRefresh: saved.refresh, refreshing: saved.refreshing });
   const [actionError, setActionError] = useState<string | null>(null);
 
   const reloadSaved = saved.reload;
@@ -61,7 +66,10 @@ export function SavedScreen({ navigation }: Props) {
       <SwipeableRow onRemove={() => unsave(item)} removeLabel="Unsave">
         <VideoListRow
           video={item.video}
-          channelLine={OFFICIAL_CHANNEL.title}
+          // No channel line (deepest-audit fix): saved rows carry
+          // no channel data, and the row used to label every video
+          // with the official channel's name — wrong for 8 of the
+          // 9 registry channels. The Library rows omit it too.
           metaLine={`Saved ${formatDateLine(item.entry.saved_at)}`}
           onPress={(video) => navigation.navigate('Watch', { videoRowId: video.id })}
           actionIcon="bookmark"
@@ -106,7 +114,10 @@ export function SavedScreen({ navigation }: Props) {
       ) : saved.error && saved.data.length === 0 ? (
         <ScreenMessage title="Could not load saved recordings" message={saved.error} actionLabel="Try again" onAction={saved.reload} />
       ) : (
-        <FlatList
+        <>
+          {ptr.indicator}
+          <FlatList
+          {...ptr.listProps}
           data={saved.data}
           renderItem={renderItem}
           keyExtractor={keyExtractor}
@@ -127,6 +138,7 @@ export function SavedScreen({ navigation }: Props) {
           }
           {...ROW_LIST_PERF}
         />
+        </>
       )}
       <StackTabBar navigation={navigation} activeTab="Library" />
     </View>

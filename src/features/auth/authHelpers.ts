@@ -10,6 +10,16 @@
 const WEB_BASE_PATH = '/haftawari-samagam';
 
 /**
+ * The one password minimum (deepest-audit fix): SignUp demanded 8
+ * while SetNewPassword accepted 6, so a member could reset DOWN
+ * to a password the app itself calls too weak, with both screens
+ * stating different rules as fact. Both now use this constant.
+ * (The Supabase project's server-side minimum is a separate
+ * setting — flagged for alignment, not changed here.)
+ */
+export const MIN_PASSWORD_LENGTH = 8;
+
+/**
  * The URL confirmation / recovery email links must return to:
  * exactly the live PWA root, e.g.
  *   https://manmohan01singh.github.io/haftawari-samagam/
@@ -140,7 +150,7 @@ export function friendlyAuthError(error: unknown): FriendlyAuthError {
   if (msg.includes('password should be') || msg.includes('weak password') || code.includes('weak_password')) {
     return {
       kind: 'weak_password',
-      message: 'That password is too short or too weak. Use at least 6 characters — longer is stronger.',
+      message: 'That password is too short or too weak. Use at least 8 characters — longer is stronger.',
     };
   }
   if (msg.includes('invalid email') || msg.includes('unable to validate email')) {

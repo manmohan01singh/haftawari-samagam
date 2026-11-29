@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { radii, spacing, useTheme, type ThemeColors } from '../../theme';
 import {
   avatarById,
@@ -43,6 +44,7 @@ const GENDERS: { value: AvatarGender; label: string }[] = [
  * photo on the backend, it only decides what this device shows.
  */
 export function AvatarPickerSheet({ visible, onClose }: AvatarPickerSheetProps) {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const avatarId = useAvatarStore((s) => s.avatarId);
@@ -105,7 +107,9 @@ export function AvatarPickerSheet({ visible, onClose }: AvatarPickerSheetProps) 
           accessibilityRole="button"
           accessibilityLabel="Close avatar picker"
         />
-        <View style={styles.sheet}>
+        {/* Bottom padding clears the gesture bar (deepest-audit
+            fix): a flat spacing.xl crowded the home indicator. */}
+        <View style={[styles.sheet, { paddingBottom: spacing.xl + insets.bottom }]}>
           <View style={styles.handle} />
           <Text style={styles.heading}>Choose your avatar</Text>
           <Text style={styles.subline}>
@@ -244,7 +248,9 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     shadowOffset: { width: 0, height: 1 },
     elevation: 2,
   },
-  segment: { flex: 1, alignItems: 'center', paddingVertical: 9 },
+  // minHeight 44 = tap floor (deepest-audit fix): the sheet's
+  // primary control was ≈38px tall.
+  segment: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 9, minHeight: 44 },
   segmentText: { fontSize: 15, fontWeight: '600', color: colors.textSecondary },
   segmentTextActive: { color: colors.text },
   rowContent: { gap: spacing.lg, paddingTop: spacing.lg, paddingHorizontal: spacing.xs },
@@ -288,6 +294,9 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.sm,
     marginTop: spacing.lg,
     paddingVertical: spacing.sm,
+    // Tap floor (deepest-audit fix): the only way to undo a pick
+    // was a ≈36px row.
+    minHeight: 44,
   },
   clearText: { fontSize: 14, fontWeight: '500', color: colors.textSecondary },
 });

@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -33,6 +34,11 @@ export function PlaylistsScreen({ navigation }: Props) {
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { user, loading: authLoading } = useCurrentUser();
   const summaries = usePlaylistSummaries(user?.id ?? null);
+  // Web pull-to-refresh (deepest-audit fix): RefreshControl is a
+  // no-op stub in the PWA — Library already wires this hook;
+  // these list screens only had the native control, so PWA
+  // users had no pull gesture at all.
+  const ptr = useWebPullToRefresh({ onRefresh: summaries.refresh, refreshing: summaries.refreshing });
   const [createOpen, setCreateOpen] = useState(false);
   const [menuFor, setMenuFor] = useState<PlaylistSummary | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<PlaylistSummary | null>(null);
@@ -127,7 +133,10 @@ export function PlaylistsScreen({ navigation }: Props) {
       ) : summaries.error && summaries.data.length === 0 ? (
         <ScreenMessage title="Could not load playlists" message={summaries.error} actionLabel="Try again" onAction={summaries.reload} />
       ) : (
-        <FlatList
+        <>
+          {ptr.indicator}
+          <FlatList
+          {...ptr.listProps}
           data={summaries.data}
           renderItem={renderItem}
           keyExtractor={keyExtractor}
@@ -152,6 +161,7 @@ export function PlaylistsScreen({ navigation }: Props) {
           }
           {...ROW_LIST_PERF}
         />
+        </>
       )}
 
       <StackTabBar navigation={navigation} activeTab="Library" />

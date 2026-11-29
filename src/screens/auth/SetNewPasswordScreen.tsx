@@ -15,7 +15,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { branding } from '../../config/branding';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { useAuth } from '../../features/auth/AuthContext';
-import { friendlyAuthError } from '../../features/auth/authHelpers';
+import { friendlyAuthError, MIN_PASSWORD_LENGTH } from '../../features/auth/authHelpers';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import type { RootStackParamList } from '../../navigation/types';
 
@@ -63,7 +63,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
-  const passwordValid = password.length >= 6;
+  const passwordValid = password.length >= MIN_PASSWORD_LENGTH;
   const formValid = passwordValid && confirm === password;
 
   const confirmRef = useRef<ElementRef<typeof TextInput>>(null);
@@ -135,7 +135,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
             <View style={styles.passwordRow}>
               <TextInput
                 style={styles.passwordInput}
-                placeholder="At least 6 characters"
+                placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
                 placeholderTextColor={colors.textSecondary}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -149,7 +149,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
               />
               <Pressable
                 onPress={() => setShowPassword((v) => !v)}
-                hitSlop={8}
+                hitSlop={12}
                 accessibilityRole="button"
                 accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
               >
@@ -161,7 +161,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
               </Pressable>
             </View>
             {password && !passwordValid ? (
-              <Text style={styles.fieldError}>Password is too short — at least 6 characters are required.</Text>
+              <Text style={styles.fieldError}>Password is too short — at least 8 characters are required.</Text>
             ) : null}
             <Text style={styles.label}>Confirm new password</Text>
             <TextInput
@@ -198,7 +198,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
             {!formValid ? (
               <Text style={styles.helper}>
                 {!passwordValid
-                  ? 'Enter a new password of at least 6 characters, then confirm it.'
+                  ? 'Enter a new password of at least 8 characters, then confirm it.'
                   : 'Type the same password again to confirm it.'}
               </Text>
             ) : null}

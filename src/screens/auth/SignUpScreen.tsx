@@ -17,7 +17,7 @@ import { goBackOrTab } from '../../navigation/safeBack';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { GoogleSignInButton } from '../../features/auth/components/GoogleSignInButton';
 import { OrDivider } from '../../features/auth/components/OrDivider';
-import { authRedirectUrl, friendlyAuthError } from '../../features/auth/authHelpers';
+import { authRedirectUrl, friendlyAuthError, MIN_PASSWORD_LENGTH } from '../../features/auth/authHelpers';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import type { RootStackParamList } from '../../navigation/types';
 
@@ -50,7 +50,7 @@ export function SignUpScreen({ navigation }: Props) {
   // the app asks for 8 (Chat 2 fault 41, 28 Nov 2026) and requires the
   // password to be typed twice — one typo in a single field used to
   // lock a new user out of the account they had just made.
-  const passwordValid = password.length >= 8;
+  const passwordValid = password.length >= MIN_PASSWORD_LENGTH;
   const confirmValid = confirmPassword.length > 0 && confirmPassword === password;
   const formValid = emailValid && passwordValid && confirmValid;
   const invalidReason = !email.trim()
@@ -192,7 +192,7 @@ export function SignUpScreen({ navigation }: Props) {
           <View style={styles.passwordRow}>
             <TextInput
               style={styles.passwordInput}
-              placeholder="At least 8 characters"
+              placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
               placeholderTextColor={colors.textSecondary}
               autoCapitalize="none"
               autoCorrect={false}
@@ -209,7 +209,7 @@ export function SignUpScreen({ navigation }: Props) {
             />
             <Pressable
               onPress={() => setShowPassword((v) => !v)}
-              hitSlop={8}
+              hitSlop={12}
               accessibilityRole="button"
               accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
             >

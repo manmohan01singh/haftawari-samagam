@@ -237,7 +237,7 @@ export function SignInScreen({ navigation }: Props) {
             />
             <Pressable
               onPress={() => setShowPassword((v) => !v)}
-              hitSlop={8}
+              hitSlop={12}
               accessibilityRole="button"
               accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
             >
@@ -336,8 +336,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   fieldError: { ...typography.metadata, color: colors.danger, marginBottom: spacing.sm },
   success: { ...typography.body, color: colors.success, marginBottom: spacing.md },
   helper: { ...typography.metadata, color: colors.textSecondary, textAlign: 'center', marginTop: spacing.sm },
-  forgotRow: { alignSelf: 'flex-end', paddingVertical: spacing.sm },
-  resendRow: { alignSelf: 'flex-start', paddingVertical: spacing.sm },
+  // minHeight 44 (deepest-audit fix): Forgot password is a
+  // primary recovery path and its row was ≈36px tall.
+  forgotRow: { alignSelf: 'flex-end', paddingVertical: spacing.sm, minHeight: 44, justifyContent: 'center' },
+  resendRow: { alignSelf: 'flex-start', paddingVertical: spacing.sm, minHeight: 44, justifyContent: 'center' },
   forgotText: { ...typography.chip, color: colors.text },
   passwordRow: {
     flexDirection: 'row',

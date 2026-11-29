@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -102,7 +104,13 @@ export function EditProfileScreen({ navigation }: Props) {
   };
 
   return (
-    <View style={styles.container}>
+    // KeyboardAvoidingView like the auth screens (deepest-audit
+    // fix): without it the Save button can sit under the keyboard
+    // on native — the PWA is unaffected, the APK would not be.
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       <StackHeader title="Edit profile" onBack={() => goBackOrTab(navigation, 'Library')} />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {!user ? (
@@ -149,7 +157,15 @@ export function EditProfileScreen({ navigation }: Props) {
               placeholderTextColor={colors.textSecondary}
               autoCapitalize="words"
               autoCorrect={false}
-              maxLength={MAX_DISPLAY_NAME_LENGTH + 10}
+              // The real limit (deepest-audit fix): the field used
+              // to accept limit+10 characters and only refused at
+              // Save, so the rule was discovered at the button.
+              maxLength={MAX_DISPLAY_NAME_LENGTH}
+              // Disabled until the profile lands (deepest-audit
+              // fix): the field rendered editable with an empty
+              // prefill while loading — typing then could save
+              // over the real name.
+              editable={profile != null}
               returnKeyType="done"
               onSubmitEditing={() => {
                 void save();
@@ -193,7 +209,7 @@ export function EditProfileScreen({ navigation }: Props) {
       </ScrollView>
       <StackTabBar navigation={navigation} activeTab="Library" />
       <Toast message={toast} />
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

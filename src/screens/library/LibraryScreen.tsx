@@ -282,11 +282,23 @@ export function LibraryScreen({ navigation }: Props) {
           // the page doesn't jump when real content lands. Per-section
           // small spinners below are unchanged.
           <View accessibilityLabel="Loading your library">
-            <View style={styles.profileBlock}>
-              <View style={styles.profileAvatar} />
-              <View style={styles.profileLines}>
-                <View style={styles.skeletonLineWide} />
-                <View style={styles.skeletonLineNarrow} />
+            {/* Hero-mirroring skeleton (deepest-audit fix): the
+                real hero is an 80px avatar inside the raised
+                heroCard with a stats strip — the skeleton used a
+                bare 72px circle outside any card, so the whole
+                top of the page jumped when the profile landed. */}
+            <View style={[styles.heroCard, advanced && styles.heroCardAdvanced]}>
+              <View style={[styles.profileBlock, styles.profileBlockInCard]}>
+                <View style={styles.profileAvatarSkeleton} />
+                <View style={styles.profileLines}>
+                  <View style={styles.skeletonLineWide} />
+                  <View style={styles.skeletonLineNarrow} />
+                </View>
+              </View>
+              <View style={styles.skeletonStatsRow}>
+                {[0, 1, 2].map((i) => (
+                  <View key={i} style={styles.skeletonStatBlock} />
+                ))}
               </View>
             </View>
             <View style={styles.skeletonRows}>
@@ -654,14 +666,14 @@ export function LibraryScreen({ navigation }: Props) {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.chipsContent}
         >
-          <Pressable style={styles.chip} onPress={() => navigation.navigate('History')} hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }} accessibilityRole="button">
+          <Pressable style={styles.chip} onPress={() => navigation.navigate('History')} hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }} accessibilityRole="button">
             <Text style={styles.chipText}>Recent</Text>
             <MaterialIcons name="keyboard-arrow-down" size={18} color={colors.text} />
           </Pressable>
-          <Pressable style={styles.chip} onPress={() => navigation.navigate('Saved')} hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }} accessibilityRole="button">
+          <Pressable style={styles.chip} onPress={() => navigation.navigate('Saved')} hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }} accessibilityRole="button">
             <Text style={styles.chipText}>Watch Later</Text>
           </Pressable>
-          <Pressable style={styles.chip} onPress={() => navigation.navigate('Playlists')} hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }} accessibilityRole="button">
+          <Pressable style={styles.chip} onPress={() => navigation.navigate('Playlists')} hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }} accessibilityRole="button">
             <Text style={styles.chipText}>Playlists</Text>
           </Pressable>
         </ScrollView>
@@ -821,6 +833,30 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
   },
   profileInitial: { fontSize: 28, fontWeight: '600', color: colors.textSecondary },
+  // Hero skeleton pieces (deepest-audit fix): 80px to match the
+  // real UserAvatar, plus a stats-strip block.
+  profileAvatarSkeleton: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: colors.surfaceVariant,
+  },
+  skeletonStatsRow: {
+    flexDirection: 'row',
+    gap: spacing.md,
+    marginTop: spacing.lg,
+    backgroundColor: colors.surfaceVariant,
+    borderRadius: radii.card,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+  },
+  skeletonStatBlock: {
+    flex: 1,
+    height: 34,
+    borderRadius: 6,
+    backgroundColor: colors.background,
+    opacity: 0.55,
+  },
   profileLines: { flex: 1 },
   skeletonLineWide: {
     height: 20,
@@ -1033,9 +1069,12 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     gap: 2,
     backgroundColor: colors.surfaceVariant,
-    borderRadius: 10,
+    // Token radius (radii.chipRadius = 8; was a literal 10) and
+    // a taller hit area (deepest-audit fix: chips were ≈36px).
+    borderRadius: radii.chipRadius,
     paddingHorizontal: spacing.md + 2,
-    paddingVertical: 8,
+    paddingVertical: 10,
+    minHeight: 40,
   },
   signInRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.lg },
   signInLines: { flex: 1 },

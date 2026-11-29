@@ -41,8 +41,15 @@ export const SkeletonCard = memo(function SkeletonCard({
         <View style={styles.rowThumb} />
         <View style={styles.rowLines}>
           <View style={[styles.line, { width: '88%' }]} />
+          <View style={[styles.line, { width: '70%', marginTop: 6 }]} />
+          {/* Third line + action dot (deepest-audit fix): the real
+              VideoListRow carries a channel line, a meta line and
+              a right-edge action button — with only two lines the
+              row lists still shifted when data landed. */}
           <View style={[styles.lineSm, { width: '45%', marginTop: 7 }]} />
+          <View style={[styles.lineSm, { width: '30%', marginTop: 5 }]} />
         </View>
+        <View style={styles.rowActionDot} />
       </Animated.View>
     );
   }
@@ -111,6 +118,13 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.surfaceVariant,
   },
   rowLines: { flex: 1, paddingTop: 2 },
+  rowActionDot: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: colors.surfaceVariant,
+    marginTop: 2,
+  },
   avatar: {
     width: 40,
     height: 40,

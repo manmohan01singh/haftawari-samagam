@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -13,7 +14,6 @@ import {
   removeHistoryEntry,
 } from '../../features/library/libraryService';
 import { formatClock, formatDateLine } from '../../features/library/format';
-import { OFFICIAL_CHANNEL } from '../../features/search/config';
 import {
   clearLocalHistory,
   removeLocalHistoryEntry,
@@ -59,6 +59,12 @@ export function HistoryScreen({ navigation }: Props) {
   // while signed out are kept on this device and shown here, clearly
   // labelled, instead of pretending nothing was watched.
   const local = useLocalHistory();
+  // Web pull-to-refresh (deepest-audit fix): RefreshControl is a
+  // no-op stub in the PWA — Library already wires this hook;
+  // these list screens only had the native control, so PWA
+  // users had no pull gesture at all.
+  const ptr = useWebPullToRefresh({ onRefresh: history.refresh, refreshing: history.refreshing });
+  const ptrLocal = useWebPullToRefresh({ onRefresh: local.refresh, refreshing: local.refreshing });
   const [confirmClearLocal, setConfirmClearLocal] = useState(false);
   const reloadLocal = local.reload;
   useFocusEffect(
@@ -204,7 +210,12 @@ export function HistoryScreen({ navigation }: Props) {
       <SwipeableRow onRemove={() => removeOne(item)} removeLabel="Remove">
         <VideoListRow
           video={item.video}
-          channelLine={OFFICIAL_CHANNEL.title}
+          // Real per-entry channel (deepest-audit fix): the row
+          // used to label EVERY video with the official channel's
+          // name — an SGPC recording read as BGSJ. The stored
+          // channel_title (migration 0007) is the truth; rows
+          // written before it simply show no channel line.
+          channelLine={item.entry.channel_title ?? undefined}
           metaLine={`Watched ${formatDateLine(item.entry.watched_at)}`}
           resumePositionSeconds={item.entry.last_position_seconds}
           onPress={(video) => navigation.navigate('Watch', { videoRowId: video.id })}
@@ -263,9 +274,13 @@ export function HistoryScreen({ navigation }: Props) {
             <Text style={styles.localTitle} numberOfLines={2}>
               {item.title}
             </Text>
-            <Text style={styles.localMeta} numberOfLines={1}>
-              {OFFICIAL_CHANNEL.title}
-            </Text>
+            {/* Real channel captured on this device (deepest-audit
+                fix — was the official channel's name for every row). */}
+            {item.channelTitle ? (
+              <Text style={styles.localMeta} numberOfLines={1}>
+                {item.channelTitle}
+              </Text>
+            ) : null}
             <Text style={styles.localMeta} numberOfLines={1}>
               Watched {formatDateLine(item.watchedAt)} · On this device
             </Text>
@@ -355,7 +370,10 @@ export function HistoryScreen({ navigation }: Props) {
           <SkeletonCard variant="row" />
         </View>
       ) : !user && local.entries.length > 0 ? (
-        <FlatList
+        <>
+          {ptrLocal.indicator}
+          <FlatList
+          {...ptrLocal.listProps}
           data={local.entries}
           keyExtractor={(e) => e.youtubeVideoId}
           contentContainerStyle={styles.listPad}
@@ -376,6 +394,7 @@ export function HistoryScreen({ navigation }: Props) {
           renderItem={({ item }) => renderLocalRow(item)}
           {...ROW_LIST_PERF}
         />
+        </>
       ) : !user ? (
         <ScreenMessage
           title="Sign in to see your history"
@@ -392,7 +411,10 @@ export function HistoryScreen({ navigation }: Props) {
       ) : history.error && history.data.length === 0 && localOnly.length === 0 ? (
         <ScreenMessage title="Could not load history" message={history.error} actionLabel="Try again" onAction={history.reload} />
       ) : (
-        <FlatList
+        <>
+          {ptr.indicator}
+          <FlatList
+          {...ptr.listProps}
           data={history.data}
           renderItem={renderItem}
           keyExtractor={keyExtractor}
@@ -416,6 +438,7 @@ export function HistoryScreen({ navigation }: Props) {
           }
           {...ROW_LIST_PERF}
         />
+        </>
       )}
 
       <StackTabBar navigation={navigation} activeTab="Library" />
@@ -467,7 +490,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   localBannerAction: { fontSize: 14, fontWeight: '700', color: colors.text },
   localRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, paddingVertical: spacing.sm },
   localThumbWrap: { width: '40%', maxWidth: 168, position: 'relative' },
-  localThumb: { width: '100%', aspectRatio: 16 / 9, borderRadius: 12, backgroundColor: colors.playerBackground },
+  // surfaceVariant, not black (deepest-audit fix): a black
+  // placeholder read as a broken video while loading; every other
+  // thumbnail placeholder in the app uses the neutral surface.
+  localThumb: { width: '100%', aspectRatio: 16 / 9, borderRadius: 12, backgroundColor: colors.surfaceVariant },
   durationBadge: {
     position: 'absolute',
     right: 6,

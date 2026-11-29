@@ -1010,10 +1010,21 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           </View>
         ) : null}
 
+        {/* UPCOMING countdown, promoted (deepest-audit fix): the
+            wait for a samagam is this app's core ritual, and the
+            countdown used to sit in a 14px secondary schedule
+            line. It now leads at section-title size; the full
+            date stays in the schedule line below. */}
+        {status === 'upcoming' ? (
+          <Text style={styles.countdownLine}>
+            {`Starts ${formatCountdown(session.scheduled_start_at, nowMs)}`}
+          </Text>
+        ) : null}
+
         {!isPlaying ? (
         <Text style={styles.scheduleLine}>
           {status === 'upcoming'
-              ? `${formatSessionDateTime(session.scheduled_start_at)} · ${formatCountdown(session.scheduled_start_at, nowMs)}`
+              ? formatSessionDateTime(session.scheduled_start_at)
               : isCompleted
                 ? // YouTube's post-live wording: once the recording's
                   // own end has passed, it reads "Streamed … ago",
@@ -1090,7 +1101,8 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           <View style={styles.bandActions}>
             <Pressable
               onPress={onShareSession}
-              style={({ pressed }) => [styles.bandIcon, pressed && styles.bandIconPressed]}
+              hitSlop={4}
+                style={({ pressed }) => [styles.bandIcon, pressed && styles.bandIconPressed]}
               accessibilityRole="button"
               accessibilityLabel="Share this Samagam"
             >
@@ -1102,6 +1114,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
                   setBehindLive(false);
                   seekToSessionPosition(true);
                 }}
+                hitSlop={4}
                 style={({ pressed }) => [styles.bandIcon, pressed && styles.bandIconPressed]}
                 accessibilityRole="button"
                 accessibilityLabel="Sync to the Samagam's live position"
@@ -1116,6 +1129,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
                   playerTimeRef.current = 0;
                   activePlay();
                 }}
+                hitSlop={4}
                 style={({ pressed }) => [styles.bandIcon, pressed && styles.bandIconPressed]}
                 accessibilityRole="button"
                 accessibilityLabel="Watch again from the start"
@@ -1160,14 +1174,16 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         ) : null}
 
         {/* Live chat (chat stream): preview card on the sheet; tapping
-            it opens the full SessionChat bottom sheet. The count is the
-            REAL presence count when known, else the joined roster
-            count — never invented. SessionChat self-resolves the
+            it opens the full SessionChat bottom sheet. The count is
+            the REAL presence count only (deepest-audit fix: presence
+            "here now" and the joined roster are different metrics
+            and no longer substitute for each other in this slot;
+            the roster count has its own chip above). SessionChat self-resolves the
             current user (incl. admin role) from Supabase Auth. */}
         <View style={styles.chatCardWrap}>
           <ChatPreviewCard
             sessionId={sessionId}
-            participantCount={presenceCount ?? joinedCount ?? undefined}
+            participantCount={presenceCount ?? undefined}
             onPress={() => setChatOpen(true)}
             // Signed-out taps open the SHEET (which shows its own
             // "Sign in to chat" state with the button) instead of
@@ -1206,7 +1222,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           <View style={styles.chatSheetHost}>
             <SessionChat
               sessionId={sessionId}
-              participantCount={presenceCount ?? joinedCount ?? undefined}
+              participantCount={presenceCount ?? undefined}
               hasJoined={joined}
               onJoinPress={() => void onToggleJoin()}
               onSignInPress={() => {
@@ -1304,7 +1320,8 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   backRow: { flexDirection: 'row', alignItems: 'center' },
   // Matches WatchScreen's title exactly (audit B11): 20/26, w600 —
   // the watchTitle token says 20/28 w700 and neither screen used it.
-  title: { fontSize: 20, lineHeight: 26, fontWeight: '600', color: colors.text },
+  // Token type, matching Watch (deepest-audit fix).
+  title: { ...typography.watchTitle, color: colors.text },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1361,6 +1378,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     ...typography.channelName,
     color: colors.textSecondary,
     marginTop: spacing.xs,
+  },
+  countdownLine: {
+    ...typography.sectionTitle,
+    color: colors.text,
+    marginTop: spacing.md,
   },
   actionRow: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.lg },
   joinPill: {
