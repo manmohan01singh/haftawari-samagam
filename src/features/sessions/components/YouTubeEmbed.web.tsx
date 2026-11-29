@@ -68,6 +68,15 @@ export const YouTubeEmbed = memo(
     // component per session window, so each window mounts fresh
     // with the right value).
     const [initialHideControls] = useState(() => hideControls);
+    // Autoplay is part of the src as well — captured once for the
+    // same reason (seamless-player fix, 29 Nov 2026): the host now
+    // owns this embed across the session surface AND the dock, and
+    // its autoplay input legitimately changes over the item's life
+    // (a dock restored from storage must not autoplay; a live
+    // session must). A live prop flip would rebuild the src and
+    // reload the player mid-watch; presentation changes travel
+    // through the host's playerEpoch remount instead.
+    const [initialAutoplay] = useState(() => autoplay);
     // Loading facade (QA round 2 follow-through): until the player
     // inside the iframe reports 'ready', the embed area is bare
     // black. Show the video's real thumbnail + spinner instead —
@@ -137,7 +146,7 @@ export const YouTubeEmbed = memo(
     const src =
       `https://www.youtube.com/embed/${encodeURIComponent(youtubeVideoId)}` +
       `?start=${initialStartSeconds}` +
-      `&autoplay=${autoplay ? 1 : 0}&rel=0&enablejsapi=1&playsinline=1` +
+      `&autoplay=${initialAutoplay ? 1 : 0}&rel=0&enablejsapi=1&playsinline=1` +
       (initialHideControls ? '&controls=0' : '');
 
     return (
