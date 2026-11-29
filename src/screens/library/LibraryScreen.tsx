@@ -28,9 +28,9 @@ import {
   useHistory,
   useLikedItems,
   usePlaylistSummaries,
-  useProfile,
   useSavedItems,
 } from '../../features/library/hooks';
+import { useAuth } from '../../features/auth';
 import { createPlaylist, removeHistoryEntry } from '../../features/library/libraryService';
 import { resumeRatio } from '../../features/library/format';
 import type { HistoryItem, LikedItem, PlaylistSummary } from '../../features/library/types';
@@ -79,7 +79,16 @@ export function LibraryScreen({ navigation }: Props) {
   const historyListRef = React.useRef<FlatList>(null);
   const [historyScroll, setHistoryScroll] = useState({ x: 0, max: 0 });
   useScrollToTop(scrollRef);
-  const { profile } = useProfile(user?.id ?? null);
+  // SINGLE SOURCE OF TRUTH (bug fix, 29 Nov 2026): the hero reads the
+  // AuthContext profile — the same row Settings / Account / Edit
+  // Profile use. This screen previously kept its own one-shot
+  // useProfile fetch and its focus effect reloaded every section
+  // EXCEPT the profile, so after a name edit the hero kept showing
+  // the old name ("Helo") until a full app restart, while Settings
+  // already showed the new one. AuthContext is refreshed by Edit
+  // Profile's save (refreshProfile), so the hero now follows the edit
+  // immediately.
+  const { profile } = useAuth();
   const history = useHistory(user?.id ?? null);
   const saved = useSavedItems(user?.id ?? null);
   const liked = useLikedItems(user?.id ?? null);

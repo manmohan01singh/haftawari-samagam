@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { RealtimeChannel, User } from '@supabase/supabase-js';
-import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { isSupabaseConfigured } from '../../lib/supabase';
+import { useAuth } from '../auth/AuthContext';
 import { extractMetadataProfile } from '../auth/profileSync';
 import type { ChatMessage } from '../../types/database';
 import * as chatService from './chatService';
@@ -91,84 +92,48 @@ function sortMessages(list: ChatMessage[]): ChatMessage[] {
 }
 
 /**
- * Resolve the signed-in chat user from Supabase Auth + the caller's own
- * profile. Used by SessionChat when the host passes no `currentUser`,
- * and by ChatPreviewCard on its own. When `externalUser` is provided
- * (including `null`) it is used verbatim and no auth lookup happens.
+ * Resolve the signed-in chat user. Used by SessionChat when the host
+ * passes no `currentUser`, by ChatPreviewCard on its own, and by the
+ * Watch/Shorts comment sheets (via the host screens).
+ *
+ * SINGLE SOURCE OF TRUTH (bug fix, 29 Nov 2026): the identity is
+ * derived from the app AuthContext — the same `profiles` row (merged
+ * with the auth-metadata first-seed) that Settings, Account, Edit
+ * Profile, the header and the bottom nav read. This hook previously
+ * kept its OWN one-shot fetch of the row, so after the user edited
+ * their name in Edit Profile, Settings showed the new name while
+ * comments and chat kept posting under the old one ("Helo") until a
+ * full app restart: Edit Profile's save refreshes AuthContext, and
+ * nothing else was listening. Deriving from the context makes a name
+ * edit land in chat/comment identity immediately, with no restart
+ * and no second fetch. When `externalUser` is provided (including
+ * `null`) it is used verbatim and no lookup happens.
  */
 export function useCurrentChatUser(externalUser?: ChatUser | null): {
   user: ChatUser | null;
   authLoading: boolean;
 } {
-  const hasExternal = externalUser !== undefined;
-  const [resolvedUser, setResolvedUser] = useState<ChatUser | null>(null);
-  const [resolvedLoading, setResolvedLoading] = useState(
-    !hasExternal && isSupabaseConfigured,
-  );
-
-  useEffect(() => {
-    if (hasExternal || !supabase || !isSupabaseConfigured) return;
-    let active = true;
-    const client = supabase;
-
-    const resolveProfile = async (sessionUser: User) => {
-      const userId = sessionUser.id;
-      // Pre-migration-0004 the row has no avatar_url; the Google DP
-      // still reaches the user's own chat rows via auth metadata.
-      const metaAvatar = extractMetadataProfile(sessionUser).avatarUrl;
-      try {
-        const profile = await chatService.fetchOwnProfile(userId);
-        if (!active) return;
-        setResolvedUser({
-          id: userId,
-          displayName: profile?.display_name ?? null,
-          avatarUrl: profile?.avatar_url ?? metaAvatar,
-          isAdmin: profile?.role === 'admin',
-        });
-      } catch {
-        if (active) {
-          setResolvedUser({ id: userId, displayName: null, avatarUrl: metaAvatar, isAdmin: false });
-        }
-      }
-    };
-
-    client.auth
-      .getSession()
-      .then(({ data }) => {
-        if (!active) return;
-        const sessionUser = data.session?.user ?? null;
-        if (sessionUser) {
-          void resolveProfile(sessionUser);
-        } else {
-          setResolvedUser(null);
-        }
-        setResolvedLoading(false);
-      })
-      .catch(() => {
-        if (active) setResolvedLoading(false);
-      });
-
-    const { data: subscription } = client.auth.onAuthStateChange((_event, next) => {
-      if (!active) return;
-      const sessionUser = next?.user ?? null;
-      if (sessionUser) {
-        void resolveProfile(sessionUser);
-      } else {
-        setResolvedUser(null);
-      }
-      setResolvedLoading(false);
-    });
-
-    return () => {
-      active = false;
-      subscription.subscription.unsubscribe();
-    };
-  }, [hasExternal]);
-
-  if (hasExternal) {
+  const { user: authUser, profile, loading } = useAuth();
+  if (externalUser !== undefined) {
     return { user: externalUser ?? null, authLoading: false };
   }
-  return { user: resolvedUser, authLoading: resolvedLoading };
+  if (!isSupabaseConfigured) {
+    return { user: null, authLoading: false };
+  }
+  // Pre-migration-0004 the row has no avatar_url; the Google DP still
+  // reaches the user's own chat rows via auth metadata. The context
+  // profile already merges that in — this is only the fallback for
+  // the brief window where the row has not loaded yet.
+  const metaAvatar = authUser ? extractMetadataProfile(authUser).avatarUrl : null;
+  const user: ChatUser | null = authUser
+    ? {
+        id: authUser.id,
+        displayName: profile?.display_name ?? null,
+        avatarUrl: profile?.avatar_url ?? metaAvatar,
+        isAdmin: profile?.role === 'admin',
+      }
+    : null;
+  return { user, authLoading: loading };
 }
 
 interface KeyedHistory {

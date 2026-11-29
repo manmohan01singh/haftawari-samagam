@@ -49,7 +49,14 @@ export function useCurrentUser(): { user: User | null; loading: boolean } {
   return { user, loading };
 }
 
-/** The signed-in user's profile row (display name, role), or null. */
+/**
+ * The signed-in user's profile row (display name, role), or null.
+ * NOTE (29 Nov 2026): own-profile UI surfaces must NOT use this —
+ * they read the AuthContext profile (useAuth), the single source of
+ * truth that Edit Profile refreshes. This one-shot fetch is what
+ * caused the name split (hero stuck on the old name while Settings
+ * showed the new one); it remains only as a plain row fetcher.
+ */
 export function useProfile(userId: string | null): { profile: Profile | null; reload: () => void } {
   const [profile, setProfile] = useState<Profile | null>(null);
   const reload = useCallback(() => {
