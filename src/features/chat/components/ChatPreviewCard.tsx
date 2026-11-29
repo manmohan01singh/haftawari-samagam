@@ -78,7 +78,7 @@ export function ChatPreviewCard({
       style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
       onPress={handlePress}
       accessibilityRole="button"
-      accessibilityLabel={`Live chat for session ${sessionId}`}
+      accessibilityLabel="Open the live chat"
     >
       <View style={styles.headerRow}>
         <Text style={styles.headerTitle}>

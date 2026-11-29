@@ -91,10 +91,19 @@ export async function postVideoChatMessage(
  * rule: a fixed topic reused across remounts throws once
  * subscribe() has run) and re-fetches on every (re)SUBSCRIBED so
  * messages missed during a reconnect gap are recovered.
+ *
+ * Deepest-audit fix (29 Nov 2026): INSERT events now deliver the
+ * inserted message itself (author resolved with one profiles
+ * read) via `onInsert`, so the card APPENDS one row instead of
+ * re-fetching all 100 messages on every incoming message.
+ * `onResubscribed` keeps the full-refetch gap recovery.
  */
 export function subscribeVideoChat(
   youtubeVideoId: string,
-  onChange: () => void,
+  handlers: {
+    onInsert: (message: VideoChatMessage) => void;
+    onResubscribed: () => void;
+  },
 ): () => void {
   if (!isSupabaseConfigured) return () => undefined;
   const client = requireSupabase();
@@ -108,10 +117,15 @@ export function subscribeVideoChat(
         table: 'video_chat_messages',
         filter: `youtube_video_id=eq.${youtubeVideoId}`,
       },
-      () => onChange(),
+      (payload) => {
+        const row = payload.new as RawRow;
+        void withAuthors([row]).then(([message]) => {
+          if (message) handlers.onInsert(message);
+        });
+      },
     )
     .subscribe((status) => {
-      if (status === 'SUBSCRIBED') onChange();
+      if (status === 'SUBSCRIBED') handlers.onResubscribed();
     });
   return () => {
     void client.removeChannel(channel);

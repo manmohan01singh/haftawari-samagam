@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  FlatList,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 
-import { spacing, typography, useTheme, type ThemeColors } from '../../../theme';
+import { nativeApp, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import { formatChatTime } from '../../../lib/format';
 import {
   fetchVideoChatMessages,
@@ -55,7 +55,7 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
   const [state, setState] = useState<'loading' | 'ready' | 'hidden' | 'error'>('loading');
   const [draft, setDraft] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
-  const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const listRef = useRef<FlatList<LocalMessage>>(null);
   const countRef = useRef(0);
   const atBottomRef = useRef(true);
   const [showNewPill, setShowNewPill] = useState(false);
@@ -84,8 +84,27 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
       }
     };
     void run();
-    const unsubscribe = subscribeVideoChat(youtubeVideoId, () => {
-      void run();
+    // Incremental realtime (deepest-audit fix): an INSERT appends
+    // its one row — the whole 100-message list is no longer
+    // re-fetched and re-rendered on every incoming message. A
+    // (re)subscription still refetches everything, so messages
+    // missed during a reconnect gap are recovered.
+    const unsubscribe = subscribeVideoChat(youtubeVideoId, {
+      onInsert: (message) => {
+        if (!active) return;
+        setMessages((prev) =>
+          prev.some((m) => m.id === message.id) ? prev : [...prev, message].slice(-100),
+        );
+        setTemps((prev) =>
+          prev.filter(
+            (t) => !(t.userId === message.userId && t.body === message.body),
+          ),
+        );
+        setState('ready');
+      },
+      onResubscribed: () => {
+        void run();
+      },
     });
     return () => {
       active = false;
@@ -96,13 +115,17 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
   const load = useCallback(() => setReloadKey((k) => k + 1), []);
 
   const totalCount = messages.length + temps.length;
+  const allMessages = React.useMemo<LocalMessage[]>(
+    () => [...messages, ...temps],
+    [messages, temps],
+  );
 
   // Follow new messages ONLY when the reader is at the bottom;
   // otherwise offer the pill — never yank the scroll (Phase 2).
   useEffect(() => {
     if (totalCount > countRef.current) {
       if (atBottomRef.current) {
-        requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+        requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
       } else if (countRef.current > 0) {
         setShowNewPill(true);
       }
@@ -121,7 +144,7 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
   const jumpToLatest = useCallback(() => {
     setShowNewPill(false);
     atBottomRef.current = true;
-    scrollRef.current?.scrollToEnd({ animated: true });
+    listRef.current?.scrollToEnd({ animated: true });
   }, []);
 
   if (state === 'hidden') return null;
@@ -218,23 +241,22 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
       ) : (
         <>
           <View>
-            <ScrollView
-              ref={scrollRef}
+            {/* Virtualised list (deepest-audit fix): rows were a
+                ScrollView + .map() — every row mounted, always. */}
+            <FlatList
+              ref={listRef}
+              data={allMessages}
+              renderItem={({ item }) => renderRow(item)}
+              keyExtractor={(m) => m.id}
               style={styles.list}
               contentContainerStyle={styles.listContent}
               nestedScrollEnabled
               onScroll={handleScroll}
               scrollEventThrottle={100}
-            >
-              {messages.length === 0 && temps.length === 0 ? (
+              ListEmptyComponent={
                 <Text style={styles.muted}>No messages yet — the sangat is listening.</Text>
-              ) : (
-                <>
-                  {messages.map((m) => renderRow(m))}
-                  {temps.map((m) => renderRow(m))}
-                </>
-              )}
-            </ScrollView>
+              }
+            />
             {showNewPill ? (
               <Pressable
                 style={styles.newPill}
@@ -255,7 +277,7 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
                 onChangeText={setDraft}
                 placeholder="Chat…"
                 placeholderTextColor={colors.textSecondary}
-                maxLength={500}
+                maxLength={1000}
                 returnKeyType="send"
                 onSubmitEditing={send}
               />
@@ -286,13 +308,14 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
 
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
+    // Same card language as the comments box it sits above on
+    // Watch (deepest-audit fix): surfaceVariant fill, chatCard
+    // radius, no own horizontal margin or hairline — the sheet
+    // already pads, so the old card double-inset and clashed.
     card: {
-      marginHorizontal: spacing.md,
       marginTop: spacing.md,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-      borderRadius: 12,
-      backgroundColor: colors.surface,
+      borderRadius: nativeApp.chatCard.radius,
+      backgroundColor: colors.surfaceVariant,
       padding: spacing.md,
     },
     headerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
@@ -314,7 +337,7 @@ const createStyles = (colors: ThemeColors) =>
     msgTime: { ...typography.metadata, color: colors.textSecondary },
     failedText: {
       ...typography.metadata,
-      color: colors.accent,
+      color: colors.danger,
       fontWeight: '600',
       marginTop: 1,
     },
@@ -349,12 +372,14 @@ const createStyles = (colors: ThemeColors) =>
       flex: 1,
       ...typography.body,
       color: colors.text,
-      paddingVertical: 6,
-      paddingHorizontal: 10,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-      borderRadius: 18,
-      backgroundColor: colors.background,
+      paddingVertical: 8,
+      paddingHorizontal: 14,
+      borderRadius: 999,
+      // Pill composer like the comments/chat sheets (deepest-audit
+      // fix): a surface fill on the card's surfaceVariant ground,
+      // no border — in cream mode the old background fill was the
+      // page tint, not a field.
+      backgroundColor: colors.surface,
     },
     signInRow: { marginTop: spacing.sm, paddingVertical: spacing.xs },
     signInText: { ...typography.metadata, color: colors.accent, fontWeight: '700' },

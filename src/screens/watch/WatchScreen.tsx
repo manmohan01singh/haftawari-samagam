@@ -1232,10 +1232,14 @@ export function WatchScreen({ route, navigation }: Props) {
       >
         {persistent ? (
           rescueActive && resolved.youtubeVideoId ? (
+            // facadeDeadlineMs 8000 (deepest-audit fix): the 4 s
+            // default could declare a healthy-but-slow player
+            // "stuck" and flash the error state on slow networks.
             <YouTubePlayer
               ref={rescueRef}
               youtubeVideoId={resolved.youtubeVideoId}
               autoplay={autoplayEnabled}
+              facadeDeadlineMs={8000}
               onPlayingChange={(p) => usePlaybackStore.getState().setPlaying(p)}
             />
           ) : (
@@ -1259,7 +1263,7 @@ export function WatchScreen({ route, navigation }: Props) {
           resolved.source === 'hosted' && resolved.row ? (
             <HostedWatchPlayer videoId={resolved.row.id} thumbnailUrl={resolved.thumbnailUrl} title={resolved.title} />
           ) : resolved.youtubeVideoId ? (
-            <YouTubePlayer youtubeVideoId={resolved.youtubeVideoId} />
+            <YouTubePlayer youtubeVideoId={resolved.youtubeVideoId} facadeDeadlineMs={8000} />
           ) : (
             <View style={styles.playerThumb} />
           )

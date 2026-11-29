@@ -383,56 +383,12 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // whose track ENDS at the live edge — the recording's total length
   // exists nowhere on this screen while the session is live.
   const [embedPlaying, setEmbedPlaying] = useState(true);
-  const [livePos, setLivePos] = useState(0);
-  const [scrubPos, setScrubPos] = useState<number | null>(null);
-  const liveTrackWidth = useRef(0);
-  useEffect(() => {
-    if (status !== 'now_playing' || isHosted) return;
-    const update = () => {
-      if (typeof playerTimeRef.current === 'number') {
-        setLivePos(playerTimeRef.current);
-      }
-    };
-    update();
-    const timer = setInterval(update, 500);
-    return () => clearInterval(timer);
-  }, [status, isHosted]);
-  // Scrub plumbing for the live bar's track: the track View takes
-  // plain responder props (JSX event handlers), grant/move update
-  // the scrub position through a memoised callback that reads the
-  // refs, and the release commits the seek.
-  const scrubTargetRef = useRef<number | null>(null);
-  const seekFromLiveTrackX = useCallback(
-    (locationX: number) => {
-      const width = liveTrackWidth.current;
-      if (width <= 0 || liveEdge <= 0) return;
-      const fraction = Math.max(0, Math.min(1, locationX / width));
-      scrubTargetRef.current = fraction * liveEdge;
-      setScrubPos(scrubTargetRef.current);
-    },
-    [liveEdge],
-  );
-  const commitLiveScrub = useCallback(() => {
-    const target = scrubTargetRef.current;
-    scrubTargetRef.current = null;
-    setScrubPos(null);
-    if (target == null) return;
-    const edge = deriveOffsetSeconds({
-      scheduledStartAt: session?.scheduled_start_at ?? '',
-      durationSeconds,
-      nowMs: serverClock.nowMs(),
-    });
-    const clamped = Math.max(0, Math.min(target, edge));
-    // Dispatches on whichever player is mounted.
-    transportRef.current.seek(clamped);
-    playerTimeRef.current = clamped;
-    setLivePos(clamped);
-    setBehindLive(clamped < edge - EMBED_BEHIND_THRESHOLD_SECONDS);
-  }, [session, durationSeconds]);
-  const cancelLiveScrub = useCallback(() => {
-    scrubTargetRef.current = null;
-    setScrubPos(null);
-  }, []);
+  // The live bar's ticking state (position, scrub, its own edge)
+  // lives inside EmbedLiveBar below (deepest-audit fix): the
+  // 500 ms position ticker and the 1 s edge ticker used to
+  // re-render this ENTIRE screen — sheet, chat card, meta — twice
+  // a second for the whole live session. The screen now re-renders
+  // on real events only; the bar ticks itself.
   // Leaving NOW PLAYING (the Samagam ended) clears the behind state —
   // replay seeks the whole recording freely. Render-phase reset, the
   // React pattern for state that tracks another value.
@@ -480,12 +436,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     return () => sub.remove();
   }, [seekToSessionPosition]);
 
-  // ── Live edge ticker (NOW PLAYING, both sources) ──────────────────
-  // The hosted scrubber cap reads this state, and so does the
-  // embed's live bar (Phase 1): one shared edge, ticking every
-  // second so neither surface ever shows a stale "live" position.
+  // ── Live edge ticker (NOW PLAYING, hosted source) ────────────────
+  // The hosted scrubber cap reads this state. The embed's live bar
+  // derives its OWN edge inside EmbedLiveBar (deepest-audit fix),
+  // so this ticker runs for hosted sessions only — embed sessions
+  // no longer re-render the screen once a second for the edge.
   useEffect(() => {
-    if (status !== 'now_playing') return;
+    if (status !== 'now_playing' || !isHosted) return;
     const update = () =>
       setLiveEdge(
         deriveOffsetSeconds({
@@ -497,7 +454,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     update();
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
-  }, [status, session, durationSeconds]);
+  }, [status, session, durationSeconds, isHosted]);
 
   // ── Drift correction while playing ──────────────────────────────────
   useEffect(() => {
@@ -853,99 +810,22 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             and fullscreen. Hosted sessions keep the HostedPlayer's
             own equivalent bar. */}
         {isPlaying && !isHosted && video?.youtube_video_id ? (
-          <View style={styles.liveBar}>
-            <View style={styles.liveBarRow}>
-              <Pressable
-                onPress={() => (embedPlaying ? activePause() : activePlay())}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={embedPlaying ? 'Pause' : 'Play'}
-                style={styles.liveBarButton}
-              >
-                <MaterialIcons
-                  name={embedPlaying ? 'pause' : 'play-arrow'}
-                  size={26}
-                  color="#FFFFFF"
-                />
-              </Pressable>
-              <Text style={styles.liveBarTime}>
-                {formatClock(Math.max(0, Math.floor(scrubPos ?? livePos)))}
-              </Text>
-              <View style={styles.liveBarSpacer} />
-              {behindLive ? (
-                <Text style={styles.liveBarBehind}>
-                  {formatClock(Math.max(0, Math.floor(liveEdge - (scrubPos ?? livePos))))} behind
-                </Text>
-              ) : null}
-              <Pressable
-                onPress={() => {
-                  if (!behindLive) return;
-                  setBehindLive(false);
-                  seekToSessionPosition(true);
-                }}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={behindLive ? 'Go to live' : 'Live'}
-                style={[styles.livePill, behindLive ? styles.livePillBehind : styles.livePillAtEdge]}
-              >
-                <View style={styles.liveDot} />
-                <Text style={styles.livePillText}>LIVE</Text>
-              </Pressable>
-              {Platform.OS === 'web' ? (
-                <Pressable
-                  onPress={() => embedRef.current?.goFullscreen?.()}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Fullscreen"
-                  style={styles.liveBarButton}
-                >
-                  <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
-                </Pressable>
-              ) : null}
-            </View>
-            <View
-              style={styles.liveTrack}
-              onLayout={(e) => {
-                liveTrackWidth.current = e.nativeEvent.layout.width;
-              }}
-              onStartShouldSetResponder={() => liveEdge > 0}
-              onMoveShouldSetResponder={() => liveEdge > 0}
-              onResponderGrant={(e: GestureResponderEvent) =>
-                seekFromLiveTrackX(e.nativeEvent.locationX)
-              }
-              onResponderMove={(e: GestureResponderEvent) =>
-                seekFromLiveTrackX(e.nativeEvent.locationX)
-              }
-              onResponderRelease={commitLiveScrub}
-              onResponderTerminate={cancelLiveScrub}
-            >
-              <View style={styles.liveTrackBackground} />
-              <View
-                style={[
-                  styles.liveTrackFill,
-                  {
-                    width: `${
-                      liveEdge > 0
-                        ? Math.max(0, Math.min(100, ((scrubPos ?? livePos) / liveEdge) * 100))
-                        : 0
-                    }%`,
-                  },
-                ]}
-              />
-              <View
-                style={[
-                  styles.liveTrackThumb,
-                  {
-                    left: `${
-                      liveEdge > 0
-                        ? Math.max(0, Math.min(100, ((scrubPos ?? livePos) / liveEdge) * 100))
-                        : 0
-                    }%`,
-                  },
-                ]}
-              />
-            </View>
-          </View>
+          <EmbedLiveBar
+            styles={styles}
+            playerTimeRef={playerTimeRef}
+            scheduledStartAt={session?.scheduled_start_at ?? ''}
+            durationSeconds={durationSeconds}
+            embedPlaying={embedPlaying}
+            behindLive={behindLive}
+            onTogglePlay={() => (embedPlaying ? activePause() : activePlay())}
+            onSeek={(seconds) => transportRef.current.seek(seconds)}
+            onBehindChange={setBehindLive}
+            onGoLive={() => {
+              setBehindLive(false);
+              seekToSessionPosition(true);
+            }}
+            onFullscreen={() => embedRef.current?.goFullscreen?.()}
+          />
         ) : null}
       </View>
 
@@ -1235,6 +1115,178 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         </View>
       </Modal>
       <Toast message={toast} />
+    </View>
+  );
+}
+
+/**
+ * The embed live transport bar, extracted from SessionWatchScreen
+ * (deepest-audit fix, 29 Nov 2026). It owns the ticking state —
+ * the reported position (500 ms), the live edge (1 s) and the
+ * in-progress scrub — so those ticks re-render THIS bar only, not
+ * the whole watch screen. Behaviour is unchanged from the inline
+ * version: elapsed-only time, track ends at the live edge (the
+ * recording's total length appears nowhere), scrubbing can never
+ * pass the edge, and the LIVE pill re-syncs a behind viewer.
+ */
+function EmbedLiveBar({
+  styles,
+  playerTimeRef,
+  scheduledStartAt,
+  durationSeconds,
+  embedPlaying,
+  behindLive,
+  onTogglePlay,
+  onSeek,
+  onBehindChange,
+  onGoLive,
+  onFullscreen,
+}: {
+  styles: ReturnType<typeof createStyles>;
+  playerTimeRef: React.RefObject<number | null>;
+  scheduledStartAt: string;
+  durationSeconds: number | null;
+  embedPlaying: boolean;
+  behindLive: boolean;
+  onTogglePlay: () => void;
+  onSeek: (seconds: number) => void;
+  onBehindChange: (behind: boolean) => void;
+  onGoLive: () => void;
+  onFullscreen: () => void;
+}) {
+  const [livePos, setLivePos] = useState(0);
+  const [scrubPos, setScrubPos] = useState<number | null>(null);
+  const [liveEdge, setLiveEdge] = useState(0);
+  const trackWidth = useRef(0);
+  const scrubTargetRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const update = () => {
+      if (typeof playerTimeRef.current === 'number') {
+        setLivePos(playerTimeRef.current);
+      }
+    };
+    update();
+    const timer = setInterval(update, 500);
+    return () => clearInterval(timer);
+  }, [playerTimeRef]);
+
+  useEffect(() => {
+    const update = () =>
+      setLiveEdge(
+        deriveOffsetSeconds({
+          scheduledStartAt,
+          durationSeconds,
+          nowMs: serverClock.nowMs(),
+        }),
+      );
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [scheduledStartAt, durationSeconds]);
+
+  const seekFromTrackX = (locationX: number) => {
+    const width = trackWidth.current;
+    if (width <= 0 || liveEdge <= 0) return;
+    const fraction = Math.max(0, Math.min(1, locationX / width));
+    scrubTargetRef.current = fraction * liveEdge;
+    setScrubPos(scrubTargetRef.current);
+  };
+  const commitScrub = () => {
+    const target = scrubTargetRef.current;
+    scrubTargetRef.current = null;
+    setScrubPos(null);
+    if (target == null) return;
+    const edge = deriveOffsetSeconds({
+      scheduledStartAt,
+      durationSeconds,
+      nowMs: serverClock.nowMs(),
+    });
+    const clamped = Math.max(0, Math.min(target, edge));
+    onSeek(clamped);
+    playerTimeRef.current = clamped;
+    setLivePos(clamped);
+    onBehindChange(clamped < edge - EMBED_BEHIND_THRESHOLD_SECONDS);
+  };
+  const cancelScrub = () => {
+    scrubTargetRef.current = null;
+    setScrubPos(null);
+  };
+
+  const shownPos = scrubPos ?? livePos;
+  const fillPct =
+    liveEdge > 0 ? Math.max(0, Math.min(100, (shownPos / liveEdge) * 100)) : 0;
+
+  return (
+    <View style={styles.liveBar}>
+      <View style={styles.liveBarRow}>
+        <Pressable
+          onPress={onTogglePlay}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={embedPlaying ? 'Pause' : 'Play'}
+          style={styles.liveBarButton}
+        >
+          <MaterialIcons
+            name={embedPlaying ? 'pause' : 'play-arrow'}
+            size={26}
+            color="#FFFFFF"
+          />
+        </Pressable>
+        <Text style={styles.liveBarTime}>
+          {formatClock(Math.max(0, Math.floor(shownPos)))}
+        </Text>
+        <View style={styles.liveBarSpacer} />
+        {behindLive ? (
+          <Text style={styles.liveBarBehind}>
+            {formatClock(Math.max(0, Math.floor(liveEdge - shownPos)))} behind
+          </Text>
+        ) : null}
+        <Pressable
+          onPress={() => {
+            if (!behindLive) return;
+            onGoLive();
+          }}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={behindLive ? 'Go to live' : 'Live'}
+          style={[styles.livePill, behindLive ? styles.livePillBehind : styles.livePillAtEdge]}
+        >
+          <View style={styles.liveDot} />
+          <Text style={styles.livePillText}>LIVE</Text>
+        </Pressable>
+        {Platform.OS === 'web' ? (
+          <Pressable
+            onPress={onFullscreen}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Fullscreen"
+            style={styles.liveBarButton}
+          >
+            <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
+          </Pressable>
+        ) : null}
+      </View>
+      <View
+        style={styles.liveTrack}
+        onLayout={(e) => {
+          trackWidth.current = e.nativeEvent.layout.width;
+        }}
+        onStartShouldSetResponder={() => liveEdge > 0}
+        onMoveShouldSetResponder={() => liveEdge > 0}
+        onResponderGrant={(e: GestureResponderEvent) =>
+          seekFromTrackX(e.nativeEvent.locationX)
+        }
+        onResponderMove={(e: GestureResponderEvent) =>
+          seekFromTrackX(e.nativeEvent.locationX)
+        }
+        onResponderRelease={commitScrub}
+        onResponderTerminate={cancelScrub}
+      >
+        <View style={styles.liveTrackBackground} />
+        <View style={[styles.liveTrackFill, { width: `${fillPct}%` }]} />
+        <View style={[styles.liveTrackThumb, { left: `${fillPct}%` }]} />
+      </View>
     </View>
   );
 }
