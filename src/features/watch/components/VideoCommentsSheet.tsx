@@ -40,6 +40,28 @@ export interface VideoCommentsSheetProps {
   onClose?: () => void;
   /** Tapping the sign-in prompt (signed-out composer). */
   onSignInPress?: () => void;
+  /**
+   * Presentation variant. 'sheet' (default): the stable HALF-screen
+   * sheet the user ordered for recordings. 'livePanel': the panel
+   * fills its host edge-to-edge — Watch hosts it inline directly
+   * under the player for LIVE broadcasts, so it spans player-bottom
+   * → screen-bottom like YouTube's live chat (user order, 29 Nov
+   * 2026); the 50% cap does NOT apply to this presentation.
+   */
+  variant?: 'sheet' | 'livePanel';
+  /**
+   * The video is LIVE: the surface is presented as the broadcast's
+   * live chat — header reads "Live chat", not "Sangat comments"
+   * (user order, 29 Nov 2026). Presentation only; the data is the
+   * same Sangat comments stream, realtime since v63.
+   */
+  live?: boolean;
+  /**
+   * The viewer is an admin: they can delete ANY comment in context
+   * (RLS has allowed owner-or-admin since 0005), and admin-authored
+   * comments render highlighted + pinned at the top.
+   */
+  viewerIsAdmin?: boolean;
 }
 
 const MAX_COMMENT_LENGTH = 1000;
@@ -53,12 +75,15 @@ const AnimatedKeyboardAvoidingView = Animated.createAnimatedComponent(KeyboardAv
 const VideoCommentRow = React.memo(function VideoCommentRow({
   comment,
   isOwn,
+  viewerIsAdmin,
   ownAvatarUrl,
   ownBuiltInSource,
   onDelete,
 }: {
   comment: VideoCommentWithAuthor;
   isOwn: boolean;
+  /** The viewer is an admin — they may delete ANY row (RLS 0005). */
+  viewerIsAdmin: boolean;
   ownAvatarUrl: string | null;
   /** The user's built-in avatar pick, for their OWN rows only. */
   ownBuiltInSource: ImageSource | null;
@@ -70,6 +95,12 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
   const name = comment.author.displayName?.trim()
     ? comment.author.displayName
     : UNKNOWN_AUTHOR_LABEL;
+  // Admin highlight (user order, 29 Nov 2026): the author's admin
+  // flag comes from the author payload (migration 0011); the
+  // viewer's OWN rows also honour the viewer's known admin state,
+  // so their fresh comments highlight even before a refetch.
+  const admin = comment.author.isAdmin || (isOwn && viewerIsAdmin);
+  const canDelete = isOwn || viewerIsAdmin;
   // Every author's identity renders, not just the viewer's own
   // (migration 0009): another member's built-in pick comes from the
   // author payload, and a member with a real photo and no pick
@@ -77,7 +108,7 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
   // as before (it is fresher than any payload).
   const authorBuiltInSource = avatarById(comment.author.avatarId)?.image ?? null;
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, admin ? styles.rowAdmin : null]}>
       <ChatAvatar
         userId={comment.user_id}
         displayName={comment.author.displayName}
@@ -85,12 +116,17 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
         builtInSource={isOwn ? ownBuiltInSource : authorBuiltInSource}
       />
       <View style={styles.rowMain}>
+        {admin ? (
+          <View style={styles.adminBadge}>
+            <Text style={styles.adminBadgeText}>Admin</Text>
+          </View>
+        ) : null}
         <Text style={styles.rowMeta}>
           <Text style={styles.rowName}>{name}</Text>
           <Text style={styles.rowTime}>{`  ·  ${timeAgo(comment.created_at)}`}</Text>
         </Text>
         <Text style={styles.rowBody}>{comment.body}</Text>
-        {isOwn ? (
+        {canDelete ? (
           <Pressable
             onPress={() => {
               if (confirming) {
@@ -102,7 +138,13 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
             }}
             hitSlop={SMALL_ICON_HIT_SLOP}
             accessibilityRole="button"
-            accessibilityLabel={confirming ? 'Tap again to delete your comment' : 'Delete your comment'}
+            accessibilityLabel={
+              confirming
+                ? 'Tap again to delete'
+                : isOwn
+                  ? 'Delete your comment'
+                  : 'Delete this comment (admin)'
+            }
             style={styles.deleteRow}
           >
             <MaterialIcons
@@ -137,9 +179,13 @@ export function VideoCommentsSheet({
   user,
   onClose,
   onSignInPress,
+  variant = 'sheet',
+  live = false,
+  viewerIsAdmin = false,
 }: VideoCommentsSheetProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  const isPanel = variant === 'livePanel';
   const { height: windowHeight } = useWindowDimensions();
   // HEIGHT — HALF SCREEN, FIXED (user order, 29 Nov 2026: the
   // comments popup "full screen te na jave, hun half nalo vadd ho
@@ -218,17 +264,38 @@ export function VideoCommentsSheet({
   // the purple initial in exactly these two spots).
   const ownBuiltInSource = useOwnBuiltInAvatarSource();
 
+  // ADMIN PINNING (user order, 29 Nov 2026: "admin da comment
+  // upar rehna chahida"): admin-authored comments float above
+  // ordinary comments — newest admin first within the pinned
+  // block (the list is newest-first, and this is a stable
+  // partition, so relative order inside each block is preserved)
+  // — while ordinary comments keep their order below. Applied to
+  // the LOADED window: pages fetched later join the partition on
+  // arrival. The viewer's own rows count as admin rows when the
+  // viewer is an admin (their payload flag can lag a refetch).
+  const displayComments = useMemo(() => {
+    const pinned: VideoCommentWithAuthor[] = [];
+    const rest: VideoCommentWithAuthor[] = [];
+    for (const c of comments) {
+      const adminAuthor =
+        c.author.isAdmin || (viewerIsAdmin && Boolean(user) && c.user_id === user?.id);
+      (adminAuthor ? pinned : rest).push(c);
+    }
+    return pinned.length > 0 ? [...pinned, ...rest] : comments;
+  }, [comments, viewerIsAdmin, user]);
+
   const renderItem = useCallback(
     ({ item }: { item: VideoCommentWithAuthor }) => (
       <VideoCommentRow
         comment={item}
         isOwn={Boolean(user) && item.user_id === user?.id}
+        viewerIsAdmin={viewerIsAdmin}
         ownAvatarUrl={user?.avatarUrl ?? null}
         ownBuiltInSource={ownBuiltInSource}
         onDelete={(id) => void deleteComment(id)}
       />
     ),
-    [user, deleteComment, ownBuiltInSource],
+    [user, viewerIsAdmin, deleteComment, ownBuiltInSource],
   );
   const keyExtractor = useCallback((item: VideoCommentWithAuthor) => item.id, []);
 
@@ -271,13 +338,21 @@ export function VideoCommentsSheet({
     body = (
       <View style={styles.centerState}>
         <Text style={styles.stateTitle}>No comments yet</Text>
-        <Text style={styles.stateMessage}>Be the first to share about this recording.</Text>
+        <Text style={styles.stateMessage}>
+          {live
+            ? 'Be the first to share in the live chat.'
+            : 'Be the first to share about this recording.'}
+        </Text>
       </View>
     );
   } else {
     body = (
       <FlatList
-        data={comments}
+        data={displayComments}
+        // Pin re-ordering and realtime prepends must not yank a
+        // reader who has scrolled down: the viewport stays
+        // anchored to the row they are reading.
+        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
         keyExtractor={keyExtractor}
         renderItem={renderItem}
         onEndReached={commentsHasMore ? () => void loadMoreComments() : undefined}
@@ -303,17 +378,27 @@ export function VideoCommentsSheet({
 
   return (
     <AnimatedKeyboardAvoidingView
-      style={[styles.sheet, { height: sheetHeight, transform: [{ translateY: dragY }] }]}
+      style={
+        isPanel
+          ? // Live panel: fill the host (Watch places it directly
+            // under the player, flex:1 to the screen bottom) — no
+            // fixed height, no drag transform.
+            [styles.sheet, styles.panelFill]
+          : [styles.sheet, { height: sheetHeight, transform: [{ translateY: dragY }] }]
+      }
       behavior="padding"
     >
-      {/* Drag region: handle + header. Dragging down past the snap
-          threshold dismisses; the list below scrolls on its own. */}
-      <View {...dragResponder.panHandlers}>
+      {/* Drag region: handle + header. In sheet hosting, dragging
+          down past the snap threshold dismisses; the list below
+          scrolls on its own. In live-panel hosting the frame is
+          fixed by the layout, so no drag handlers attach — the
+          handle stays as the visual anchor the reference shows. */}
+      <View {...(isPanel ? {} : dragResponder.panHandlers)}>
         <View style={styles.handleRow}>
           <View style={styles.dragHandle} />
         </View>
         <View style={styles.headerRow}>
-          <Text style={styles.title}>Sangat comments</Text>
+          <Text style={styles.title}>{live ? 'Live chat' : 'Sangat comments'}</Text>
           {commentsStatus === 'ready' && commentCount != null ? (
             <Text style={styles.headerCount}>{formatCount(commentCount)}</Text>
           ) : null}
@@ -447,11 +532,31 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   list: { flex: 1 },
   listContent: { paddingVertical: spacing.sm },
   loadingMore: { paddingVertical: spacing.md, alignItems: 'center' },
+  // Live-panel hosting: fill the host region exactly (Watch puts
+  // this directly under the player, flex:1 to the screen bottom).
+  panelFill: { flex: 1 },
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm,
+  },
+  // Admin highlight tint (same treatment as the chat rows).
+  rowAdmin: { backgroundColor: colors.surfaceVariant },
+  adminBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.subscribeBackground,
+    borderRadius: radii.pill,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    marginBottom: 2,
+  },
+  adminBadgeText: {
+    fontSize: 10,
+    lineHeight: 13,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    color: colors.subscribeText,
   },
   rowMain: { flex: 1, marginLeft: spacing.md },
   rowMeta: { fontSize: 13, lineHeight: 18 },

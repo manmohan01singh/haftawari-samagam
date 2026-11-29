@@ -262,6 +262,7 @@ export function useVideoEngagement(
           displayName: row.user_id === userIdRef.current ? userNameRef.current : null,
           avatarId: null,
           avatarUrl: null,
+          isAdmin: false,
         };
         // SCALE WINDOW: keep the newest COMMENTS_WINDOW comments in
         // memory during a long watch. The list is newest-first, so
@@ -383,7 +384,7 @@ export function useVideoEngagement(
                   comments: [
                     {
                       ...row,
-                      author: { displayName: userName, avatarId: null, avatarUrl: null },
+                      author: { displayName: userName, avatarId: null, avatarUrl: null, isAdmin: false },
                     },
                     ...prev.data.comments,
                   ],

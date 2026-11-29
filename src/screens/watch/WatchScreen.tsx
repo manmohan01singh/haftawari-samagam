@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   FlatList,
   Modal,
   PanResponder,
@@ -119,7 +120,7 @@ export function WatchScreen({ route, navigation }: Props) {
   // Android (first-APK fix); the mini bar is a bottom bar, exempt.
   const insets = useSafeAreaInsets();
   const { videoRowId, youtubeVideoId, sessionId } = route.params;
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const autoplayEnabled = usePreferencesStore((s) => s.autoplay);
   // Desktop theatre (fix round 4, Chat 2 #12): on wide screens a
   // plain watch becomes two columns — player + details on the
@@ -452,6 +453,23 @@ export function WatchScreen({ route, navigation }: Props) {
   // dismissed the old box carry the same flag and are not re-nagged.
   const adNoteCheckedRef = useRef(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
+  // LIVE comments panel (user order, 29 Nov 2026): for a video
+  // that is LIVE on YouTube, the Sangat comments ARE the live
+  // chat — they open as a panel inline under the player (filling
+  // player-bottom → screen-bottom, no 50% cap, no modal dim),
+  // replacing the Up Next list while open. Android back then
+  // closes the PANEL, not the screen (the modal's onRequestClose
+  // contract, kept explicitly for the inline hosting).
+  const livePanelInline =
+    commentsOpen && Boolean(resolved?.isLive) && !wideTheatre && !mini;
+  useEffect(() => {
+    if (!livePanelInline) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setCommentsOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [livePanelInline]);
   // "Save to playlist" target row id (P10): the main ⋮ menu targets
   // the current video's row; an Up Next row's ⋮ menu targets THAT
   // row. One sheet, whichever id is set.
@@ -1612,6 +1630,7 @@ export function WatchScreen({ route, navigation }: Props) {
           {resolved.isLive && resolved.youtubeVideoId ? (
             <LiveChatCard
               youtubeVideoId={resolved.youtubeVideoId}
+              viewerIsAdmin={isAdmin}
               user={
                 chatUser
                   ? {
@@ -1635,6 +1654,7 @@ export function WatchScreen({ route, navigation }: Props) {
               session watch ALSO keeps its Live chat card above —
               the two are different data and are never merged. */}
           <CommentsPreviewRow
+            live={Boolean(resolved.isLive)}
             status={commentsStatus}
             count={commentCount}
             topComment={comments[0] ?? null}
@@ -1713,6 +1733,7 @@ export function WatchScreen({ route, navigation }: Props) {
     commentCount,
     comments,
     chatUser,
+    isAdmin,
     likeStatus,
     likeCount,
     likedByMe,
@@ -1825,6 +1846,34 @@ export function WatchScreen({ route, navigation }: Props) {
       ) : (
         <>
           {player}
+          {livePanelInline ? (
+            // The live-chat panel sits directly under the player
+            // (which is rendered above, untouched) and fills the
+            // rest of the screen — the Up Next list returns when
+            // it closes. Same sheet component, panel presentation.
+            <View style={styles.livePanelHost}>
+              <VideoCommentsSheet
+                variant="livePanel"
+                live
+                viewerIsAdmin={isAdmin}
+                engagement={engagement}
+                user={
+                  chatUser
+                    ? {
+                        id: chatUser.id,
+                        displayName: chatUser.displayName,
+                        avatarUrl: chatUser.avatarUrl ?? null,
+                      }
+                    : null
+                }
+                onClose={() => setCommentsOpen(false)}
+                onSignInPress={() => {
+                  setCommentsOpen(false);
+                  navigation.navigate('SignIn');
+                }}
+              />
+            </View>
+          ) : (
           <FlatList
             style={[styles.list, mini && styles.listMini]}
             contentContainerStyle={[styles.listContent, mini && styles.listContentMini]}
@@ -1856,6 +1905,7 @@ export function WatchScreen({ route, navigation }: Props) {
             onEndReachedThreshold={0.5}
             {...FEED_LIST_PERF}
           />
+          )}
         </>
       )}
       {/* ⋮ action menu (screenshot 06 •••): only actions that really
@@ -1930,7 +1980,7 @@ export function WatchScreen({ route, navigation }: Props) {
           posting is impossible by design: the sheet shows a sign-in
           prompt instead of a composer. */}
       <Modal
-        visible={commentsOpen}
+        visible={commentsOpen && !livePanelInline}
         animationType="slide"
         transparent
         onRequestClose={() => setCommentsOpen(false)}
@@ -1944,6 +1994,8 @@ export function WatchScreen({ route, navigation }: Props) {
           />
           <View style={styles.chatSheetHost}>
             <VideoCommentsSheet
+              live={Boolean(resolved.isLive)}
+              viewerIsAdmin={isAdmin}
               engagement={engagement}
               user={
                 chatUser
@@ -2079,6 +2131,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   chatBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' },
   chatBackdropTap: { flex: 1 },
   chatSheetHost: { justifyContent: 'flex-end' },
+  // The live comments panel's host: in the column directly under
+  // the pinned player, flex:1 to the screen bottom. Surface colour
+  // matches the panel's own so no seam shows under the player.
+  livePanelHost: { flex: 1, backgroundColor: colors.surface },
   playerSpinner: {
     position: 'absolute',
     top: 0,

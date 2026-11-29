@@ -15,17 +15,29 @@ export interface AuthorInfo {
   displayName: string | null;
   avatarId: string | null;
   avatarUrl: string | null;
+  /**
+   * The author is an admin (migration 0011 widens the author RPCs
+   * with is_admin). Pre-0011 the key is absent and this reads
+   * false — fail-soft, no highlight is ever guessed.
+   */
+  isAdmin: boolean;
 }
 
 function toAuthorInfo(row: {
   display_name: string | null;
   avatar_id?: string | null;
   avatar_url?: string | null;
+  is_admin?: boolean | null;
+  role?: string | null;
 }): AuthorInfo {
   return {
     displayName: row.display_name,
     avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
     avatarUrl: row.avatar_url ?? null,
+    // RPC rows (0011) carry is_admin; direct profile rows (readable
+    // by admins / for oneself) carry the role itself. Either is
+    // proof; absence of both is "not known to be admin" → false.
+    isAdmin: row.is_admin === true || row.role === 'admin',
   };
 }
 
@@ -199,11 +211,11 @@ export async function fetchAuthors(
   const unique = Array.from(new Set(userIds)).filter(Boolean);
   if (unique.length === 0) return {};
   const supabase = requireSupabase();
-  type ProfileRow = Pick<Profile, 'id' | 'display_name' | 'avatar_url' | 'avatar_id'>;
+  type ProfileRow = Pick<Profile, 'id' | 'display_name' | 'avatar_url' | 'avatar_id' | 'role'>;
   let rows: ProfileRow[];
   const full = await supabase
     .from('profiles')
-    .select('id, display_name, avatar_url, avatar_id')
+    .select('id, display_name, avatar_url, avatar_id, role')
     .in('id', unique);
   if (full.error) {
     const fallback = await supabase
@@ -248,6 +260,7 @@ export async function fetchParticipantNames(
     display_name: string | null;
     avatar_id?: string | null;
     avatar_url?: string | null;
+    is_admin?: boolean | null;
   }[]) {
     if (wanted.has(row.user_id)) map[row.user_id] = toAuthorInfo(row);
   }

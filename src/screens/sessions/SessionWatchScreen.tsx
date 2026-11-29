@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   AppState,
-  Modal,
+  BackHandler,
   Platform,
   Pressable,
   ScrollView,
@@ -587,6 +587,20 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     }
   }, [joined, joinBusy, sessionId, user, refreshJoinedCount]);
 
+  // Android back while the chat panel is open closes the PANEL,
+  // not the screen. The panel used to be a Modal whose
+  // onRequestClose provided this contract; it is now hosted
+  // inline under the player (see the render), so the contract
+  // is kept explicitly here.
+  useEffect(() => {
+    if (!chatOpen) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setChatOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [chatOpen]);
+
   // Leave the participants roster on unmount if still joined.
   const joinedRef = useRef(joined);
   const userRef = useRef(user);
@@ -829,7 +843,33 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         ) : null}
       </View>
 
-      {/* White sheet overlapping the player's bottom edge (reference §5) */}
+      {/* Below the player: EITHER the info sheet (title, meta,
+          channel band, chat preview card) OR — while chat is
+          open — the live-chat PANEL itself, flush under the
+          player and filling the rest of the screen (user order,
+          29 Nov 2026, with his YouTube reference screenshots:
+          "jithe video khatam hundi, otho hi comment wala part
+          shuru hove" — the chat part begins exactly where the
+          video ends). No modal, no dim over the player, no card
+          floating below other content: the panel's header is the
+          first thing under the player and its composer is pinned
+          at the screen's bottom edge. Closing returns the sheet. */}
+      {chatOpen ? (
+        <View style={styles.chatPanelHost}>
+          <SessionChat
+            variant="panel"
+            sessionId={sessionId}
+            participantCount={presenceCount ?? undefined}
+            hasJoined={joined}
+            onJoinPress={() => void onToggleJoin()}
+            onSignInPress={() => {
+              setChatOpen(false);
+              navigation.navigate('SignIn');
+            }}
+            onClose={() => setChatOpen(false)}
+          />
+        </View>
+      ) : (
       <ScrollView style={styles.sheet} contentContainerStyle={styles.sheetContent}>
         <View style={styles.backRow}>
           <BackButton onPress={() => goBackOrTab(navigation, 'Home')} />
@@ -1086,34 +1126,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           </View>
         ) : null}
       </ScrollView>
-
-      <Modal
-        visible={chatOpen}
-        animationType="slide"
-        transparent
-        onRequestClose={() => setChatOpen(false)}
-      >
-        <View style={styles.chatBackdrop}>
-          <Pressable
-            style={styles.chatBackdropTap}
-            onPress={() => setChatOpen(false)}
-            accessibilityLabel="Close chat"
-          />
-          <View style={styles.chatSheetHost}>
-            <SessionChat
-              sessionId={sessionId}
-              participantCount={presenceCount ?? undefined}
-              hasJoined={joined}
-              onJoinPress={() => void onToggleJoin()}
-              onSignInPress={() => {
-                setChatOpen(false);
-                navigation.navigate('SignIn');
-              }}
-              onClose={() => setChatOpen(false)}
-            />
-          </View>
-        </View>
-      </Modal>
+      )}
       <Toast message={toast} />
     </View>
   );
@@ -1473,12 +1486,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   descriptionText: { ...typography.body, color: colors.text },
   chatCardWrap: { marginTop: spacing.lg },
-  chatBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' },
-  chatBackdropTap: { flex: 1 },
-  // Height is owned by SessionChat itself (72% default, 92% expanded,
-  // round-2 ref-5) so the player stays visible above the sheet; the
-  // host just anchors it to the bottom of the backdrop.
-  chatSheetHost: { justifyContent: 'flex-end' },
+  // The open chat panel's host: directly under the player in the
+  // root column (which has no gaps), flex:1 to the screen bottom.
+  // Its surface colour matches the panel's own so no seam can
+  // show between the player and the panel.
+  chatPanelHost: { flex: 1, backgroundColor: colors.surface },
   // ── Live bar (Phase 1) ────────────────────────────────────────────
   liveBar: {
     backgroundColor: colors.playerBackground,

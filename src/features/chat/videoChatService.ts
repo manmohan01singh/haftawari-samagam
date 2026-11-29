@@ -21,6 +21,11 @@ export interface VideoChatMessage {
   authorAvatarId: string | null;
   /** Author's real profile photo URL, or null. */
   authorAvatarUrl: string | null;
+  /**
+   * Author is an admin (migration 0011 widens video_chat_authors
+   * with is_admin; absent before that → false, fail-soft).
+   */
+  authorIsAdmin: boolean;
   body: string;
   createdAt: string;
 }
@@ -43,6 +48,7 @@ interface AuthorInfo {
   displayName: string | null;
   avatarId: string | null;
   avatarUrl: string | null;
+  isAdmin: boolean;
 }
 
 /**
@@ -72,12 +78,14 @@ async function fetchAuthors(
       display_name: string | null;
       avatar_id?: string | null;
       avatar_url?: string | null;
+      is_admin?: boolean | null;
     }[]) {
       if (!wanted.has(row.user_id)) continue;
       map.set(row.user_id, {
         displayName: row.display_name,
         avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
         avatarUrl: row.avatar_url ?? null,
+        isAdmin: row.is_admin === true,
       });
     }
     return map;
@@ -87,11 +95,12 @@ async function fetchAuthors(
     display_name: string | null;
     avatar_url?: string | null;
     avatar_id?: string | null;
+    role?: string | null;
   };
   let profileRows: ProfileRow[] = [];
   const full = await client
     .from('profiles')
-    .select('id, display_name, avatar_url, avatar_id')
+    .select('id, display_name, avatar_url, avatar_id, role')
     .in('id', [...wanted]);
   if (full.error) {
     const fallback = await client
@@ -107,6 +116,7 @@ async function fetchAuthors(
       displayName: row.display_name,
       avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
       avatarUrl: row.avatar_url ?? null,
+      isAdmin: row.role === 'admin',
     });
   }
   return map;
@@ -126,6 +136,7 @@ async function withAuthors(rows: RawRow[]): Promise<VideoChatMessage[]> {
       authorName: author?.displayName ?? null,
       authorAvatarId: author?.avatarId ?? null,
       authorAvatarUrl: author?.avatarUrl ?? null,
+      authorIsAdmin: author?.isAdmin ?? false,
       body: r.body,
       createdAt: r.created_at,
     };

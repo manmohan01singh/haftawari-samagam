@@ -41,6 +41,13 @@ export interface ChatAuthor {
    * built-in pick — photo-first behaviour is otherwise unchanged.
    */
   avatarUrl?: string | null;
+  /**
+   * The author is an admin (migration 0011 widens the author RPCs
+   * with is_admin; the viewer's own flag comes from their profile
+   * role). Drives the Admin badge + tinted row. Absent/false =
+   * not known to be an admin — never guessed.
+   */
+  isAdmin?: boolean;
 }
 
 /** A chat message together with its (possibly unresolved) author. */

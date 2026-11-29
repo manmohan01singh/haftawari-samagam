@@ -23,6 +23,12 @@ export interface CommentsPreviewRowProps {
   signedIn?: boolean;
   ownAvatarUrl: string | null;
   onPress: () => void;
+  /**
+   * The video is LIVE on YouTube: this entry IS the broadcast's
+   * live chat, so it is named "Live Chat", not "Sangat comments"
+   * (user order, 29 Nov 2026). The stream behind it is unchanged.
+   */
+  live?: boolean;
 }
 
 /**
@@ -42,6 +48,7 @@ export function CommentsPreviewRow({
   ownAvatarUrl,
   signedIn = true,
   onPress,
+  live = false,
 }: CommentsPreviewRowProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -57,10 +64,10 @@ export function CommentsPreviewRow({
       style={styles.box}
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel="Open comments"
+      accessibilityLabel={live ? 'Open live chat' : 'Open comments'}
     >
       <View style={styles.headerRow}>
-        <Text style={styles.headerLabel}>Sangat comments</Text>
+        <Text style={styles.headerLabel}>{live ? 'Live Chat' : 'Sangat comments'}</Text>
         {status === 'ready' && count != null ? (
           <Text style={styles.headerCount}>{formatCount(count)}</Text>
         ) : null}

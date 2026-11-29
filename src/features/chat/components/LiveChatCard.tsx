@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 
-import { nativeApp, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
+import { nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import { formatChatTime } from '../../../lib/format';
 import {
   deleteVideoChatMessage,
@@ -29,6 +29,14 @@ interface Props {
   youtubeVideoId: string;
   user: { id: string; displayName: string | null; avatarUrl?: string | null } | null;
   onSignIn: () => void;
+  /**
+   * The viewer is an admin: admin authors' rows are highlighted
+   * (with the payload flag) and the viewer can delete ANY row —
+   * the delete policy for that arrives with migration 0011; until
+   * it is applied an admin delete of another member's message
+   * fails with the service's clear error (fail-soft, never silent).
+   */
+  viewerIsAdmin?: boolean;
 }
 
 /** A server row, or the sender's own optimistic row (Phase 2). */
@@ -50,7 +58,7 @@ type LocalMessage = VideoChatMessage & { delivery?: 'pending' | 'failed' };
  * the reader is already at the bottom — otherwise a "New messages"
  * pill offers the jump instead of yanking the scroll.
  */
-export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
+export function LiveChatCard({ youtubeVideoId, user, onSignIn, viewerIsAdmin = false }: Props) {
   const { colors } = useTheme();
   const styles = React.useMemo(() => createStyles(colors), [colors]);
   // The composer's left circle is the user's OWN avatar (user's
@@ -189,6 +197,7 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
       authorName: user.displayName,
       authorAvatarId: null,
       authorAvatarUrl: null,
+      authorIsAdmin: viewerIsAdmin,
       body,
       createdAt: new Date().toISOString(),
       delivery: 'pending',
@@ -253,11 +262,28 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
       );
     }
     const isOwn = Boolean(user) && m.userId === user?.id && !m.delivery;
+    // Admin highlight + delete-anywhere (user order, 29 Nov 2026):
+    // an admin author's row is tinted with an Admin badge; an
+    // admin VIEWER can delete any stored row, not only their own.
+    const admin = m.authorIsAdmin || (isOwn && viewerIsAdmin);
+    const canDelete = (isOwn || viewerIsAdmin) && !m.delivery;
     const confirming = confirmingDeleteId === m.id;
     return (
-      <View key={m.id} style={[styles.msgRow, m.delivery === 'pending' ? styles.msgPending : null]}>
+      <View
+        key={m.id}
+        style={[
+          styles.msgRow,
+          admin ? styles.msgRowAdmin : null,
+          m.delivery === 'pending' ? styles.msgPending : null,
+        ]}
+      >
+        {admin ? (
+          <View style={styles.adminBadge}>
+            <Text style={styles.adminBadgeText}>Admin</Text>
+          </View>
+        ) : null}
         {row}
-        {isOwn ? (
+        {canDelete ? (
           <Pressable
             onPress={() => {
               if (confirming) {
@@ -270,7 +296,11 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={
-              confirming ? 'Tap again to delete your message' : 'Delete your message'
+              confirming
+                ? 'Tap again to delete'
+                : isOwn
+                  ? 'Delete your message'
+                  : 'Delete this message (admin)'
             }
             style={styles.deleteRow}
           >
@@ -411,6 +441,28 @@ const createStyles = (colors: ThemeColors) =>
     list: { maxHeight: 240, marginTop: spacing.sm },
     listContent: { gap: spacing.xs, paddingVertical: spacing.xs },
     msgRow: { paddingVertical: 2 },
+    // Admin highlight (same treatment as the other chat rows):
+    // theme surfaceVariant tint + a small monochrome Admin pill.
+    msgRowAdmin: {
+      backgroundColor: colors.surfaceVariant,
+      borderRadius: radii.badge,
+      paddingHorizontal: spacing.sm,
+    },
+    adminBadge: {
+      alignSelf: 'flex-start',
+      backgroundColor: colors.subscribeBackground,
+      borderRadius: 999,
+      paddingHorizontal: 6,
+      paddingVertical: 1.5,
+      marginBottom: 2,
+    },
+    adminBadgeText: {
+      fontSize: 10,
+      lineHeight: 13,
+      fontWeight: '700',
+      letterSpacing: 0.4,
+      color: colors.subscribeText,
+    },
     msgPending: { opacity: 0.6 },
     msgText: { ...typography.body, color: colors.text },
     msgAuthor: { fontWeight: '700', color: colors.textSecondary },

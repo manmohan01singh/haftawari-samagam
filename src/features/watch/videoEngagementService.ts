@@ -47,6 +47,14 @@ export interface CommentAuthorInfo {
   avatarId: string | null;
   /** Real profile photo URL, or null. */
   avatarUrl: string | null;
+  /**
+   * The author is an admin (profiles.role = 'admin'), carried by
+   * the same RPC with migration 0011 — before 0011 the key does
+   * not exist and this reads false (fail-soft: no highlight/pin).
+   * Drives the Admin badge + pinned-at-top presentation the user
+   * ordered (29 Nov 2026).
+   */
+  isAdmin: boolean;
 }
 
 export interface VideoCommentWithAuthor extends VideoComment {
@@ -86,11 +94,13 @@ export async function fetchCommentAuthors(
     display_name: string | null;
     avatar_id?: string | null;
     avatar_url?: string | null;
+    is_admin?: boolean | null;
   }[]) {
     map[row.user_id] = {
       displayName: row.display_name,
       avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
       avatarUrl: row.avatar_url ?? null,
+      isAdmin: row.is_admin === true,
     };
   }
   return map;
@@ -113,6 +123,7 @@ function withAuthors(
             : (known?.displayName ?? null),
         avatarId: known?.avatarId ?? null,
         avatarUrl: known?.avatarUrl ?? null,
+        isAdmin: known?.isAdmin ?? false,
       },
     };
   });

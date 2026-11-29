@@ -85,6 +85,12 @@ export interface UseSessionChatResult {
    * row is restored and `deleteError` set when the delete fails).
    */
   deleteMessage: (messageId: string) => Promise<boolean>;
+  /**
+   * Admin only: remove ANY member's message via the moderation
+   * path (is_removed). Same optimistic/restore contract as
+   * deleteMessage; a no-op for non-admins.
+   */
+  adminRemoveMessage: (messageId: string) => Promise<boolean>;
   /** Why the last own-message delete failed, or null. */
   deleteError: string | null;
 }
@@ -584,6 +590,37 @@ export function useSessionChat(
     [user, removeMessage, mergeMessage, deliveryById, setDelivery],
   );
 
+  // ── Admin remove (user order, 29 Nov 2026) ─────────────────────
+  // An admin can remove ANYONE's message in context — wired to the
+  // existing moderation path (chatService.removeMessage →
+  // is_removed = true, allowed by 0001's chat_admin_update policy).
+  // Optimistic drop; the realtime UPDATE echo (is_removed) removes
+  // it on every other client through the subscription handler.
+  // Failure restores the row and surfaces the reason, same
+  // contract as deleteMessage.
+  const adminRemoveMessage = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      if (!user?.isAdmin) return false;
+      const existing = historyRef.current.messages.find((m) => m.id === messageId);
+      if (!existing || existing.user_id === user.id) return false;
+      setDeleteError(null);
+      removeMessage(messageId);
+      try {
+        await chatService.removeMessage(messageId);
+        return true;
+      } catch (e) {
+        mergeMessage(existing);
+        setDeleteError(
+          e instanceof Error && e.message
+            ? e.message
+            : 'That message could not be removed. Please try again.',
+        );
+        return false;
+      }
+    },
+    [user, removeMessage, mergeMessage],
+  );
+
   // ── Attach authors (profile read > host map > own name > unknown) ─
   const messages = useMemo<ChatMessageWithAuthor[]>(
     () =>
@@ -602,6 +639,11 @@ export function useSessionChat(
           // the device pick by the host, as before.
           avatarId: info?.avatarId ?? null,
           avatarUrl: info?.avatarUrl ?? (isOwn ? (user?.avatarUrl ?? null) : null),
+          // Admin flag (user order, 29 Nov 2026): from the author
+          // payload (migration 0011), or — for the viewer's own
+          // rows — from their own profile role, which the hook
+          // already resolved. Drives the Admin badge + tint.
+          isAdmin: info?.isAdmin ?? (isOwn ? (user?.isAdmin ?? false) : false),
         };
         const delivery = deliveryById[message.id];
         return delivery ? { ...message, author, delivery } : { ...message, author };
@@ -626,6 +668,7 @@ export function useSessionChat(
     send,
     retrySend,
     deleteMessage,
+    adminRemoveMessage,
     deleteError,
   };
 }

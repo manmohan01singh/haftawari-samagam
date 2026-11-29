@@ -31,6 +31,12 @@ interface ChatMessageRowProps {
   onRetry?: (messageId: string) => void;
   /** Delete this stored message (own rows only, host-gated). */
   onDelete?: (messageId: string) => void;
+  /**
+   * Admin moderation: remove SOMEONE ELSE's message (host passes
+   * this only when the viewer is an admin and the row is not
+   * theirs). Wired to the is_removed moderation path.
+   */
+  onAdminRemove?: (messageId: string) => void;
 }
 
 /** Honest fallback when a member's name is not knowable to the caller. */
@@ -50,10 +56,18 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   ownBuiltInSource,
   onRetry,
   onDelete,
+  onAdminRemove,
 }: ChatMessageRowProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  // Admin highlight (user order, 29 Nov 2026): an admin author's
+  // rows carry a subtle full-bleed tint + an "Admin" badge, in
+  // every theme (the tint is the theme's own surfaceVariant).
+  const admin = Boolean(message.author.isAdmin);
+  const canAdminRemove =
+    !isOwn && Boolean(onAdminRemove) && message.delivery !== 'pending' && message.delivery !== 'failed';
   const name = message.author.displayName?.trim() ? message.author.displayName : UNKNOWN_AUTHOR_LABEL;
   const time = formatChatTime(message.created_at);
   const pending = message.delivery === 'pending';
@@ -65,7 +79,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   const authorBuiltInSource = avatarById(message.author.avatarId)?.image ?? null;
   const canDelete = isOwn && Boolean(onDelete) && !pending && !failed;
   return (
-    <View style={[styles.row, pending ? styles.rowPending : null]}>
+    <View style={[styles.row, admin ? styles.rowAdmin : null, pending ? styles.rowPending : null]}>
       <ChatAvatar
         userId={message.user_id}
         displayName={message.author.displayName}
@@ -73,6 +87,11 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
         builtInSource={isOwn ? (ownBuiltInSource ?? null) : authorBuiltInSource}
       />
       <View style={styles.textWrap}>
+        {admin ? (
+          <View style={styles.adminBadge}>
+            <Text style={styles.adminBadgeText}>Admin</Text>
+          </View>
+        ) : null}
         <Text style={styles.textBlock}>
           <Text style={styles.name}>{name}</Text>
           {time ? (
@@ -121,6 +140,33 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
             </Text>
           </Pressable>
         ) : null}
+        {canAdminRemove ? (
+          <Pressable
+            onPress={() => {
+              if (confirmingRemove) {
+                setConfirmingRemove(false);
+                onAdminRemove?.(message.id);
+              } else {
+                setConfirmingRemove(true);
+              }
+            }}
+            hitSlop={SMALL_ICON_HIT_SLOP}
+            accessibilityRole="button"
+            accessibilityLabel={
+              confirmingRemove ? 'Tap again to remove this message' : 'Remove this message (admin)'
+            }
+            style={styles.deleteRow}
+          >
+            <MaterialIcons
+              name="delete-outline"
+              size={16}
+              color={confirmingRemove ? colors.accent : colors.textSecondary}
+            />
+            <Text style={[styles.deleteText, confirmingRemove && styles.deleteTextConfirm]}>
+              {confirmingRemove ? 'Tap again to remove' : 'Remove'}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );
@@ -134,6 +180,24 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingVertical: 5.5, // ≈11px rhythm between rows
   },
   rowPending: { opacity: 0.6 },
+  // Admin highlight tint: the theme's own raised surface — subtle
+  // in dark, light and Advanced cream themes alike.
+  rowAdmin: { backgroundColor: colors.surfaceVariant },
+  adminBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.subscribeBackground,
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    marginBottom: 2,
+  },
+  adminBadgeText: {
+    fontSize: 10,
+    lineHeight: 13,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    color: colors.subscribeText,
+  },
   textWrap: {
     flex: 1,
     marginLeft: spacing.md,

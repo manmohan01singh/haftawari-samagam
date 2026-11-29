@@ -58,6 +58,16 @@ export interface SessionChatProps {
   onJoinPress?: () => void;
   /** Passed to KeyboardAvoidingView when hosted below a header/player. */
   keyboardVerticalOffset?: number;
+  /**
+   * Hosting variant. 'sheet' (default) is the draggable bottom
+   * sheet with its own animated height. 'panel' fills the host
+   * region edge-to-edge — SessionWatch hosts the chat this way so
+   * the panel begins exactly where the player ends and fills the
+   * rest of the screen (the user's YouTube reference, 29 Nov
+   * 2026): no modal, no dim over the video, no gap, header at the
+   * panel's top, composer pinned at the screen's bottom edge.
+   */
+  variant?: 'sheet' | 'panel';
 }
 
 const MAX_MESSAGE_LENGTH = 1000;
@@ -99,7 +109,9 @@ export function SessionChat({
   onSignInPress,
   onJoinPress,
   keyboardVerticalOffset = 0,
+  variant = 'sheet',
 }: SessionChatProps) {
+  const isPanel = variant === 'panel';
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const chat = useSessionChat(sessionId, {
@@ -202,6 +214,7 @@ export function SessionChat({
   // 29 Nov 2026); other participants' rows never receive it.
   const ownBuiltInSource = useOwnBuiltInAvatarSource();
   const deleteMessage = chat.deleteMessage;
+  const adminRemoveMessage = chat.adminRemoveMessage;
   const renderItem = useCallback(
     ({ item }: { item: ChatMessageWithAuthor }) => {
       const isOwn = Boolean(chatUser) && item.user_id === chatUser?.id;
@@ -213,10 +226,16 @@ export function SessionChat({
           ownBuiltInSource={isOwn ? ownBuiltInSource : null}
           onRetry={(id) => void retrySend(id)}
           onDelete={isOwn ? (id) => void deleteMessage(id) : undefined}
+          // Admin moderation in context (user order, 29 Nov 2026):
+          // an admin viewer gets a Remove affordance on everyone
+          // else's rows, wired to the is_removed moderation path.
+          onAdminRemove={
+            !isOwn && chatUser?.isAdmin ? (id) => void adminRemoveMessage(id) : undefined
+          }
         />
       );
     },
-    [chatUser, retrySend, ownBuiltInSource, deleteMessage],
+    [chatUser, retrySend, ownBuiltInSource, deleteMessage, adminRemoveMessage],
   );
   const keyExtractor = useCallback((item: ChatMessageWithAuthor) => item.id, []);
 
@@ -377,23 +396,17 @@ export function SessionChat({
     );
   }
 
-  return (
-    <AnimatedKeyboardAvoidingView
-      style={[styles.sheet, { height: heightAnim }]}
-      // "padding" on EVERY platform (user's YouTube reference,
-      // 29 Nov 2026): the keyboard's height becomes padding INSIDE
-      // the fixed sheet frame, so the composer rides to directly
-      // above the keyboard and the message list compresses — the
-      // frame itself neither grows, shrinks nor slides up over the
-      // video. Android's "height" behaviour resized the frame.
-      behavior="padding"
-      keyboardVerticalOffset={keyboardVerticalOffset}
-    >
-      {/* Drag region: handle + header + sub-line. Dragging up expands
-          (72% → 92%), dragging down collapses, then closes; tapping
-          the handle closes too. The message list is OUTSIDE this
-          region and scrolls independently. */}
-      <View {...dragResponder.panHandlers}>
+  const content = (
+    <>
+      {/* Drag region: handle + header + sub-line. In sheet hosting,
+          dragging up expands (72% → 92%), dragging down collapses,
+          then closes; tapping the handle closes too. In panel
+          hosting the frame is fixed by the layout (flush under the
+          player, filling the rest of the screen), so no drag
+          handlers attach — the handle remains as the tap-to-close
+          affordance the reference shows. The message list is
+          OUTSIDE this region and scrolls independently. */}
+      <View {...(isPanel ? {} : dragResponder.panHandlers)}>
       <Pressable
         style={styles.handleRow}
         onPress={onClose}
@@ -516,6 +529,37 @@ export function SessionChat({
           ) : null}
         </>
       ) : null}
+    </>
+  );
+
+  if (isPanel) {
+    return (
+      <KeyboardAvoidingView
+        style={[styles.sheet, styles.panelFill]}
+        // Same "padding" contract as the sheet: the keyboard's
+        // room comes out of the message list inside this fixed
+        // frame — the composer rides above the keyboard, the
+        // player above the panel is never touched.
+        behavior="padding"
+        keyboardVerticalOffset={keyboardVerticalOffset}
+      >
+        {content}
+      </KeyboardAvoidingView>
+    );
+  }
+  return (
+    <AnimatedKeyboardAvoidingView
+      style={[styles.sheet, { height: heightAnim }]}
+      // "padding" on EVERY platform (user's YouTube reference,
+      // 29 Nov 2026): the keyboard's height becomes padding INSIDE
+      // the fixed sheet frame, so the composer rides to directly
+      // above the keyboard and the message list compresses — the
+      // frame itself neither grows, shrinks nor slides up over the
+      // video. Android's "height" behaviour resized the frame.
+      behavior="padding"
+      keyboardVerticalOffset={keyboardVerticalOffset}
+    >
+      {content}
     </AnimatedKeyboardAvoidingView>
   );
 }
@@ -527,6 +571,9 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     borderTopRightRadius: nativeApp.watchSheet.topRadius,
     overflow: 'hidden',
   },
+  // Panel hosting: fill the host region exactly (SessionWatch puts
+  // this directly under the player, flex:1 to the screen bottom).
+  panelFill: { flex: 1 },
   handleRow: {
     alignItems: 'center',
     paddingTop: spacing.sm,
