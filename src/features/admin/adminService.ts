@@ -5,6 +5,8 @@ import {
   validateVideoUrlOrId,
   type YouTubeChannelInfo,
 } from '../../lib/youtube';
+import { getServerNow } from '../sessions/sessionService';
+import { deriveStatus, sessionControlOf } from '../sessions/stateMachine';
 import type {
   AuditLog,
   Category,
@@ -115,10 +117,19 @@ async function headCount(
 export async function fetchOverviewCounts(): Promise<OverviewCounts> {
   const supabase = requireSupabase();
 
-  const [videoStates, sessionStates, members, categories, chatMessages, chatRemoved, channelsTotal, channelsActive] =
+  const [videoStates, sessionStates, nowMs, members, categories, chatMessages, chatRemoved, channelsTotal, channelsActive] =
     await Promise.all([
       supabase.from('videos').select('publish_state'),
-      supabase.from('sessions').select('status'),
+      // Same row shape listSessionsWithVideo() feeds the Sessions
+      // screen: the dashboard must bucket sessions by their EFFECTIVE
+      // status, so it needs everything the derivation reads.
+      supabase
+        .from('sessions')
+        .select('*, videos ( id, title, youtube_video_id, thumbnail_url, duration_seconds, source )'),
+      // Server clock, so the derivation below matches every other
+      // surface (falls back to the device clock if the probe fails,
+      // the same fallback sessionService uses).
+      getServerNow().catch(() => Date.now()),
       headCount('profiles'),
       headCount('categories'),
       headCount('chat_messages'),
@@ -137,14 +148,30 @@ export async function fetchOverviewCounts(): Promise<OverviewCounts> {
   for (const row of (videoStates.data ?? []) as { publish_state: PublishState }[]) {
     videosByState[row.publish_state] += 1;
   }
+  // Bucket by the EFFECTIVE (derived) status — the exact derivation
+  // AdminSessionsScreen groups by (deriveStatus over the server
+  // clock, admin live control counted for hosted sessions). The
+  // stored `status` column is only ever written at create
+  // ('upcoming') / cancel time, so counting it directly left this
+  // dashboard permanently stale: sessions that had started or
+  // finished on schedule still read UPCOMING here while the Sessions
+  // page showed them NOW PLAYING / COMPLETED.
   const sessionsByStatus: Record<SessionStatus, number> = {
     upcoming: 0,
     now_playing: 0,
     completed: 0,
     cancelled: 0,
   };
-  for (const row of (sessionStates.data ?? []) as { status: SessionStatus }[]) {
-    sessionsByStatus[row.status] += 1;
+  for (const row of (sessionStates.data ?? []) as (SamagamSession & { videos: SessionVideoRef | null })[]) {
+    const effective = deriveStatus({
+      storedStatus: row.status,
+      scheduledStartAt: row.scheduled_start_at,
+      scheduledEndAt: row.scheduled_end_at,
+      durationSeconds: row.videos?.duration_seconds ?? null,
+      nowMs,
+      control: row.videos?.source === 'hosted' ? sessionControlOf(row) : null,
+    });
+    sessionsByStatus[effective] += 1;
   }
 
   return {
