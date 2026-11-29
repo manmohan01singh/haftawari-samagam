@@ -371,6 +371,15 @@ export function SubscriptionsScreen({ navigation }: Props) {
           Sign in to follow your favourites and make this feed yours.
         </Text>
       ) : null}
+      {/* Channels section label (Part D-N1, user order): the rail
+          alone read as "~3 channels on a page" — nothing said how
+          many channels there ARE or that the rail scrolls. The
+          count is the real followed count, so "more exist" is
+          explicit before the first swipe. */}
+      <View style={styles.railHeaderRow}>
+        <Text style={styles.railHeaderText}>Your channels</Text>
+        <Text style={styles.railHeaderCount}>{followedChannels.length}</Text>
+      </View>
       {/* Avatar rail — every followed channel. */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rail}>
         {followedChannels.map((c) => {
@@ -425,6 +434,12 @@ export function SubscriptionsScreen({ navigation }: Props) {
           );
         })}
       </ScrollView>
+
+      {/* Divider (Part D-N1): the channels block ends here; the
+          feed below is a separate section, per the user's words —
+          "channels at the top, a clear line below them, then the
+          feed". */}
+      <View style={styles.channelsDivider} />
 
       <View style={styles.headingRow}>
         {selectedChannel ? (
@@ -582,6 +597,20 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // Bottom clearance for the overlay blur bottom bar (UX Fix 3's
   // overlay change): without it the bar covers the last rows.
   listPad: { paddingHorizontal: spacing.lg, paddingBottom: layout.bottomNavHeight + 24 },
+  railHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+  },
+  railHeaderText: { fontSize: 15, fontWeight: '600', color: colors.text },
+  railHeaderCount: { fontSize: 13, fontWeight: '500', color: colors.textSecondary },
+  channelsDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.surfaceVariant,
+    marginTop: 4,
+  },
   rail: {
     flexDirection: 'row',
     alignItems: 'flex-start',
