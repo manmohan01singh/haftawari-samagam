@@ -22,6 +22,10 @@ export interface YouTubeEmbedHandle {
   seekTo: (seconds: number) => void;
   play: () => void;
   pause: () => void;
+  /** Web only: fullscreen the embed element itself (the live-mode
+   *  replacement for the fullscreen button controls=0 removes).
+   *  Native uses the WebView's own fullscreen support instead. */
+  goFullscreen?: () => void;
 }
 
 interface YouTubeEmbedProps {
@@ -32,6 +36,16 @@ interface YouTubeEmbedProps {
   /** Player-reported position, ~every 3s while the player exists. */
   onTimeUpdate?: (seconds: number) => void;
   onReady?: () => void;
+  /**
+   * Live-session mode (Phase 1, 29 Nov 2026): load the embed with
+   * the documented `controls=0` player variable so no seek bar and
+   * no total duration shows during NOW PLAYING; the app supplies
+   * its own elapsed-only live transport. Completed sessions keep
+   * the default controls.
+   */
+  hideControls?: boolean;
+  /** The embed's reported transport state (YT playerState 1). */
+  onPlayingChange?: (playing: boolean) => void;
 }
 
 /**
@@ -39,9 +53,12 @@ interface YouTubeEmbedProps {
  *
  * The embed is loaded with its DEFAULT controls and branding — nothing
  * is hidden, covered or re-skinned, per YouTube's terms and the project
- * rules. Synchronization is achieved only through the documented
- * IFrame API: the `start` player variable for late joiners, and
- * `seekTo()` for drift correction / re-sync.
+ * rules — EXCEPT in a session's NOW PLAYING window, where the caller
+ * passes hideControls and the player loads with the documented
+ * controls=0 variable for a live-broadcast presentation (the app
+ * draws its own elapsed-only transport). Synchronization is achieved
+ * only through the documented IFrame API: the `start` player variable
+ * for late joiners, and `seekTo()` for drift correction / re-sync.
  *
  * Picture-in-Picture (Route 1, see docs/PIP.md):
  * `allowsPictureInPictureMediaPlayback` enables the WebView's own PiP
@@ -55,7 +72,7 @@ interface YouTubeEmbedProps {
 export const YouTubeEmbed = memo(
   forwardRef<YouTubeEmbedHandle, YouTubeEmbedProps>(
   function YouTubeEmbed(
-    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady },
+    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange },
     ref,
   ) {
     const { colors } = useTheme();
@@ -89,7 +106,7 @@ export const YouTubeEmbed = memo(
       pause: () => run('window.__sessionPlayer && window.__sessionPlayer.pauseVideo()'),
     }));
 
-    const html = buildEmbedHtml(youtubeVideoId, initialStartSeconds, autoplay);
+    const html = buildEmbedHtml(youtubeVideoId, initialStartSeconds, autoplay, hideControls);
 
     const onMessage = (event: WebViewMessageEvent): void => {
       const msg = event.nativeEvent.data;
@@ -99,6 +116,8 @@ export const YouTubeEmbed = memo(
       } else if (msg.startsWith('time:')) {
         const seconds = Number.parseFloat(msg.slice(5));
         if (Number.isFinite(seconds)) onTimeUpdate?.(seconds);
+      } else if (msg.startsWith('state:')) {
+        onPlayingChange?.(msg.slice(6) === '1');
       }
     };
 
@@ -134,11 +153,12 @@ export const YouTubeEmbed = memo(
   }),
 );
 
-function buildEmbedHtml(videoId: string, startSeconds: number, autoplay: boolean): string {
+function buildEmbedHtml(videoId: string, startSeconds: number, autoplay: boolean, hideControls: boolean): string {
   const config = JSON.stringify({
     videoId,
     start: startSeconds,
     autoplay: autoplay ? 1 : 0,
+    controls: hideControls ? 0 : 1,
   });
   return [
     '<!DOCTYPE html><html><head>',
@@ -152,7 +172,7 @@ function buildEmbedHtml(videoId: string, startSeconds: number, autoplay: boolean
     'function onYouTubeIframeAPIReady(){',
     '  window.__sessionPlayer = new YT.Player("player", {',
     '    videoId: CFG.videoId,',
-    '    playerVars: { start: CFG.start, autoplay: CFG.autoplay, rel: 0, playsinline: 1, origin: "https://com.haftawarisamagam.app", widget_referrer: "https://com.haftawarisamagam.app" },',
+    '    playerVars: { start: CFG.start, autoplay: CFG.autoplay, controls: CFG.controls, rel: 0, playsinline: 1, origin: "https://com.haftawarisamagam.app", widget_referrer: "https://com.haftawarisamagam.app" },',
     '    events: { onReady: function(){ post("ready"); },',
     '              onStateChange: function(e){ post("state:" + e.data); } }',
     '  });',

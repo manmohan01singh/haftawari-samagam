@@ -20,19 +20,35 @@ interface YouTubeEmbedProps {
   autoplay?: boolean;
   onTimeUpdate?: (seconds: number) => void;
   onReady?: () => void;
+  /**
+   * Live-session mode (Phase 1, 29 Nov 2026): load the embed with
+   * the documented `controls=0` player variable so the embed shows
+   * NO seek bar and NO total duration — a NOW PLAYING session must
+   * read as a live broadcast, not a recording with a visible end.
+   * The app supplies its own live transport (elapsed-only scrubber,
+   * play/pause, sync) in exchange. Ads, playback and the pause-time
+   * title are unaffected; completed sessions keep default controls.
+   */
+  hideControls?: boolean;
+  /** The embed's reported transport state (IFrame API playerState). */
+  onPlayingChange?: (playing: boolean) => void;
 }
 
 // react-native-web has no WebView; on web the official embed is a plain
 // iframe. It is rendered with YouTube's DEFAULT controls and branding —
-// nothing hidden or re-skinned. Sync uses the documented IFrame API
-// postMessage protocol (enablejsapi=1): 'listening' handshake,
-// infoDelivery currentTime reports, seekTo/playVideo/pauseVideo commands.
+// nothing hidden or re-skinned — EXCEPT in a session's NOW PLAYING
+// window, where the caller passes hideControls and the embed loads
+// with the documented controls=0 variable (live-broadcast
+// presentation; the app draws its own elapsed-only transport). Sync
+// uses the documented IFrame API postMessage protocol
+// (enablejsapi=1): 'listening' handshake, infoDelivery currentTime
+// reports, seekTo/playVideo/pauseVideo commands.
 const Iframe = 'iframe' as unknown as React.ElementType;
 
 export const YouTubeEmbed = memo(
   forwardRef<YouTubeEmbedHandle, YouTubeEmbedProps>(
   function YouTubeEmbed(
-    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady },
+    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange },
     ref,
   ) {
     const { colors } = useTheme();
@@ -47,6 +63,11 @@ export const YouTubeEmbed = memo(
     const [initialStartSeconds] = useState(() =>
       Math.max(0, Math.floor(startSeconds)),
     );
+    // hideControls lives in the iframe src too, so it is captured
+    // once at mount like the start offset (the parent keys this
+    // component per session window, so each window mounts fresh
+    // with the right value).
+    const [initialHideControls] = useState(() => hideControls);
     // Loading facade (QA round 2 follow-through): until the player
     // inside the iframe reports 'ready', the embed area is bare
     // black. Show the video's real thumbnail + spinner instead —
@@ -54,8 +75,8 @@ export const YouTubeEmbed = memo(
     // never covers the player, controls or ads once playing.
     const [readyVideoId, setReadyVideoId] = useState<string | null>(null);
     const frameRef = useRef<{ contentWindow: Window | null } | null>(null);
-    const callbacks = useRef({ onTimeUpdate, onReady });
-    callbacks.current = { onTimeUpdate, onReady };
+    const callbacks = useRef({ onTimeUpdate, onReady, onPlayingChange });
+    callbacks.current = { onTimeUpdate, onReady, onPlayingChange };
     const videoIdRef = useRef(youtubeVideoId);
     videoIdRef.current = youtubeVideoId;
 
@@ -70,6 +91,15 @@ export const YouTubeEmbed = memo(
       seekTo: (seconds: number) => command('seekTo', [Math.max(0, Math.floor(seconds)), true]),
       play: () => command('playVideo'),
       pause: () => command('pauseVideo'),
+      // With controls=0 the embed has no fullscreen button of its
+      // own; fullscreen the iframe element itself instead (the
+      // video fills the screen, still chromeless).
+      goFullscreen: () => {
+        const el = frameRef.current as unknown as HTMLElement | null;
+        if (el && typeof el.requestFullscreen === 'function') {
+          void el.requestFullscreen().catch(() => undefined);
+        }
+      },
     }));
 
     useEffect(() => {
@@ -81,7 +111,7 @@ export const YouTubeEmbed = memo(
         // onReady lifted every player's facade.
         if (!frameRef.current?.contentWindow || event.source !== frameRef.current.contentWindow) return;
         if (typeof event.data !== 'string') return;
-        let parsed: { event?: string; info?: { currentTime?: number } };
+        let parsed: { event?: string; info?: { currentTime?: number; playerState?: number } };
         try {
           parsed = JSON.parse(event.data) as typeof parsed;
         } catch {
@@ -91,12 +121,13 @@ export const YouTubeEmbed = memo(
           setReadyVideoId(videoIdRef.current);
           callbacks.current.onReady?.();
         }
-        if (
-          parsed.event === 'infoDelivery' &&
-          parsed.info &&
-          typeof parsed.info.currentTime === 'number'
-        ) {
-          callbacks.current.onTimeUpdate?.(parsed.info.currentTime);
+        if (parsed.event === 'infoDelivery' && parsed.info) {
+          if (typeof parsed.info.currentTime === 'number') {
+            callbacks.current.onTimeUpdate?.(parsed.info.currentTime);
+          }
+          if (typeof parsed.info.playerState === 'number') {
+            callbacks.current.onPlayingChange?.(parsed.info.playerState === 1);
+          }
         }
       };
       window.addEventListener('message', onMessage);
@@ -106,7 +137,8 @@ export const YouTubeEmbed = memo(
     const src =
       `https://www.youtube.com/embed/${encodeURIComponent(youtubeVideoId)}` +
       `?start=${initialStartSeconds}` +
-      `&autoplay=${autoplay ? 1 : 0}&rel=0&enablejsapi=1&playsinline=1`;
+      `&autoplay=${autoplay ? 1 : 0}&rel=0&enablejsapi=1&playsinline=1` +
+      (initialHideControls ? '&controls=0' : '');
 
     return (
       <View style={styles.wrap}>
