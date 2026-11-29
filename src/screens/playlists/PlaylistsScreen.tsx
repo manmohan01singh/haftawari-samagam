@@ -24,10 +24,10 @@ import { ROW_LIST_PERF } from '../../lib/listPerf';
 type Props = NativeStackScreenProps<LibraryRootStackParamList, 'Playlists'>;
 
 /**
- * All playlists — the signed-in user's own playlists first, then every
- * public playlist, each with its real item count and cover. Signed-in
+ * Your playlists — only the signed-in user's own, each with its real
+ * item count and cover (owner-only, user rule 29 Nov 2026). Signed-in
  * users can create a playlist from here; tapping a row opens its
- * detail screen. Signed-out users see the public list only.
+ * detail screen. Signed-out users see a sign-in prompt only — playlists are owner-only (user rule, 29 Nov 2026).
  */
 export function PlaylistsScreen({ navigation }: Props) {
   const { colors } = useTheme();
@@ -112,7 +112,7 @@ export function PlaylistsScreen({ navigation }: Props) {
             // Guests get the same "+" — it routes to sign-in, so the
             // create path is visible instead of absent (mobile sweep
             // round 6, 28 Nov 2026: guests saw no create control at
-            // all while public playlists were listed).
+            // all while playlists were listed).
             onPress={() => (user ? setCreateOpen(true) : navigation.navigate('SignIn'))}
             hitSlop={10}
             accessibilityLabel={user ? 'Create a new playlist' : 'Sign in to create a playlist'}
@@ -157,7 +157,7 @@ export function PlaylistsScreen({ navigation }: Props) {
               message={
                 user
                   ? 'Create your first playlist to group samagams together.'
-                  : 'There are no public playlists yet. Sign in to create your own.'
+                  : 'Sign in to see your playlists — playlists are private to you.'
               }
               actionLabel={user ? 'Create a playlist' : 'Sign in'}
               onAction={user ? () => setCreateOpen(true) : () => navigation.navigate('SignIn')}

@@ -3,8 +3,12 @@
  *
  * Every function runs against the LIVE Supabase backend with the anon
  * key; Row Level Security is the enforcement (history/saves are
- * owner-only, playlist writes are owner-or-admin, public playlists are
- * readable by everyone). No function invents or seeds data.
+ * owner-only, playlist writes are owner-or-admin). Playlists are
+ * additionally OWNER-ONLY at this layer (user rule, 29 Nov 2026):
+ * the app never lists or opens another user's playlist, even though
+ * the playlists_select RLS policy still lets anyone read a public
+ * one — tightening that policy needs a migration, flagged to the
+ * user, not yet applied. No function invents or seeds data.
  */
 import { requireSupabase } from '../../lib/supabase';
 import { isUuid } from '../../lib/uuid';
@@ -231,36 +235,24 @@ export async function removeSavedVideo(userId: string, videoId: string): Promise
 // ── Playlists ────────────────────────────────────────────────────────
 
 /**
- * Playlists for the library: the user's own (any visibility) plus all
- * public ones, own first then newest. Aggregates (item count, cover
+ * Playlists for the library: ONLY the signed-in user's own, newest
+ * first (user rule, 29 Nov 2026 — "bilkul nahi": a playlist must
+ * never be listed to any other user, whatever its Public/Private
+ * flag says; the flag records only the owner's sharing intent).
+ * Guests get an empty list. Aggregates (item count, cover
  * thumbnail) are computed from real playlist_items rows.
  */
 export async function fetchPlaylistSummaries(userId: string | null): Promise<PlaylistSummary[]> {
+  if (!userId) return [];
   const client = requireSupabase();
-  const lists = new Map<string, Playlist>();
+  const { data, error } = await client
+    .from('playlists')
+    .select('*')
+    .eq('created_by', userId)
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
 
-  if (userId) {
-    const { data, error } = await client
-      .from('playlists')
-      .select('*')
-      .eq('created_by', userId)
-      .order('created_at', { ascending: false });
-    if (error) throw new Error(error.message);
-    for (const p of (data ?? []) as Playlist[]) lists.set(p.id, p);
-  }
-  {
-    const { data, error } = await client
-      .from('playlists')
-      .select('*')
-      .eq('is_public', true)
-      .order('created_at', { ascending: false });
-    if (error) throw new Error(error.message);
-    for (const p of (data ?? []) as Playlist[]) {
-      if (!lists.has(p.id)) lists.set(p.id, p);
-    }
-  }
-
-  const playlists = [...lists.values()];
+  const playlists = (data ?? []) as Playlist[];
   if (playlists.length === 0) return [];
 
   const ids = playlists.map((p) => p.id);
@@ -319,7 +311,10 @@ export async function deletePlaylist(playlistId: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
-export async function fetchPlaylistDetail(playlistId: string): Promise<PlaylistDetail | null> {
+export async function fetchPlaylistDetail(
+  playlistId: string,
+  userId: string | null,
+): Promise<PlaylistDetail | null> {
   // A malformed id is not a playlist: return null (friendly "not found")
   // instead of letting PostgREST's raw uuid-syntax error reach the UI.
   if (!isUuid(playlistId)) return null;
@@ -331,6 +326,10 @@ export async function fetchPlaylistDetail(playlistId: string): Promise<PlaylistD
     .maybeSingle();
   if (error) throw new Error(error.message);
   if (!playlist) return null;
+  // Owner-only (user rule, 29 Nov 2026): a playlist that belongs to
+  // someone else is "not found" for this viewer — even via a shared
+  // link, and even when its flag says Public.
+  if (!userId || (playlist as Playlist).created_by !== userId) return null;
 
   const { data: itemData, error: itemsError } = await client
     .from('playlist_items')

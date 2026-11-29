@@ -36,7 +36,7 @@ export function PlaylistScreen({ navigation, route }: Props) {
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { playlistId } = route.params;
   const { user } = useCurrentUser();
-  const detailState = usePlaylistDetail(playlistId);
+  const detailState = usePlaylistDetail(playlistId, user?.id ?? null);
   // Web pull-to-refresh (deepest-audit fix): RefreshControl is a
   // no-op stub in the PWA — Library already wires this hook;
   // these list screens only had the native control, so PWA
@@ -188,7 +188,7 @@ export function PlaylistScreen({ navigation, route }: Props) {
       ) : detailState.notFound || !detail ? (
         <ScreenMessage
           title="Playlist not available"
-          message="This playlist doesn't exist, or it is private and not shared with you."
+          message="This playlist doesn't exist, or it belongs to another member — playlists are private to their owner."
           actionLabel="Go back"
           onAction={() => goBackOrTab(navigation, 'Library')}
         />

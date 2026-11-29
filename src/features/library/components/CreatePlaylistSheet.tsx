@@ -28,13 +28,13 @@ export function CreatePlaylistSheet({ visible, onCreate, onClose }: CreatePlayli
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [title, setTitle] = useState('');
-  const [isPublic, setIsPublic] = useState(true);
+  const [isPublic, setIsPublic] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const reset = () => {
     setTitle('');
-    setIsPublic(true);
+    setIsPublic(false);
     setBusy(false);
     setError(null);
   };

@@ -156,7 +156,7 @@ export function usePlaylistSummaries(userId: string | null): ListResource<Playli
   );
 }
 
-export function usePlaylistDetail(playlistId: string | null): {
+export function usePlaylistDetail(playlistId: string | null, userId: string | null): {
   detail: PlaylistDetail | null;
   loading: boolean;
   refreshing: boolean;
@@ -181,7 +181,7 @@ export function usePlaylistDetail(playlistId: string | null): {
       }
       if (mode === 'refresh') setRefreshing(true);
       else setLoading(true);
-      fetchPlaylistDetail(playlistId)
+      fetchPlaylistDetail(playlistId, userId)
         .then((d) => {
           setDetail(d);
           setNotFound(d === null);
@@ -193,7 +193,7 @@ export function usePlaylistDetail(playlistId: string | null): {
           setRefreshing(false);
         });
     },
-    [playlistId],
+    [playlistId, userId],
   );
 
   useEffect(() => {

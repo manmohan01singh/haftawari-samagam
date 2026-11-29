@@ -61,7 +61,7 @@ const HISTORY_CARD_WIDTH = Math.round(Dimensions.get('window').width * 0.36);
  * block, History shelf, Library chips, then stacked rows for the
  * user's playlists and saved recordings. EVERY section is real data
  * from the live backend (watch_history, saved_videos, playlists);
- * signed-out visitors see public playlists plus honest sign-in
+ * signed-out visitors see honest sign-in prompts (playlists are owner-only)
  * prompts — never fabricated rows. (The reference's Downloads/Liked
  * rows have no equivalent in this app's data model and are not
  * imitated.)
@@ -712,7 +712,7 @@ export function LibraryScreen({ navigation }: Props) {
                   ? 'Playlists could not be loaded — use Retry above.'
                   : user
                     ? 'No playlists yet.'
-                    : 'No public playlists yet.'}
+                    : 'Sign in to see your playlists.'}
               </Text>
             )
           ) : null}
