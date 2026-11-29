@@ -36,11 +36,24 @@ import React, {
 } from 'react';
 import { useColorScheme } from 'react-native';
 
-import { darkColors, lightColors, type ThemeColors } from './tokens';
+import { creamColors, darkColors, lightColors, type ThemeColors } from './tokens';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
 export const THEME_PREFERENCE_KEY = 'hs.appearance.theme.v1';
+
+/**
+ * The dual-UI mode (Phase 5, user order 29 Nov 2026): 'youtube' is
+ * the classic YouTube-parity interface (light/dark palettes above);
+ * 'advanced' is the warm cream next-level interface (creamColors).
+ * Persisted beside the theme preference; the Settings "Advanced
+ * UI" switch flips it. The cream interface carries its own palette,
+ * so while it is on, the light/dark preference is dormant (it still
+ * applies the moment the user switches back).
+ */
+export type UiMode = 'youtube' | 'advanced';
+
+export const UI_MODE_KEY = 'hs.appearance.uimode.v1';
 
 export interface ThemeContextValue {
   /** The resolved palette for the current preference + OS scheme. */
@@ -50,6 +63,9 @@ export interface ThemeContextValue {
   setPreference: (preference: ThemePreference) => void;
   /** True when the resolved palette is the dark one. */
   isDark: boolean;
+  /** The dual-UI mode (Phase 5). */
+  uiMode: UiMode;
+  setUiMode: (mode: UiMode) => void;
 }
 
 const defaultValue: ThemeContextValue = {
@@ -57,6 +73,8 @@ const defaultValue: ThemeContextValue = {
   preference: 'system',
   setPreference: () => undefined,
   isDark: false,
+  uiMode: 'youtube',
+  setUiMode: () => undefined,
 };
 
 export const ThemeContext = createContext<ThemeContextValue>(defaultValue);
@@ -65,9 +83,14 @@ function isThemePreference(value: string | null): value is ThemePreference {
   return value === 'system' || value === 'light' || value === 'dark';
 }
 
+function isUiMode(value: string | null): value is UiMode {
+  return value === 'youtube' || value === 'advanced';
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const systemScheme = useColorScheme();
   const [preference, setPreferenceState] = useState<ThemePreference>('system');
+  const [uiMode, setUiModeState] = useState<UiMode>('youtube');
 
   // Load the persisted theme choice once. Until this resolves the
   // provider renders with the default (system), which matches a
@@ -88,15 +111,39 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  // Same one-shot load for the dual-UI mode (Phase 5).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const storedMode = await AsyncStorage.getItem(UI_MODE_KEY);
+        if (cancelled) return;
+        if (isUiMode(storedMode)) setUiModeState(storedMode);
+      } catch {
+        // Storage unavailable — keep the classic interface.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const setPreference = useCallback((next: ThemePreference) => {
     setPreferenceState(next);
     AsyncStorage.setItem(THEME_PREFERENCE_KEY, next).catch(() => undefined);
   }, []);
 
-  const isDark =
+  const setUiMode = useCallback((next: UiMode) => {
+    setUiModeState(next);
+    AsyncStorage.setItem(UI_MODE_KEY, next).catch(() => undefined);
+  }, []);
+
+  const schemeDark =
     preference === 'dark' ||
     (preference === 'system' && systemScheme === 'dark');
-  const colors = isDark ? darkColors : lightColors;
+  const advanced = uiMode === 'advanced';
+  const isDark = advanced ? false : schemeDark;
+  const colors = advanced ? creamColors : schemeDark ? darkColors : lightColors;
 
   const value = useMemo<ThemeContextValue>(
     () => ({
@@ -104,8 +151,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       preference,
       setPreference,
       isDark,
+      uiMode,
+      setUiMode,
     }),
-    [colors, preference, setPreference, isDark],
+    [colors, preference, setPreference, isDark, uiMode, setUiMode],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

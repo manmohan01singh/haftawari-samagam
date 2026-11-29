@@ -88,7 +88,7 @@ const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
 export function SettingsScreen({ navigation }: Props) {
   const { user, profile, isAdmin, signOut } = useAuth();
   const { toast, showToast } = useToast();
-  const { colors, preference, setPreference } = useTheme();
+  const { colors, preference, setPreference, uiMode, setUiMode } = useTheme();
   const dockInset = useDockInset();
   const autoplay = usePreferencesStore((s) => s.autoplay);
   const setAutoplay = usePreferencesStore((s) => s.setAutoplay);
@@ -247,6 +247,24 @@ export function SettingsScreen({ navigation }: Props) {
         </Pressable>
 
         <Text style={styles.sectionLabel}>Appearance</Text>
+        {/* Dual UI (Phase 5, user order 29 Nov 2026): the Settings
+            toggle between the classic YouTube-style interface and
+            the Advanced cream interface. The whole app re-palettes
+            from the theme provider the moment this flips. */}
+        <View style={styles.row}>
+          <MaterialIcons name="palette" size={24} color={colors.text} />
+          <View style={styles.profileLines}>
+            <Text style={styles.rowText}>Advanced UI</Text>
+            <Text style={styles.profileMeta}>
+              Cream next-level interface — off keeps the classic YouTube-style look
+            </Text>
+          </View>
+          <Switch
+            value={uiMode === 'advanced'}
+            onValueChange={(on) => setUiMode(on ? 'advanced' : 'youtube')}
+            accessibilityLabel="Advanced UI"
+          />
+        </View>
         <Pressable
           style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
           onPress={() => setThemeOpen((open) => !open)}

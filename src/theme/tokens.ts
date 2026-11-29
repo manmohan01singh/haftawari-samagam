@@ -178,6 +178,40 @@ export const darkColors: ThemeColors = {
 };
 
 /**
+ * The ADVANCED UI palette (Phase 5, user order 29 Nov 2026): the
+ * warm cream interface that pairs with the Settings "Advanced UI"
+ * toggle. The classic interface keeps lightColors/darkColors
+ * untouched (YouTube parity); this palette only takes over when
+ * the user switches the Advanced UI on. Warm paper tones, deep
+ * brown ink, gold-leaning link colour; the live accent stays the
+ * same truthful red.
+ */
+export const creamColors: ThemeColors = {
+  background: '#FAF5EA',
+  surface: '#FFFDF6',
+  surfaceVariant: '#F0E7D3',
+  text: '#2A2019',
+  textSecondary: '#7C6C58',
+  border: '#E6DAC3',
+  accent: '#E8112D',
+  onAccent: '#FFFFFF',
+  subscribeBackground: '#2A2019',
+  subscribeText: '#FFF6E5',
+  selectedChipBackground: '#2A2019',
+  selectedChipText: '#FFF6E5',
+  playerBackground: '#000000',
+  searchTint: '#F2E8D5',
+  secondaryTabSelectedBg: '#F6DFC0',
+  pageGround: '#F4EDDD',
+  headerBlockBackground: 'rgba(250,245,234,0.9)',
+  danger: '#93392F',
+  dangerSurface: '#F9E9E1',
+  success: '#2F6B33',
+  linkBlue: '#8A5A13',
+  undoLink: '#FFD9A3',
+};
+
+/**
  * Tokens proven by the native Android app screenshots
  * (docs/reference/REFERENCE_UI.md, screenshots 01–07). App only —
  * the PWA keeps the mobile-web values in `layout`/`radii` above.
@@ -268,4 +302,5 @@ export const theme = {
   nativeApp,
   light: lightColors,
   dark: darkColors,
+  cream: creamColors,
 } as const;
