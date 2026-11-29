@@ -504,6 +504,38 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     }
   }, [status, itemKey, sessionId]);
 
+  // → LIVE presentation repair (user screenshot, 29 Nov 2026: a
+  // NOW PLAYING session showed the embed's native seek bar and
+  // its total duration, "1:45:36 / 3:00:35"). The surface-open
+  // effect above TRUSTS an already-held item for this session —
+  // a dock return, or a dock restored from storage on a fresh
+  // page load — and never re-opens it, so an item whose
+  // presentation flags are stale (a persisted dock written by an
+  // older build, an item opened before the status settled) kept
+  // controls=1 for the whole watch: the embed freezes
+  // hideControls into its src at mount and nothing remounted it.
+  // When the session IS live and the held item does not say so,
+  // patch the presentation and bump the epoch — the same one
+  // deliberate remount the flip above uses — landing at the
+  // current live offset. This also covers a page held open across
+  // the upcoming→live flip whenever an item already exists; a
+  // fresh open needs no repair (the open effect sets the flags
+  // itself) and a correctly-flagged item is left untouched, so
+  // dock/expand stay remount-free exactly as before.
+  useEffect(() => {
+    if (!itemKey) return;
+    if (status !== 'now_playing') return;
+    const st = usePlaybackStore.getState();
+    if (st.item?.key !== itemKey || st.item?.sessionId !== sessionId) return;
+    if (st.item.sessionLive && st.item.hideControls) return;
+    st.updateItem({
+      sessionLive: true,
+      hideControls: true,
+      startSeconds: offsetRef.current,
+      playerEpoch: (st.item.playerEpoch ?? 0) + 1,
+    });
+  }, [status, itemKey, sessionId]);
+
   // Slot measurement (mirrors WatchScreen): the host positions
   // its player exactly over this screen's player box.
   const measureSlot = useCallback(() => {
