@@ -27,7 +27,7 @@ export function ChipsRow({ chips, selected, onSelect }: ChipsRowProps) {
           <Pressable
             key={chip}
             onPress={() => onSelect?.(chip)}
-            hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
             style={[styles.chip, isSelected && styles.chipSelected]}
             accessibilityRole="button"
             accessibilityState={{ selected: isSelected }}

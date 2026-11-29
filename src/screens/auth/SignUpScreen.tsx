@@ -40,6 +40,12 @@ export function SignUpScreen({ navigation }: Props) {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  // The confirm field gets its OWN visibility toggle (deepest-audit
+  // fix): it used to inherit the password field's toggle, so there
+  // was no way to check just the retyped password.
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resent, setResent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
@@ -114,12 +120,34 @@ export function SignUpScreen({ navigation }: Props) {
     }
   };
 
+  // Resend from the confirmation state itself (deepest-audit fix):
+  // a lost confirmation email used to dead-end here — the only
+  // resend lived on Sign In after a failed sign-in attempt.
+  const resendConfirmation = async () => {
+    if (!supabase || resending) return;
+    setResending(true);
+    setError(null);
+    try {
+      const { error: resendError } = await supabase.auth.resend({
+        type: 'signup',
+        email: email.trim().toLowerCase(),
+        options: { emailRedirectTo: authRedirectUrl() },
+      });
+      if (resendError) setError(friendlyAuthError(resendError).message);
+      else setResent(true);
+    } catch (e) {
+      setError(friendlyAuthError(e).message);
+    } finally {
+      setResending(false);
+    }
+  };
+
   return (
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
       <View style={styles.topRow}>
         <Pressable onPress={() => goBackOrTab(navigation, 'Library')} hitSlop={10} accessibilityLabel="Back">
           <MaterialIcons name="arrow-back" size={24} color={colors.text} />
@@ -152,6 +180,25 @@ export function SignUpScreen({ navigation }: Props) {
           <Pressable style={styles.primaryButton} onPress={() => navigation.replace('SignIn')}>
             <Text style={styles.primaryButtonText}>Go to Sign In</Text>
           </Pressable>
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+          <Pressable
+            style={styles.switchRow}
+            onPress={() => void resendConfirmation()}
+            disabled={resending}
+            accessibilityRole="button"
+          >
+            <Text style={styles.switchText}>
+              {resent ? (
+                <>Confirmation email sent again — check your inbox.</>
+              ) : resending ? (
+                <>Sending…</>
+              ) : (
+                <>
+                  Didn&rsquo;t get it? <Text style={styles.switchStrong}>Resend confirmation email</Text>
+                </>
+              )}
+            </Text>
+          </Pressable>
         </View>
       ) : (
         <>
@@ -169,6 +216,7 @@ export function SignUpScreen({ navigation }: Props) {
             onSubmitEditing={() => emailRef.current?.focus()}
             value={displayName}
             onChangeText={setDisplayName}
+            accessibilityLabel="Display name (optional)"
           />
           <Text style={styles.label}>Email</Text>
           <TextInput
@@ -184,6 +232,7 @@ export function SignUpScreen({ navigation }: Props) {
             onSubmitEditing={() => passwordRef.current?.focus()}
             value={email}
             onChangeText={setEmail}
+            accessibilityLabel="Email"
           />
           {email && !emailValid ? (
             <Text style={styles.fieldError}>Enter a complete email address (with @ and a domain).</Text>
@@ -204,6 +253,7 @@ export function SignUpScreen({ navigation }: Props) {
                 if (formValid && !busy) void submit();
               }}
               secureTextEntry={!showPassword}
+              accessibilityLabel="Password"
               value={password}
               onChangeText={setPassword}
             />
@@ -225,22 +275,37 @@ export function SignUpScreen({ navigation }: Props) {
             <Text style={styles.fieldError}>Password is too short — at least 8 characters are required.</Text>
           ) : null}
           <Text style={styles.label}>Confirm password</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Type the same password again"
-            placeholderTextColor={colors.textSecondary}
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoComplete="new-password"
-            textContentType="newPassword"
-            returnKeyType="done"
-            onSubmitEditing={() => {
-              if (formValid && !busy) void submit();
-            }}
-            secureTextEntry={!showPassword}
-            value={confirmPassword}
-            onChangeText={setConfirmPassword}
-          />
+          <View style={styles.passwordRow}>
+            <TextInput
+              style={styles.passwordInput}
+              placeholder="Type the same password again"
+              placeholderTextColor={colors.textSecondary}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="new-password"
+              textContentType="newPassword"
+              returnKeyType="done"
+              onSubmitEditing={() => {
+                if (formValid && !busy) void submit();
+              }}
+              secureTextEntry={!showConfirmPassword}
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+              accessibilityLabel="Confirm password"
+            />
+            <Pressable
+              onPress={() => setShowConfirmPassword((v) => !v)}
+              hitSlop={12}
+              accessibilityRole="button"
+              accessibilityLabel={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+            >
+              <MaterialIcons
+                name={showConfirmPassword ? 'visibility-off' : 'visibility'}
+                size={22}
+                color={colors.textSecondary}
+              />
+            </Pressable>
+          </View>
           {confirmPassword && !confirmValid ? (
             <Text style={styles.fieldError}>The two passwords do not match yet.</Text>
           ) : null}
@@ -289,6 +354,7 @@ export function SignUpScreen({ navigation }: Props) {
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.xl, width: '100%', maxWidth: 480, alignSelf: 'center' },
+  scrollContent: { paddingBottom: spacing.xxl },
   topRow: { paddingTop: spacing.xl, marginBottom: spacing.lg, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   brand: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xxl },
   playMark: {

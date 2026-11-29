@@ -72,11 +72,17 @@ export function CreatePlaylistSheet({ visible, onCreate, onClose }: CreatePlayli
           <View style={styles.sheet}>
             <View style={styles.handle} />
             <Text style={styles.heading}>New playlist</Text>
+            {/* Visible field label + a11y label (deepest-audit fix):
+                the input was placeholder-only, so the field lost its
+                name the moment typing started and screen readers got
+                no label at all. */}
+            <Text style={styles.fieldLabel}>Title</Text>
             <TextInput
               style={styles.input}
               value={title}
               onChangeText={setTitle}
               placeholder="Playlist title"
+              accessibilityLabel="Playlist title"
               placeholderTextColor={colors.textSecondary}
               maxLength={120}
               autoFocus
@@ -149,6 +155,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     marginBottom: spacing.lg,
   },
   heading: { fontSize: 18, fontWeight: '700', color: colors.text, marginBottom: spacing.md },
+  fieldLabel: { fontSize: 13, fontWeight: '600', color: colors.textSecondary, marginBottom: spacing.xs },
   input: {
     borderWidth: 1,
     borderColor: colors.border,

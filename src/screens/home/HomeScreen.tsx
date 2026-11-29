@@ -746,7 +746,13 @@ export function HomeScreen({ navigation }: Props) {
   // views. One batched videos.list call per 50 ids fills the real
   // counts; ids already fetched (or in flight) are never re-asked.
   const [statsMap, setStatsMap] = useState<Map<string, number>>(new Map());
+  // Bounded (deepest-audit fix): this Set used to grow for the whole
+  // screen life — every video ever scrolled past stayed in it. Sets
+  // iterate in insertion order, so past the cap the OLDEST ids are
+  // evicted; an evicted id may be re-asked once if it scrolls back,
+  // which is one batched call, not a leak.
   const statsAskedRef = useRef(new Set<string>());
+  const STATS_ASKED_CAP = 2000;
   const cardDataByKey = useMemo(() => {
     const map = new Map<string, CardVideoData>();
     for (const item of items) {
@@ -783,6 +789,15 @@ export function HomeScreen({ navigation }: Props) {
             : null;
       if (id && !statsAskedRef.current.has(id)) {
         statsAskedRef.current.add(id);
+        if (statsAskedRef.current.size > STATS_ASKED_CAP) {
+          // Evict the oldest ~quarter so the cap is not re-hit on
+          // every subsequent card.
+          let evict = Math.floor(STATS_ASKED_CAP / 4);
+          for (const oldest of statsAskedRef.current) {
+            if (evict-- <= 0) break;
+            statsAskedRef.current.delete(oldest);
+          }
+        }
         missing.push(id);
       }
     }
@@ -1126,6 +1141,18 @@ export function HomeScreen({ navigation }: Props) {
           <Text style={styles.loadingCaption}>Gathering the sangat…</Text>
           <SkeletonCard variant="feed" />
           <SkeletonCard variant="feed" />
+          {/* Sessions-strip placeholder (deepest-audit fix): the
+              loaded feed inserts the Samagam Sessions strip after
+              the SECOND card — with no placeholder here the third
+              card jumped down by the strip's height when data
+              landed. Same geometry as styles.sessionsRow. */}
+          <View style={styles.skelStrip} accessibilityElementsHidden>
+            <View style={styles.skelStripIcon} />
+            <View style={{ flex: 1 }}>
+              <View style={[styles.skelStripLine, { width: '42%' }]} />
+              <View style={[styles.skelStripLine, { width: '63%', marginTop: 5 }]} />
+            </View>
+          </View>
           <SkeletonCard variant="feed" />
         </View>
       ) : items.length === 0 ? (
@@ -1270,5 +1297,14 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: 28,
     paddingBottom: 20,
   },
+  skelStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+  },
+  skelStripIcon: { width: 24, height: 24, borderRadius: 6, backgroundColor: colors.surfaceVariant },
+  skelStripLine: { height: 13, borderRadius: 4, backgroundColor: colors.surfaceVariant },
   pressed: { opacity: 0.85 },
 });

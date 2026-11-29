@@ -163,7 +163,19 @@ export function SettingsScreen({ navigation }: Props) {
 
       <ScrollView contentContainerStyle={[styles.content, dockInset ? { paddingBottom: dockInset + spacing.xxl } : null]}>
         <Text style={styles.sectionLabel}>Account</Text>
-        {user ? (
+        {user && !profile ? (
+          // Profile still loading (deepest-audit fix): the row used
+          // to flash the fake name "Sangat member" with an "S"
+          // initial until the profile row landed. Mirror the real
+          // row's geometry with skeleton blocks instead.
+          <View style={styles.profileRow} accessibilityLabel="Loading account">
+            <View style={[styles.avatar, { backgroundColor: colors.surfaceVariant }]} />
+            <View style={styles.profileLines}>
+              <View style={{ width: 130, height: 15, borderRadius: 4, backgroundColor: colors.surfaceVariant }} />
+              <View style={{ width: 180, height: 13, borderRadius: 4, backgroundColor: colors.surfaceVariant, marginTop: 6 }} />
+            </View>
+          </View>
+        ) : user ? (
           <Pressable
             style={({ pressed }) => [styles.profileRow, pressed && styles.rowPressed]}
             onPress={() => navigation.navigate('Account')}

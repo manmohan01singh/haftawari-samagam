@@ -52,13 +52,27 @@ export function SetNewPasswordScreen({ navigation }: Props) {
   // password stays in place) and clears the recovery gate;
   // RootNavigator sees the gate lift with no signed-in user after a
   // recovery gate and mounts the main stack on SignIn (see there).
+  const [leaving, setLeaving] = useState(false);
   const backToSignIn = async () => {
-    await signOut();
-    clearPasswordRecovery();
+    // Busy feedback (deepest-audit fix): this used to await signOut
+    // with no state at all — the tap looked dead and a second tap
+    // could race the first. Now it disables, says "Signing out…",
+    // and a failure lands in the form's error line.
+    if (leaving) return;
+    setLeaving(true);
+    setError(null);
+    try {
+      await signOut();
+      clearPasswordRecovery();
+    } catch (e) {
+      setError(friendlyAuthError(e).message);
+      setLeaving(false);
+    }
   };
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
@@ -91,7 +105,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
         <View style={styles.brand}>
           <View style={styles.playMark}>
             <MaterialIcons name="play-arrow" size={18} color="#FFFFFF" />
@@ -144,6 +158,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
                 returnKeyType="next"
                 onSubmitEditing={() => confirmRef.current?.focus()}
                 secureTextEntry={!showPassword}
+                accessibilityLabel="New password"
                 value={password}
                 onChangeText={setPassword}
               />
@@ -164,21 +179,36 @@ export function SetNewPasswordScreen({ navigation }: Props) {
               <Text style={styles.fieldError}>Password is too short — at least 8 characters are required.</Text>
             ) : null}
             <Text style={styles.label}>Confirm new password</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Type the same password again"
-              placeholderTextColor={colors.textSecondary}
-              autoCapitalize="none"
-              autoCorrect={false}
-              ref={confirmRef}
-              autoComplete="new-password"
-              textContentType="newPassword"
-              returnKeyType="done"
-              onSubmitEditing={() => void submit()}
-              secureTextEntry={!showPassword}
-              value={confirm}
-              onChangeText={setConfirm}
-            />
+            <View style={styles.passwordRow}>
+              <TextInput
+                style={styles.passwordInput}
+                placeholder="Type the same password again"
+                placeholderTextColor={colors.textSecondary}
+                autoCapitalize="none"
+                autoCorrect={false}
+                ref={confirmRef}
+                autoComplete="new-password"
+                textContentType="newPassword"
+                returnKeyType="done"
+                onSubmitEditing={() => void submit()}
+                secureTextEntry={!showConfirmPassword}
+                value={confirm}
+                onChangeText={setConfirm}
+                accessibilityLabel="Confirm new password"
+              />
+              <Pressable
+                onPress={() => setShowConfirmPassword((v) => !v)}
+                hitSlop={12}
+                accessibilityRole="button"
+                accessibilityLabel={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+              >
+                <MaterialIcons
+                  name={showConfirmPassword ? 'visibility-off' : 'visibility'}
+                  size={22}
+                  color={colors.textSecondary}
+                />
+              </Pressable>
+            </View>
             {confirm && confirm !== password ? (
               <Text style={styles.fieldError}>The two passwords do not match yet.</Text>
             ) : null}
@@ -208,10 +238,12 @@ export function SetNewPasswordScreen({ navigation }: Props) {
             <Pressable
               onPress={() => void backToSignIn()}
               style={styles.switchRow}
+              disabled={leaving}
               accessibilityRole="button"
               accessibilityLabel="Back to sign in"
+              accessibilityState={{ disabled: leaving, busy: leaving }}
             >
-              <Text style={styles.switchStrong}>Back to sign in</Text>
+              <Text style={styles.switchStrong}>{leaving ? 'Signing out…' : 'Back to sign in'}</Text>
             </Pressable>
           </>
         )}
@@ -222,6 +254,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.xl, width: '100%', maxWidth: 480, alignSelf: 'center' },
+  scrollContent: { paddingBottom: spacing.xxl },
   brand: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xxl, paddingTop: spacing.xl },
   playMark: {
     width: 34,

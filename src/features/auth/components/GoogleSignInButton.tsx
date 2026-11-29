@@ -96,6 +96,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radii.pill,
+    // minHeight 48 (deepest-audit fix): matches the app-wide button
+    // floor so the Google button is the same target size as the
+    // primary buttons it sits beside.
+    minHeight: 48,
     paddingVertical: 12,
     paddingHorizontal: spacing.lg,
     gap: spacing.md,

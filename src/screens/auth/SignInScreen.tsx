@@ -159,7 +159,7 @@ export function SignInScreen({ navigation }: Props) {
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
       <View style={styles.topRow}>
         <Pressable onPress={() => goBackOrTab(navigation, 'Library')} hitSlop={10} accessibilityLabel="Back">
           <MaterialIcons name="arrow-back" size={24} color={colors.text} />
@@ -210,6 +210,7 @@ export function SignInScreen({ navigation }: Props) {
             keyboardType="email-address"
             returnKeyType="next"
             onSubmitEditing={() => passwordRef.current?.focus()}
+            accessibilityLabel="Email"
             value={email}
             onChangeText={setEmail}
           />
@@ -232,6 +233,7 @@ export function SignInScreen({ navigation }: Props) {
                 if (formValid && !busy) void submit();
               }}
               secureTextEntry={!showPassword}
+              accessibilityLabel="Password"
               value={password}
               onChangeText={setPassword}
             />
@@ -309,6 +311,7 @@ export function SignInScreen({ navigation }: Props) {
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.xl, width: '100%', maxWidth: 480, alignSelf: 'center' },
+  scrollContent: { paddingBottom: spacing.xxl },
   topRow: { paddingTop: spacing.xl, marginBottom: spacing.lg, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   brand: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.xxl },
   playMark: {

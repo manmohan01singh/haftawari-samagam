@@ -150,10 +150,20 @@ export function AddToPlaylistSheet({ visible, userId, videoId, onClose, onChange
           {error ? <Text style={styles.error}>{error}</Text> : null}
 
           {loading ? (
+            // Skeleton rows mirror the real rows (deepest-audit fix):
+            // a 24px checkbox block + title/meta lines at the row's
+            // own padding — the old 44px flat bars were ~18px short
+            // and the list visibly grew when data landed.
             <View style={styles.loadingBox} accessibilityLabel="Loading your playlists">
-              <View style={styles.skeletonRow} />
-              <View style={styles.skeletonRow} />
-              <View style={styles.skeletonRow} />
+              {[0, 1, 2].map((i) => (
+                <View key={i} style={styles.skeletonRow}>
+                  <View style={styles.skeletonCheck} />
+                  <View style={styles.rowLines}>
+                    <View style={[styles.skeletonLine, { width: '55%' }]} />
+                    <View style={[styles.skeletonLine, { width: '35%', height: 11, marginTop: 5 }]} />
+                  </View>
+                </View>
+              ))}
             </View>
           ) : rows.length === 0 ? (
             <Text style={styles.emptyText}>You have no playlists yet. Create one above.</Text>
@@ -165,11 +175,15 @@ export function AddToPlaylistSheet({ visible, userId, videoId, onClose, onChange
               style={styles.list}
               renderItem={({ item }) => (
                 <Pressable
-                  style={styles.row}
+                  // While ANY toggle is in flight every row is
+                  // disabled AND the non-busy rows dim (deepest-audit
+                  // fix): before, the guard blocked taps silently and
+                  // the sheet looked frozen/broken.
+                  style={[styles.row, busyId !== null && busyId !== item.playlist.id && styles.rowDimmed]}
                   onPress={() => toggle(item)}
-                  disabled={busyId === item.playlist.id}
+                  disabled={busyId !== null}
                   accessibilityRole="checkbox"
-                  accessibilityState={{ checked: item.containsVideo }}
+                  accessibilityState={{ checked: item.containsVideo, disabled: busyId !== null }}
                 >
                   <MaterialIcons
                     name={item.containsVideo ? 'check-box' : 'check-box-outline-blank'}
@@ -241,12 +255,16 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   newText: { fontSize: 15, fontWeight: '500', color: colors.text },
   error: { color: colors.danger, fontSize: 13, marginTop: spacing.sm },
-  loadingBox: { paddingVertical: spacing.lg, gap: spacing.md },
+  loadingBox: { paddingVertical: spacing.sm },
   skeletonRow: {
-    height: 44,
-    borderRadius: radii.card,
-    backgroundColor: colors.surfaceVariant,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingVertical: spacing.md,
   },
+  skeletonCheck: { width: 24, height: 24, borderRadius: 4, backgroundColor: colors.surfaceVariant },
+  skeletonLine: { height: 13, borderRadius: 4, backgroundColor: colors.surfaceVariant },
+  rowDimmed: { opacity: 0.45 },
   emptyText: { fontSize: 14, color: colors.textSecondary, paddingVertical: spacing.lg },
   list: { flexGrow: 0 },
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingVertical: spacing.md },

@@ -36,6 +36,7 @@ import { resumeRatio } from '../../features/library/format';
 import type { HistoryItem, LikedItem, PlaylistSummary } from '../../features/library/types';
 import type { LibraryRootStackParamList } from '../../features/library/screenTypes';
 import { CreatePlaylistSheet } from '../../features/library/components/CreatePlaylistSheet';
+import { ConfirmModal } from '../../features/library/components/ConfirmModal';
 import { AvatarPickerSheet } from '../../components/avatar/AvatarPickerSheet';
 import { avatarById } from '../../config/avatars';
 import { useAvatarStore } from '../../features/avatar/avatarStore';
@@ -105,6 +106,15 @@ export function LibraryScreen({ navigation }: Props) {
   const avatarId = useAvatarStore((s) => s.avatarId);
   const selectedAvatar = avatarById(avatarId);
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
+  // History-shelf removal asks first (deepest-audit fix): the
+  // "more-horiz" button used to delete INSTANTLY — the icon
+  // promised a menu, the tap destroyed the entry. Both shelves
+  // (account + device-local) now route through one ConfirmModal.
+  const [pendingRemove, setPendingRemove] = useState<
+    | { source: 'account'; item: HistoryItem }
+    | { source: 'device'; youtubeVideoId: string; title: string }
+    | null
+  >(null);
   const reloadLocal = local.reload;
   const reloadHistory = history.reload;
   const reloadSaved = saved.reload;
@@ -205,7 +215,7 @@ export function LibraryScreen({ navigation }: Props) {
               {item.video.title}
             </Text>
             <Pressable
-              onPress={() => removeFromShelf(item)}
+              onPress={() => setPendingRemove({ source: 'account', item })}
               hitSlop={12}
               accessibilityRole="button"
               accessibilityLabel="Remove from history"
@@ -222,7 +232,7 @@ export function LibraryScreen({ navigation }: Props) {
         </View>
       );
     },
-    [openVideo, removeFromShelf, colors, styles],
+    [openVideo, colors, styles],
   );
 
   const displayName = profile?.display_name ?? null;
@@ -550,11 +560,13 @@ export function LibraryScreen({ navigation }: Props) {
                       {item.title}
                     </Text>
                     <Pressable
-                      onPress={() => {
-                        void removeLocalHistoryEntry(item.youtubeVideoId)
-                          .catch(() => undefined)
-                          .finally(() => local.reload());
-                      }}
+                      onPress={() =>
+                        setPendingRemove({
+                          source: 'device',
+                          youtubeVideoId: item.youtubeVideoId,
+                          title: item.title,
+                        })
+                      }
                       hitSlop={12}
                       accessibilityRole="button"
                       accessibilityLabel="Remove from device history"
@@ -790,6 +802,29 @@ export function LibraryScreen({ navigation }: Props) {
 
       <CreatePlaylistSheet visible={createOpen} onCreate={handleCreate} onClose={() => setCreateOpen(false)} />
       <AvatarPickerSheet visible={avatarPickerOpen} onClose={() => setAvatarPickerOpen(false)} />
+      <ConfirmModal
+        visible={pendingRemove !== null}
+        title="Remove from history?"
+        message={
+          pendingRemove?.source === 'account'
+            ? `“${pendingRemove.item.video.title}” will be removed from your watch history.`
+            : `“${pendingRemove?.title ?? ''}” will be removed from this device's history.`
+        }
+        confirmLabel="Remove"
+        onConfirm={() => {
+          const pending = pendingRemove;
+          setPendingRemove(null);
+          if (!pending) return;
+          if (pending.source === 'account') {
+            removeFromShelf(pending.item);
+          } else {
+            void removeLocalHistoryEntry(pending.youtubeVideoId)
+              .catch(() => undefined)
+              .finally(() => local.reload());
+          }
+        }}
+        onCancel={() => setPendingRemove(null)}
+      />
     </View>
   );
 }
