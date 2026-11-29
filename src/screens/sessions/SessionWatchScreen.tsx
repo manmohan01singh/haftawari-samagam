@@ -11,6 +11,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
   type GestureResponderEvent,
 } from 'react-native';
@@ -48,6 +49,7 @@ import {
   formatStartedAgo,
   formatStreamedAgo,
 } from '../../features/sessions/format';
+import { updateSessionTitle } from '../../features/admin/adminService';
 import { useServerClock } from '../../features/sessions/hooks/useServerClock';
 import { serverClock } from '../../features/sessions/serverClock';
 import {
@@ -136,7 +138,19 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // When the backend is not configured there is nothing to load.
   const [loading, setLoading] = useState(isSupabaseConfigured);
   const [error, setError] = useState<string | null>(null);
-  const [user, setUser] = useState<{ userId: string; displayName: string | null } | null>(null);
+  const [user, setUser] = useState<{
+    userId: string;
+    displayName: string | null;
+    isAdmin: boolean;
+  } | null>(null);
+  // Admin title edit (user, 29 Nov 2026): the title under the player
+  // must be changeable by the admin's own hand, right where it is
+  // read — not only buried in Admin → Sessions. Writes sessions.title
+  // via the same service the admin screen uses.
+  const [titleEditing, setTitleEditing] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [titleSaving, setTitleSaving] = useState(false);
+  const [titleError, setTitleError] = useState<string | null>(null);
   const [joined, setJoined] = useState(false);
   const [joinBusy, setJoinBusy] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -880,6 +894,22 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     );
   }
 
+  const onSaveTitle = async () => {
+    if (!user?.isAdmin || titleSaving) return;
+    setTitleSaving(true);
+    setTitleError(null);
+    try {
+      const next = titleDraft.trim() ? titleDraft.trim() : null;
+      await updateSessionTitle(session, next, user.userId);
+      setItem((prev) => (prev ? { ...prev, session: { ...prev.session, title: next } } : prev));
+      setTitleEditing(false);
+    } catch {
+      setTitleError('Title could not be saved. Try again.');
+    } finally {
+      setTitleSaving(false);
+    }
+  };
+
   const title = session.title?.trim() || video?.title?.trim() || 'Samagam';
   const thumbnailUrl =
     video?.thumbnail_url ??
@@ -1106,6 +1136,59 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             color={colors.textSecondary}
           />
         </Pressable>
+
+        {/* Admin-only: rename the session right here (user, 29 Nov
+            2026). Only the app's own title changes — the YouTube
+            overlay inside the player is YouTube's and cannot change. */}
+        {user?.isAdmin ? (
+          titleEditing ? (
+            <View style={styles.titleEditor}>
+              <TextInput
+                style={styles.titleInput}
+                value={titleDraft}
+                onChangeText={setTitleDraft}
+                placeholder="Session title (blank = recording title)"
+                placeholderTextColor={colors.textSecondary}
+                accessibilityLabel="Session title (blank = recording title)"
+              />
+              {titleError ? <Text style={styles.titleError}>{titleError}</Text> : null}
+              <View style={styles.titleEditorActions}>
+                <Pressable
+                  onPress={() => void onSaveTitle()}
+                  disabled={titleSaving}
+                  accessibilityRole="button"
+                  accessibilityLabel="Save title"
+                  style={styles.titleSaveBtn}
+                >
+                  <Text style={styles.titleSaveText}>{titleSaving ? 'Saving…' : 'Save title'}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setTitleEditing(false)}
+                  disabled={titleSaving}
+                  accessibilityRole="button"
+                  accessibilityLabel="Discard title edit"
+                  style={styles.titleDiscardBtn}
+                >
+                  <Text style={styles.titleDiscardText}>Discard</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <Pressable
+              onPress={() => {
+                setTitleDraft(session.title ?? '');
+                setTitleError(null);
+                setTitleEditing(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Edit title"
+              style={styles.editTitleRow}
+            >
+              <MaterialIcons name="edit" size={14} color={colors.textSecondary} />
+              <Text style={styles.editTitleText}>Edit title</Text>
+            </Pressable>
+          )
+        ) : null}
 
         {/* YouTube-live meta line: the red NOW PLAYING badge chip
             (SessionStatusBadge — red like YouTube's LIVE chip, words
@@ -1611,6 +1694,43 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   title: { ...typography.watchTitle, color: colors.text },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   titleText: { flex: 1 },
+  editTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    alignSelf: 'flex-start',
+    minHeight: 32,
+    paddingVertical: spacing.xs,
+  },
+  editTitleText: { ...typography.metadata, color: colors.textSecondary, fontWeight: '600' },
+  titleEditor: { gap: spacing.sm, paddingVertical: spacing.sm },
+  titleInput: {
+    ...typography.body,
+    color: colors.text,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  titleError: { ...typography.metadata, color: colors.danger },
+  titleEditorActions: { flexDirection: 'row', gap: spacing.sm },
+  titleSaveBtn: {
+    backgroundColor: colors.accent,
+    borderRadius: 999,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  titleSaveText: { ...typography.metadata, color: colors.onAccent, fontWeight: '700' },
+  titleDiscardBtn: {
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  titleDiscardText: { ...typography.metadata, color: colors.text, fontWeight: '600' },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',

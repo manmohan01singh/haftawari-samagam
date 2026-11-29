@@ -161,6 +161,7 @@ export async function getJoinedParticipantCount(sessionId: string): Promise<numb
 export async function getCurrentSessionUser(): Promise<{
   userId: string;
   displayName: string | null;
+  isAdmin: boolean;
 } | null> {
   const supabase = requireSupabase();
   const {
@@ -175,6 +176,7 @@ export async function getCurrentSessionUser(): Promise<{
   return {
     userId: user.id,
     displayName: (profile as Profile | null)?.display_name ?? null,
+    isAdmin: (profile as Profile | null)?.role === 'admin',
   };
 }
 

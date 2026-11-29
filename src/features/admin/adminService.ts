@@ -347,6 +347,33 @@ export async function setVideoDuration(
  * URI — the catalogue holds essentially one hosted video at a time,
  * so no separate image host is needed).
  */
+/**
+ * Rename a catalogue video (user, 29 Nov 2026): the app's display
+ * title — shown under the player on Watch and on every card — is the
+ * admin's to change by hand. This edits OUR row only; the video's
+ * title on YouTube itself is untouched. A blank title is rejected
+ * (a recording must always carry a name).
+ */
+export async function updateVideoTitle(
+  video: Video,
+  title: string,
+  actorId: string,
+): Promise<Video> {
+  const next = title.trim();
+  if (!next) throw new Error('A recording title cannot be blank.');
+  const supabase = requireSupabase();
+  const { error } = await supabase
+    .from('videos')
+    .update({ title: next, updated_at: new Date().toISOString() })
+    .eq('id', video.id);
+  if (error) throw error;
+  await writeAuditLog(actorId, 'video.update_title', 'video', video.id, {
+    youtube_video_id: video.youtube_video_id,
+    title: next,
+  });
+  return { ...video, title: next };
+}
+
 export async function setVideoThumbnail(
   videoId: string,
   thumbnailDataUri: string,

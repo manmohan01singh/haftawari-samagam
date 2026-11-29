@@ -16,6 +16,7 @@ import {
   setVideoCategory,
   setVideoPublishState,
   setVideoThumbnail,
+  updateVideoTitle,
 } from '../adminService';
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
@@ -43,6 +44,10 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   const [adding, setAdding] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [categoryPickerFor, setCategoryPickerFor] = useState<string | null>(null);
+  // Title edit (user, 29 Nov 2026): the admin renames a recording by
+  // hand — this is the title shown under the player and on cards.
+  const [editingTitleFor, setEditingTitleFor] = useState<string | null>(null);
+  const [videoTitleDraft, setVideoTitleDraft] = useState('');
 
   const load = useCallback(async () => {
     setError(null);
@@ -182,6 +187,14 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
             </View>
 
             <View style={styles.actions}>
+              <AdminButton
+                title="Edit title"
+                disabled={busy}
+                onPress={() => {
+                  setVideoTitleDraft(video.title);
+                  setEditingTitleFor(video.id);
+                }}
+              />
               {video.publish_state === 'published' ? (
                 <AdminButton
                   title="Unpublish"
@@ -241,6 +254,42 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
                 }
               />
             </View>
+
+            {editingTitleFor === video.id ? (
+              <View style={styles.picker}>
+                <Text style={styles.pickerLabel}>
+                  Recording title (shown under the player and on cards):
+                </Text>
+                <TextInput
+                  style={adminStyles.input}
+                  value={videoTitleDraft}
+                  onChangeText={setVideoTitleDraft}
+                  placeholder="Recording title"
+                  placeholderTextColor={colors.textSecondary}
+                  accessibilityLabel="Recording title"
+                />
+                <View style={styles.pickerOptions}>
+                  <AdminButton
+                    title={busy ? 'Saving…' : 'Save title'}
+                    variant="primary"
+                    disabled={busy}
+                    onPress={() => {
+                      setEditingTitleFor(null);
+                      void runRowAction(
+                        video,
+                        () => updateVideoTitle(video, videoTitleDraft, ctx.userId),
+                        `Title updated: "${videoTitleDraft.trim()}"`,
+                      );
+                    }}
+                  />
+                  <AdminButton
+                    title="Discard"
+                    disabled={busy}
+                    onPress={() => setEditingTitleFor(null)}
+                  />
+                </View>
+              </View>
+            ) : null}
 
             {categoryPickerFor === video.id ? (
               <View style={styles.picker}>
