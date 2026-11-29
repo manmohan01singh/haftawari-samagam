@@ -15,6 +15,7 @@ import { StackTabBar } from '../../components/layout/StackTabBar';
 import { Toast, useToast } from '../../components/common/Toast';
 import { UserAvatar } from '../../components/common/UserAvatar';
 import { useAuth } from '../../features/auth';
+import { useOwnBuiltInAvatarSource } from '../../features/avatar/useOwnBuiltInAvatar';
 import { supabase } from '../../lib/supabase';
 import { radii, spacing, useTheme, type ThemeColors } from '../../theme';
 import type { RootStackParamList } from '../../navigation/types';
@@ -38,8 +39,9 @@ export const MAX_DISPLAY_NAME_LENGTH = 50;
  * display_name from Google metadata only while the stored value is
  * empty, so a later Google sign-in can never overwrite this edit.
  *
- * The avatar is shown (real Google DP when synced, initial
- * otherwise) but is NOT editable here — there is no photo-upload
+ * The avatar is shown (the built-in pick when one is set, else
+ * the real Google DP when synced, else the initial) but is NOT
+ * editable here — the pick is changed from the Profile; there is no photo-upload
  * backend, so no fake "Change photo" button. The email is shown
  * read-only: changing it needs Supabase's confirmation-email flow,
  * which is not wired up (NOT IMPLEMENTED, stated on screen rather
@@ -50,6 +52,10 @@ export function EditProfileScreen({ navigation }: Props) {
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { user, profile, refreshProfile } = useAuth();
   const { toast, showToast } = useToast();
+  // Own DP: a built-in pick, when set, is what this block shows
+  // (user order, 29 Nov 2026); the pick itself is changed from
+  // the Profile (You tab), not here.
+  const builtInSource = useOwnBuiltInAvatarSource();
 
   const currentName = profile?.display_name ?? '';
   const [name, setName] = useState<string | null>(null); // null = untouched, prefill from profile
@@ -117,14 +123,17 @@ export function EditProfileScreen({ navigation }: Props) {
             <View style={styles.avatarBlock}>
               <UserAvatar
                 avatarUrl={profile?.avatar_url ?? null}
+                builtInSource={builtInSource}
                 initial={initial}
                 size={96}
                 initialFontSize={38}
               />
               <Text style={styles.avatarNote}>
-                {profile?.avatar_url
-                  ? 'Your photo comes from your Google account.'
-                  : 'When you sign in with Google, your photo appears here.'}
+                {builtInSource
+                  ? 'You are using a built-in avatar — change it any time from your Profile.'
+                  : profile?.avatar_url
+                    ? 'Your photo comes from your Google account.'
+                    : 'When you sign in with Google, your photo appears here.'}
               </Text>
             </View>
 

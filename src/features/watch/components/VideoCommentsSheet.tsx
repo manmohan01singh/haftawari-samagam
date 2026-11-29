@@ -22,8 +22,10 @@ import {
 } from '../../../theme';
 import { formatCount, timeAgo } from '../../../lib/format';
 import { ICON_HIT_SLOP, SMALL_ICON_HIT_SLOP } from '../../../lib/touch';
+import type { ImageSource } from 'expo-image';
 import { ChatAvatar } from '../../chat/components/ChatAvatar';
 import { UNKNOWN_AUTHOR_LABEL } from '../../chat/components/ChatMessageRow';
+import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 import type { useVideoEngagement } from '../useVideoEngagement';
 import type { VideoCommentWithAuthor } from '../videoEngagementService';
 
@@ -45,11 +47,14 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
   comment,
   isOwn,
   ownAvatarUrl,
+  ownBuiltInSource,
   onDelete,
 }: {
   comment: VideoCommentWithAuthor;
   isOwn: boolean;
   ownAvatarUrl: string | null;
+  /** The user's built-in avatar pick, for their OWN rows only. */
+  ownBuiltInSource: ImageSource | null;
   onDelete: (commentId: string) => void;
 }) {
   const { colors } = useTheme();
@@ -64,6 +69,7 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
         userId={comment.user_id}
         displayName={comment.author.displayName}
         avatarUrl={isOwn ? ownAvatarUrl : null}
+        builtInSource={isOwn ? ownBuiltInSource : null}
       />
       <View style={styles.rowMain}>
         <Text style={styles.rowMeta}>
@@ -138,16 +144,23 @@ export function VideoCommentsSheet({
     retryLoad,
   } = engagement;
 
+  // The user's chosen built-in avatar (device-local pick): their
+  // OWN comment rows and the composer identity row show it when
+  // one is picked (user order, 29 Nov 2026 — the screenshot showed
+  // the purple initial in exactly these two spots).
+  const ownBuiltInSource = useOwnBuiltInAvatarSource();
+
   const renderItem = useCallback(
     ({ item }: { item: VideoCommentWithAuthor }) => (
       <VideoCommentRow
         comment={item}
         isOwn={Boolean(user) && item.user_id === user?.id}
         ownAvatarUrl={user?.avatarUrl ?? null}
+        ownBuiltInSource={ownBuiltInSource}
         onDelete={(id) => void deleteComment(id)}
       />
     ),
-    [user, deleteComment],
+    [user, deleteComment, ownBuiltInSource],
   );
   const keyExtractor = useCallback((item: VideoCommentWithAuthor) => item.id, []);
 
@@ -256,6 +269,7 @@ export function VideoCommentsSheet({
                 userId={user.id}
                 displayName={identityName}
                 avatarUrl={user.avatarUrl ?? null}
+                builtInSource={ownBuiltInSource}
                 size={24}
               />
               <Text style={styles.identityText}>

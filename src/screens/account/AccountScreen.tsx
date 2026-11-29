@@ -7,6 +7,7 @@ import { StackHeader } from '../../components/layout/StackHeader';
 import { StackTabBar } from '../../components/layout/StackTabBar';
 import { UserAvatar } from '../../components/common/UserAvatar';
 import { useAuth } from '../../features/auth';
+import { useOwnBuiltInAvatarSource } from '../../features/avatar/useOwnBuiltInAvatar';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import type { RootStackParamList } from '../../navigation/types';
 
@@ -22,6 +23,8 @@ export function AccountScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { user, profile, isAdmin, loading, signOut } = useAuth();
+  // Own DP: a built-in pick, when set, shows here too (29 Nov 2026).
+  const builtInSource = useOwnBuiltInAvatarSource();
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
@@ -52,6 +55,7 @@ export function AccountScreen({ navigation }: Props) {
               <View style={styles.avatarWrap}>
                 <UserAvatar
                   avatarUrl={profile?.avatar_url ?? null}
+                  builtInSource={builtInSource}
                   initial={(profile?.display_name ?? user.email ?? '?').charAt(0).toUpperCase()}
                   size={72}
                   initialFontSize={28}

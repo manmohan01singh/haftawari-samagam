@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { Image } from 'expo-image';
+import { Image, type ImageSource } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { nativeApp } from '../../../theme';
+import { nativeApp, useTheme } from '../../../theme';
 
 interface ChatAvatarProps {
   userId: string;
@@ -15,6 +15,17 @@ interface ChatAvatarProps {
    * pass nothing here and keep the coloured initial.
    */
   avatarUrl?: string | null;
+  /**
+   * The signed-in user's chosen BUILT-IN avatar (src/config/
+   * avatars.ts), passed ONLY for the user's own rows/composer by
+   * the hosts (user order, 29 Nov 2026: "Ethe v dp auni chahidi a"
+   * — the DP should come in comments too). Picking an avatar is an
+   * explicit act, so it wins over the photo/initial for their own
+   * rows — the same rule as UserAvatar on the Profile surfaces.
+   * Other participants never pass it and keep the photo/initial
+   * rule untouched.
+   */
+  builtInSource?: ImageSource | null;
   size?: number;
 }
 
@@ -53,11 +64,39 @@ export function ChatAvatar({
   userId,
   displayName,
   avatarUrl,
+  builtInSource,
   size = nativeApp.chatSheet.avatarSize,
 }: ChatAvatarProps) {
+  const { colors } = useTheme();
   const initial = displayName?.trim().charAt(0).toUpperCase();
   // Remember WHICH url failed so a changed URL gets a fresh try.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (builtInSource) {
+    // Same rendering as UserAvatar's built-in path: the renders are
+    // transparent busts, so they sit on the surface-variant disc,
+    // framed from the top so the face fills the circle.
+    return (
+      <View
+        style={[
+          styles.circle,
+          {
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            backgroundColor: colors.surfaceVariant,
+            overflow: 'hidden',
+          },
+        ]}
+      >
+        <Image
+          source={builtInSource}
+          style={{ width: size, height: size }}
+          contentFit="cover"
+          contentPosition="top"
+        />
+      </View>
+    );
+  }
   if (avatarUrl && failedUrl !== avatarUrl) {
     return (
       <Image

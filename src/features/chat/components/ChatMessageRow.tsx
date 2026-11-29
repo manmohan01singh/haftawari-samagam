@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import type { ImageSource } from 'expo-image';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { spacing, useTheme, type ThemeColors } from '../../../theme';
 import { formatChatTime } from '../../../lib/format';
@@ -14,6 +15,12 @@ interface ChatMessageRowProps {
    * the coloured initial — never a fabricated photo.
    */
   ownAvatarUrl?: string | null;
+  /**
+   * The user's chosen built-in avatar, passed by the host ONLY for
+   * the user's own rows (same rule as ownAvatarUrl): when a pick
+   * exists it is what their own rows show (user order, 29 Nov 2026).
+   */
+  ownBuiltInSource?: ImageSource | null;
   /** Retry a failed optimistic send (own rows only). */
   onRetry?: (messageId: string) => void;
 }
@@ -31,6 +38,7 @@ export const UNKNOWN_AUTHOR_LABEL = 'Sangat member';
 export const ChatMessageRow = React.memo(function ChatMessageRow({
   message,
   ownAvatarUrl,
+  ownBuiltInSource,
   onRetry,
 }: ChatMessageRowProps) {
   const { colors } = useTheme();
@@ -45,6 +53,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
         userId={message.user_id}
         displayName={message.author.displayName}
         avatarUrl={ownAvatarUrl ?? null}
+        builtInSource={ownBuiltInSource ?? null}
       />
       <View style={styles.textWrap}>
         <Text style={styles.textBlock}>

@@ -35,6 +35,7 @@ import { ICON_HIT_SLOP, SMALL_ICON_HIT_SLOP } from '../../../lib/touch';
 import type { ChatMessageWithAuthor } from '../types';
 import { ChatMessageRow } from './ChatMessageRow';
 import { ChatAvatar } from './ChatAvatar';
+import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 
 export interface SessionChatProps {
   sessionId: string;
@@ -190,6 +191,10 @@ export function SessionChat({
 
   const chatUser = chat.user;
   const retrySend = chat.retrySend;
+  // The user's chosen built-in avatar (device-local pick): their
+  // OWN rows and composer show it when one is picked (user order,
+  // 29 Nov 2026); other participants' rows never receive it.
+  const ownBuiltInSource = useOwnBuiltInAvatarSource();
   const renderItem = useCallback(
     ({ item }: { item: ChatMessageWithAuthor }) => (
       <ChatMessageRow
@@ -197,10 +202,13 @@ export function SessionChat({
         ownAvatarUrl={
           chatUser && item.user_id === chatUser.id ? (chatUser.avatarUrl ?? null) : null
         }
+        ownBuiltInSource={
+          chatUser && item.user_id === chatUser.id ? ownBuiltInSource : null
+        }
         onRetry={(id) => void retrySend(id)}
       />
     ),
-    [chatUser, retrySend],
+    [chatUser, retrySend, ownBuiltInSource],
   );
   const keyExtractor = useCallback((item: ChatMessageWithAuthor) => item.id, []);
 
@@ -446,6 +454,7 @@ export function SessionChat({
                 userId={chat.user.id}
                 displayName={identityName}
                 avatarUrl={chat.user.avatarUrl ?? null}
+                builtInSource={ownBuiltInSource}
                 size={32}
               />
             ) : null}

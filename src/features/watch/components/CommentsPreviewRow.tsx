@@ -5,6 +5,7 @@ import { nativeApp, spacing, typography, useTheme, type ThemeColors } from '../.
 import { formatCount } from '../../../lib/format';
 import { ChatAvatar } from '../../chat/components/ChatAvatar';
 import { UNKNOWN_AUTHOR_LABEL } from '../../chat/components/ChatMessageRow';
+import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 import type { EngagementStatus } from '../useVideoEngagement';
 import type { VideoCommentWithAuthor } from '../videoEngagementService';
 
@@ -46,6 +47,9 @@ export function CommentsPreviewRow({
   const topName = topComment?.author.displayName?.trim()
     ? topComment.author.displayName
     : UNKNOWN_AUTHOR_LABEL;
+  // Built-in avatar pick: shown only when the preview comment is
+  // the signed-in user's OWN (same rule as ownAvatarUrl).
+  const ownBuiltInSource = useOwnBuiltInAvatarSource();
 
   return (
     <Pressable
@@ -72,6 +76,7 @@ export function CommentsPreviewRow({
             userId={topComment.user_id}
             displayName={topComment.author.displayName}
             avatarUrl={topComment.user_id === ownUserId ? ownAvatarUrl : null}
+            builtInSource={topComment.user_id === ownUserId ? ownBuiltInSource : null}
             size={24}
           />
           <Text style={styles.previewText} numberOfLines={1} ellipsizeMode="tail">

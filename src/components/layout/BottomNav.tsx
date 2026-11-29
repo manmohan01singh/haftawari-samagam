@@ -6,6 +6,7 @@ import Svg, { Path, Rect } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { layout, useTheme, type ThemeColors } from '../../theme';
 import { BarBlurBackground } from './BarBlurBackground';
+import { useOwnBuiltInAvatarSource } from '../../features/avatar/useOwnBuiltInAvatar';
 
 export interface BottomNavItem {
   key: string;
@@ -68,6 +69,10 @@ export const BottomNav = memo(function BottomNav({ items, activeKey, onPress, ov
   // bottom inset, which left the slots visually colliding with the
   // system gesture pill in the first APK (user report, 27 Nov 2026).
   const bottomInset = Math.max(insets.bottom, 12);
+  // The 'avatar' slot is the signed-in user's own DP: a built-in
+  // avatar pick, when set, shows there too (user order, 29 Nov
+  // 2026). No pick → the photo/initial behaviour below, unchanged.
+  const builtInSource = useOwnBuiltInAvatarSource();
   return (
     <View
       style={[
@@ -123,7 +128,16 @@ export const BottomNav = memo(function BottomNav({ items, activeKey, onPress, ov
                 )}
               </Svg>
             ) : item.kind === 'avatar' ? (
-              item.avatarUrl ? (
+              builtInSource ? (
+                <View style={[styles.avatar, styles.avatarFallback, styles.builtInDisc, active && styles.avatarActive]}>
+                  <Image
+                    source={builtInSource}
+                    style={styles.avatar}
+                    contentFit="cover"
+                    contentPosition="top"
+                  />
+                </View>
+              ) : item.avatarUrl ? (
                 <NavAvatarImage
                   uri={item.avatarUrl}
                   style={[styles.avatar, active && styles.avatarActive]}
@@ -251,4 +265,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
   },
   avatarInitial: { fontSize: 13, fontWeight: '600', color: colors.textSecondary },
+  // Built-in renders are transparent busts: clip to the circle on
+  // the surface-variant disc (same treatment as UserAvatar).
+  builtInDisc: { overflow: 'hidden' },
 });

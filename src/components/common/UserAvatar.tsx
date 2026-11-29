@@ -10,9 +10,12 @@ interface UserAvatarProps {
   /**
    * The user's chosen built-in avatar (src/config/avatars.ts), when
    * one is selected. It wins over the photo/initial on the surfaces
-   * that pass it (Profile hero, Settings account row): picking an
-   * avatar is an explicit act, so what the user picked is what they
-   * see. Surfaces that do not pass it keep the photo/initial rule.
+   * that pass it (Profile hero, Settings account row, Account,
+   * Edit profile — and, via ChatAvatar's twin prop, every comment/
+   * chat surface and the header/nav slots): picking an avatar is
+   * an explicit act, so what the user picked is what they see
+   * wherever their own DP appears (user order, 29 Nov 2026).
+   * Surfaces that do not pass it keep the photo/initial rule.
    */
   builtInSource?: ImageSource | null;
   /** Fallback initial (display name / email first letter). */

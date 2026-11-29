@@ -5,6 +5,7 @@ import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { branding } from '../../config/branding';
 import { layout, spacing, useTheme, type ThemeColors } from '../../theme';
+import { useOwnBuiltInAvatarSource } from '../../features/avatar/useOwnBuiltInAvatar';
 import { ICON_HIT_SLOP } from '../../lib/touch';
 import { BarBlurBackground } from './BarBlurBackground';
 
@@ -44,6 +45,11 @@ export const AppHeader = memo(function AppHeader({
   // carry the top inset itself or the wordmark collides with the
   // system status icons (user report, 27 Nov 2026, first APK).
   const insets = useSafeAreaInsets();
+  // The account slot is the signed-in user's own DP: a built-in
+  // avatar pick, when set, is what shows here too (user order,
+  // 29 Nov 2026 — "wherever the DP comes, the avatar comes if it
+  // is set"). No pick → the photo/initial behaviour below, unchanged.
+  const builtInSource = useOwnBuiltInAvatarSource();
   return (
     <View style={[styles.bar, { paddingTop: insets.top, height: layout.headerHeight + insets.top }]}>
       <BarBlurBackground />
@@ -66,7 +72,16 @@ export const AppHeader = memo(function AppHeader({
           <MaterialIcons name="search" size={24} color={colors.text} />
         </Pressable>
         <Pressable onPress={onAccountPress} hitSlop={ICON_HIT_SLOP} accessibilityLabel="Account" accessibilityRole="button">
-          {avatarUrl ? (
+          {builtInSource ? (
+            <View style={[styles.avatar, styles.avatarFallback, styles.builtInDisc]}>
+              <Image
+                source={builtInSource}
+                style={styles.avatar}
+                contentFit="cover"
+                contentPosition="top"
+              />
+            </View>
+          ) : avatarUrl ? (
             <HeaderAvatarImage
               uri={avatarUrl}
               fallback={
@@ -160,4 +175,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
   },
   avatarInitial: { fontSize: 13, fontWeight: '600', color: colors.textSecondary },
+  // Built-in renders are transparent busts: clip them to the circle
+  // on the surface-variant disc (same treatment as UserAvatar).
+  builtInDisc: { overflow: 'hidden' },
 });

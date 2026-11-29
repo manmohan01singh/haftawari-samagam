@@ -5,6 +5,7 @@ import { nativeApp, radii, spacing, useTheme, type ThemeColors } from '../../../
 import { useCurrentChatUser, type ChatUser } from '../useSessionChat';
 import { formatCount } from '../../../lib/format';
 import { ChatAvatar } from './ChatAvatar';
+import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 
 export interface ChatPreviewCardProps {
   sessionId: string;
@@ -48,6 +49,9 @@ export function ChatPreviewCard({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { user, authLoading } = useCurrentChatUser(currentUser);
   const identityName = user?.displayName?.trim() ? user.displayName : null;
+  // This card's avatar is ALWAYS the signed-in user's own: show
+  // their built-in pick when one is set (user order, 29 Nov 2026).
+  const ownBuiltInSource = useOwnBuiltInAvatarSource();
 
   const pillText = authLoading
     ? 'Loading…'
@@ -93,7 +97,11 @@ export function ChatPreviewCard({
       </View>
       <View style={styles.inputRow}>
         {user ? (
-          <ChatAvatar userId={user.id} displayName={user.displayName} />
+          <ChatAvatar
+            userId={user.id}
+            displayName={user.displayName}
+            builtInSource={ownBuiltInSource}
+          />
         ) : (
           <View style={styles.signedOutAvatar}>
             <MaterialIcons name="person" size={22} color={colors.textSecondary} />
