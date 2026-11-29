@@ -1,13 +1,14 @@
 import { RequireAuthSheet } from '../../components/common/RequireAuthSheet';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  Animated,
   FlatList,
   Modal,
   Platform,
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
@@ -36,6 +37,8 @@ interface ViewableInfo {
 type Props = BottomTabScreenProps<MainTabParamList, 'Shorts'>;
 
 const VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 60 };
+/** Stable key extractor (deepest-audit fix — was an inline arrow). */
+const shortsKeyExtractor = (entry: { key: string }) => entry.key;
 /** The pool loops this many times before the feed stops growing —
  *  with ~60 shorts per pass that is effectively endless. */
 const MAX_CYCLES = 30;
@@ -195,11 +198,106 @@ function ShortRail({ item, onOpenFull, onSignIn, onRequireAuth, registerLike }: 
  * freezes the screen, which would otherwise leave audio running
  * invisibly). The pool loops, so the feed never runs out.
  */
+/**
+ * The Shorts progress bar (deepest-audit fix, 29 Nov 2026): this
+ * component owns its own 500ms polling and state. Previously the
+ * poll lived in the screen, so `progress` changed the screen's
+ * renderItem identity twice a second and FlatList re-rendered
+ * every mounted page (up to 3 live embeds) indefinitely. Now a
+ * tick re-renders only this 3px bar.
+ */
+function ShortProgressBar({
+  readProgress,
+  focused,
+}: {
+  readProgress: () => number | null;
+  focused: boolean;
+}) {
+  const { colors } = useTheme();
+  const [progress, setProgress] = useState(0);
+  useEffect(() => {
+    if (!focused) return;
+    const t = setInterval(() => {
+      const v = readProgress();
+      if (v != null) setProgress(v);
+    }, 500);
+    return () => clearInterval(t);
+  }, [readProgress, focused]);
+  if (progress <= 0) return null;
+  return (
+    <View
+      pointerEvents="none"
+      style={{
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: 0,
+        height: 3,
+        backgroundColor: 'rgba(255,255,255,0.25)',
+      }}
+    >
+      <View
+        style={{
+          height: 3,
+          backgroundColor: colors.accent,
+          width: `${Math.round(progress * 100)}%`,
+        }}
+      />
+    </View>
+  );
+}
+
+/**
+ * Loading state that mirrors the real Shorts page (deepest-audit
+ * fix): full-screen stage block, right-rail circles, bottom-left
+ * channel/title lines — instead of a bare spinner on black, which
+ * read as a broken page. Blocks are neutral white-on-black tints
+ * because the stage is black in every UI mode; the pulse matches
+ * SkeletonCard's (0.55 ↔ 1, 1100ms legs).
+ */
+function ShortsLoadingSkeleton() {
+  // State-held Animated.Value: the repo's hooks lint bars reading
+  // a ref's .current during render.
+  const [pulse] = useState(() => new Animated.Value(0.55));
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 1100, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.55, duration: 1100, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  const block = 'rgba(255,255,255,0.16)';
+  return (
+    <Animated.View style={{ flex: 1, opacity: pulse }} pointerEvents="none">
+      <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: block, opacity: 0.35 }} />
+      <View style={{ position: 'absolute', right: spacing.md, bottom: 96, alignItems: 'center', gap: spacing.lg }}>
+        {[0, 1, 2].map((i) => (
+          <View key={i} style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: block }} />
+        ))}
+      </View>
+      <View style={{ position: 'absolute', left: spacing.md, right: 84, bottom: spacing.xl }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm }}>
+          <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: block }} />
+          <View style={{ width: 110, height: 14, borderRadius: 4, backgroundColor: block }} />
+        </View>
+        <View style={{ width: '78%', height: 15, borderRadius: 4, backgroundColor: block }} />
+        <View style={{ width: '45%', height: 12, borderRadius: 4, backgroundColor: block, marginTop: 6 }} />
+      </View>
+    </Animated.View>
+  );
+}
+
 export function ShortsScreen({ navigation }: Props) {
   const [authAction, setAuthAction] = useState<string | null>(null);
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const isFocused = useIsFocused();
+  // Desktop chevrons (below) only make sense on wide screens —
+  // on phones they floated over the video (deepest-audit fix).
+  const { width: windowWidth } = useWindowDimensions();
 
   const [pool, setPool] = useState<ShortItem[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -349,25 +447,19 @@ export function ShortsScreen({ navigation }: Props) {
   );
 
   // Progress bar (fix round 6, N-6 remainder — YouTube Shorts
-  // shows one): the active player's own clock, polled twice a
-  // second while it plays (the web handle reports real time; a
-  // platform without a clock simply shows no bar).
-  const [progress, setProgress] = useState(0);
-  useEffect(() => {
-    if (!isFocused) return;
-    const t = setInterval(() => {
-      const idx = activeIndexRef.current;
-      const seconds = playerRefs.current.get(idx)?.getCurrentTime() ?? null;
-      const duration = itemsRef.current?.[idx]?.item.meta.durationSeconds ?? null;
-      if (seconds != null && duration != null && duration > 0) {
-        setProgress(Math.min(1, Math.max(0, seconds / duration)));
-      }
-    }, 500);
-    return () => clearInterval(t);
-  }, [isFocused]);
-  useEffect(() => {
-    setProgress(0);
-  }, [activeIndex]);
+  // shows one): the active player's own clock, read through this
+  // stable callback by ShortProgressBar, which owns the polling
+  // and the state (deepest-audit fix, 29 Nov 2026 — the poll used
+  // to re-render the whole pager twice a second).
+  const readActiveProgress = useCallback(() => {
+    const idx = activeIndexRef.current;
+    const seconds = playerRefs.current.get(idx)?.getCurrentTime() ?? null;
+    const duration = itemsRef.current?.[idx]?.item.meta.durationSeconds ?? null;
+    if (seconds != null && duration != null && duration > 0) {
+      return Math.min(1, Math.max(0, seconds / duration));
+    }
+    return null;
+  }, []);
 
   // Focus/active choreography: exactly one short plays — the
   // visible one, on the focused tab, unless the viewer paused it.
@@ -527,12 +619,6 @@ export function ShortsScreen({ navigation }: Props) {
               <MaterialIcons name="play-arrow" size={72} color="rgba(255,255,255,0.9)" />
             </View>
           ) : null}
-          {isActive && progress > 0 ? (
-            <View style={styles.progressTrack} pointerEvents="none">
-              <View style={[styles.progressFill, { width: `${Math.round(progress * 100)}%` }]} />
-            </View>
-          ) : null}
-
           {/* Bottom overlay: channel + title + views/time at the
               left, the control rail at the right. */}
           <View style={styles.overlay} pointerEvents="box-none">
@@ -586,16 +672,13 @@ export function ShortsScreen({ navigation }: Props) {
         </View>
       );
     },
-    [activeIndex, itemH, userPaused, openRoot, styles, soundOn, playingIndex, autoplayEnabled, handleStageTap, heartBurst, progress, registerLike],
+    [activeIndex, itemH, userPaused, openRoot, styles, soundOn, playingIndex, autoplayEnabled, handleStageTap, heartBurst, registerLike],
   );
 
   return (
     <View style={styles.root} onLayout={(e) => setRawH(e.nativeEvent.layout.height)}>
       {pool === null && !failed ? (
-        <View style={styles.stateWrap}>
-          <ActivityIndicator color="#FFFFFF" />
-          <Text style={styles.stateText}>Loading Shorts…</Text>
-        </View>
+        <ShortsLoadingSkeleton />
       ) : failed || !pool || pool.length === 0 ? (
         <View style={styles.stateWrap}>
           <Text style={styles.stateTitle}>{failed ? 'Shorts could not load' : 'No Shorts yet'}</Text>
@@ -620,7 +703,7 @@ export function ShortsScreen({ navigation }: Props) {
         <FlatList
           ref={listRef}
           data={items}
-          keyExtractor={(entry) => entry.key}
+          keyExtractor={shortsKeyExtractor}
           renderItem={renderItem}
           pagingEnabled
           snapToInterval={itemH}
@@ -636,7 +719,12 @@ export function ShortsScreen({ navigation }: Props) {
           onEndReachedThreshold={3}
         />
       ) : null}
-      {items && items.length > 1 ? (
+      {items ? (
+        // Keyed by the active short: a page change remounts the bar
+        // at 0 instead of an effect resetting shared state.
+        <ShortProgressBar key={activeIndex} readProgress={readActiveProgress} focused={isFocused} />
+      ) : null}
+      {items && items.length > 1 && windowWidth >= 700 ? (
         <View style={styles.navButtons} pointerEvents="box-none">
           <Pressable
             style={styles.navButton}
@@ -713,15 +801,6 @@ const createStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    progressTrack: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      height: 3,
-      backgroundColor: 'rgba(255,255,255,0.25)',
-    },
-    progressFill: { height: 3, backgroundColor: '#FF0033' },
     pausedGlyph: {
       position: 'absolute',
       top: 0,
@@ -742,6 +821,9 @@ const createStyles = (colors: ThemeColors) =>
       borderRadius: 999,
       paddingHorizontal: 12,
       paddingVertical: 7,
+      // 44px tap floor (deepest-audit fix): the pill was ~31px tall.
+      minHeight: 44,
+      justifyContent: 'center',
     },
     soundPillText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
     overlay: {
@@ -760,7 +842,9 @@ const createStyles = (colors: ThemeColors) =>
       gap: spacing.md,
     },
     metaBlock: { flex: 1, minWidth: 0 },
-    channelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm },
+    // minHeight 44 = the tap floor (deepest-audit fix): the row was
+    // a 32px target with no hitSlop.
+    channelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm, minHeight: 44 },
     channelAvatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.surfaceVariant },
     avatarFallback: { alignItems: 'center', justifyContent: 'center' },
     avatarInitial: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
