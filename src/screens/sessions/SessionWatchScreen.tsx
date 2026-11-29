@@ -1,6 +1,5 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
-import type { RealtimeChannel } from '@supabase/supabase-js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -25,7 +24,11 @@ import { sessionShareUrl } from '../../navigation/linking';
 import { goBackOrTab } from '../../navigation/safeBack';
 import { StackHeader, BackButton } from '../../components/layout/StackHeader';
 import { ChatPreviewCard, SessionChat } from '../../features/chat/components';
-import { joinPresence, leavePresence } from '../../features/presence/presenceService';
+import {
+  joinPresence,
+  leavePresence,
+  type PresenceHandle,
+} from '../../features/presence/presenceService';
 import { useOfficialChannel } from '../../features/channel';
 import { formatCount } from '../../lib/format';
 import { formatClock } from '../../features/library/format';
@@ -217,7 +220,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   const playerTimeRef = useRef<number | null>(null);
   // Which session the one-time initial join sync (below) has run for.
   const initialSyncForRef = useRef<string | null>(null);
-  const presenceChannelRef = useRef<RealtimeChannel | null>(null);
+  const presenceChannelRef = useRef<PresenceHandle | null>(null);
 
   const session = item?.session ?? null;
   const video = item?.video ?? null;
@@ -658,7 +661,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       void Promise.resolve().then(() => setPresenceCount(null));
       return;
     }
-    const channel = joinPresence(
+    const handle = joinPresence(
       sessionId,
       {
         userId: presenceUserId ?? guestPresenceId,
@@ -667,10 +670,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       },
       (snapshot) => setPresenceCount(snapshot.participantCount),
     );
-    presenceChannelRef.current = channel;
+    presenceChannelRef.current = handle;
     return () => {
       presenceChannelRef.current = null;
-      void leavePresence(channel);
+      void leavePresence(handle);
     };
   }, [sessionId, presenceUserId, presenceDisplayName, guestPresenceId, status]);
 

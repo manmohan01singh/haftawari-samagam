@@ -212,7 +212,7 @@ export function WatchScreen({ route, navigation }: Props) {
   const presenceDisplayName = chatUser?.displayName;
   useEffect(() => {
     if (!sessionId || !isSupabaseConfigured || !presenceUserId) return;
-    const channel = joinPresence(
+    const handle = joinPresence(
       sessionId,
       {
         userId: presenceUserId,
@@ -222,7 +222,7 @@ export function WatchScreen({ route, navigation }: Props) {
       (snapshot) => setPresenceCount(snapshot.participantCount),
     );
     return () => {
-      void leavePresence(channel);
+      void leavePresence(handle);
     };
   }, [sessionId, presenceUserId, presenceDisplayName]);
   // Comments + like engagement for THIS video (Phase 13): keyed by
