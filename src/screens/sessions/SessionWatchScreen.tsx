@@ -140,6 +140,15 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   const officialChannel = useOfficialChannel();
   const [presenceCount, setPresenceCount] = useState<number | null>(null);
   const [playerReady, setPlayerReady] = useState(false);
+  // Join gate + embed remount counter (live-join repair, 29 Nov 2026):
+  // the embed's ONLY reliable start position is the ?start= baked into
+  // its src at mount — postMessage seekTo proved unreliable in the
+  // field (the Sync button itself failed to move the player). So a
+  // NOW PLAYING embed mounts only once the session is loaded and the
+  // server clock has settled (joinReady), and a forced sync far from
+  // the target remounts the embed (embedMounts) with a fresh ?start=.
+  const [joinReady, setJoinReady] = useState(false);
+  const [embedMounts, setEmbedMounts] = useState(0);
   // NOTE (UX perf pass): this screen passes the live offsetSeconds as
   // the embed's startSeconds, which changes on every clock tick. The
   // embed components freeze that value at mount (see YouTubeEmbed),
@@ -408,6 +417,17 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       durationSeconds,
       nowMs: serverClock.nowMs(),
     });
+    if (force && !isHosted) {
+      // Forced sync on the embed: if the player is far from the live
+      // position, do not trust a postMessage seekTo (field-proven
+      // unreliable) — remount the embed so its ?start= IS the target.
+      const reported = playerTimeRef.current;
+      if (reported != null && Math.abs(target - reported) > 30) {
+        setEmbedMounts((m) => m + 1);
+        playerTimeRef.current = target;
+        return;
+      }
+    }
     activeSeekTo(target);
     playerTimeRef.current = target;
     // activeSeekTo is re-created per render and dispatches on isHosted.
@@ -464,6 +484,25 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       () => seekToSessionPosition(true),
     );
   }, [status, playerReady, sessionId, seekToSessionPosition]);
+
+  // ── Join gate ─────────────────────────────────────────────────────
+  // Open once the first server-clock sync settles (either way), with
+  // a hard 2.5 s cap so a slow network can never hold the player
+  // hostage. Until it opens, a NOW PLAYING embed stays unmounted and
+  // the poster shows — when it mounts, its ?start= is the true live
+  // offset instead of whatever the clock said in the first paint.
+  useEffect(() => {
+    let cancelled = false;
+    const open = () => {
+      if (!cancelled) setJoinReady(true);
+    };
+    const timer = setTimeout(open, 2500);
+    void serverClock.sync().then(open, open);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, []);
 
   // ── Live edge ticker (NOW PLAYING, hosted source) ────────────────
   // The hosted scrubber cap reads this state. The embed's live bar
@@ -818,9 +857,9 @@ export function SessionWatchScreen({ route, navigation }: Props) {
               ) : null}
             </View>
           )
-        ) : showEmbed && video.youtube_video_id ? (
+        ) : showEmbed && video.youtube_video_id && (!isPlaying || joinReady) ? (
           <YouTubeEmbed
-            key={`${video.youtube_video_id}-${isPlaying ? 'playing' : 'replay'}`}
+            key={`${video.youtube_video_id}-${isPlaying ? 'playing' : 'replay'}-${embedMounts}`}
             ref={embedRef}
             youtubeVideoId={video.youtube_video_id}
             startSeconds={isPlaying ? offsetSeconds : 0}
