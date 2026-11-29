@@ -154,6 +154,72 @@ export function SearchScreen({ navigation, route }: Props) {
     inputRef.current?.focus();
   }, []);
 
+  // Stable row renderers (deepest-audit fix): both entry lists used
+  // inline renderItem, so every render re-created the renderer and
+  // re-rendered every visible row.
+  const renderHistoryItem = useCallback(
+    ({ item }: { item: SearchHistoryEntry }) => (
+      <View style={styles.row}>
+        <Pressable
+          style={({ pressed }) => [styles.rowMain, pressed && styles.rowPressed]}
+          onPress={() => submit(item.text)}
+          accessibilityRole="button"
+        >
+          <MaterialIcons name="history" size={22} color={colors.textSecondary} />
+          <View style={styles.rowTextWrap}>
+            <Text style={styles.rowText} numberOfLines={1}>
+              {item.text}
+            </Text>
+            {item.searchedAt ? (
+              <Text style={styles.rowSub}>{formatWhen(item.searchedAt)}</Text>
+            ) : null}
+          </View>
+        </Pressable>
+        <Pressable
+          onPress={() => onRemoveHistory(item.text)}
+          hitSlop={SMALL_ICON_HIT_SLOP}
+          style={styles.removeBtn}
+          accessibilityLabel={`Remove "${item.text}" from search history`}
+        >
+          <MaterialIcons name="close" size={20} color={colors.textSecondary} />
+        </Pressable>
+      </View>
+    ),
+    [styles, colors, submit, onRemoveHistory],
+  );
+
+  const renderSuggestionItem = useCallback(
+    ({ item }: { item: Suggestion }) => (
+      <View style={styles.row}>
+        <Pressable
+          style={({ pressed }) => [styles.rowMain, pressed && styles.rowPressed]}
+          onPress={() => submit(item.text)}
+          accessibilityRole="button"
+        >
+          <MaterialIcons
+            name={item.source === 'history' ? 'history' : 'search'}
+            size={22}
+            color={colors.textSecondary}
+          />
+          <Text style={styles.rowText} numberOfLines={1}>
+            {item.text}
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => {
+            setQuery(item.text);
+            inputRef.current?.focus();
+          }}
+          hitSlop={12}
+          accessibilityLabel={`Fill search with "${item.text}" without searching yet`}
+        >
+          <MaterialIcons name="north-west" size={20} color={colors.textSecondary} />
+        </Pressable>
+      </View>
+    ),
+    [styles, colors, submit],
+  );
+
   const typing = query.trim().length > 0;
   const suggestions = sugState.q === query.trim() ? sugState.rows : [];
   const suggesting = typing && sugState.q !== query.trim();
@@ -204,33 +270,7 @@ export function SearchScreen({ navigation, route }: Props) {
           data={historyEntries}
           keyExtractor={(entry) => `hist-${entry.text}`}
           keyboardShouldPersistTaps="handled"
-          renderItem={({ item }) => (
-            <View style={styles.row}>
-              <Pressable
-                style={({ pressed }) => [styles.rowMain, pressed && styles.rowPressed]}
-                onPress={() => submit(item.text)}
-                accessibilityRole="button"
-              >
-                <MaterialIcons name="history" size={22} color={colors.textSecondary} />
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowText} numberOfLines={1}>
-                    {item.text}
-                  </Text>
-                  {item.searchedAt ? (
-                    <Text style={styles.rowSub}>{formatWhen(item.searchedAt)}</Text>
-                  ) : null}
-                </View>
-              </Pressable>
-              <Pressable
-                onPress={() => onRemoveHistory(item.text)}
-                hitSlop={SMALL_ICON_HIT_SLOP}
-                style={styles.removeBtn}
-                accessibilityLabel={`Remove "${item.text}" from search history`}
-              >
-                <MaterialIcons name="close" size={20} color={colors.textSecondary} />
-              </Pressable>
-            </View>
-          )}
+          renderItem={renderHistoryItem}
           ListHeaderComponent={
             <View>
               {historyEntries.length > 0 ? (
@@ -275,34 +315,7 @@ export function SearchScreen({ navigation, route }: Props) {
           data={suggestions}
           keyExtractor={(s, i) => `sug-${s.source}-${s.text}-${i}`}
           keyboardShouldPersistTaps="handled"
-          renderItem={({ item }) => (
-            <View style={styles.row}>
-              <Pressable
-                style={({ pressed }) => [styles.rowMain, pressed && styles.rowPressed]}
-                onPress={() => submit(item.text)}
-                accessibilityRole="button"
-              >
-                <MaterialIcons
-                  name={item.source === 'history' ? 'history' : 'search'}
-                  size={22}
-                  color={colors.textSecondary}
-                />
-                <Text style={styles.rowText} numberOfLines={1}>
-                  {item.text}
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  setQuery(item.text);
-                  inputRef.current?.focus();
-                }}
-                hitSlop={8}
-                accessibilityLabel={`Fill search with "${item.text}" without searching yet`}
-              >
-                <MaterialIcons name="north-west" size={20} color={colors.textSecondary} />
-              </Pressable>
-            </View>
-          )}
+          renderItem={renderSuggestionItem}
         />
       ) : showNoSuggestions ? (
         <View>

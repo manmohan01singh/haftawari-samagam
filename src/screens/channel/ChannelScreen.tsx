@@ -537,6 +537,15 @@ export function ChannelScreen({ route, navigation }: Props) {
           <View style={styles.skelPills}>
             <View style={styles.skelPill} />
           </View>
+          {/* Tabs-row placeholder (deepest-audit fix): the loaded
+              header carries a Videos / Live / About tab row under
+              the pill — without a placeholder here the grid jumped
+              down by the row's height when data landed. */}
+          <View style={styles.skelTabs}>
+            <View style={[styles.skelBar, { width: 52 }]} />
+            <View style={[styles.skelBar, { width: 36 }]} />
+            <View style={[styles.skelBar, { width: 46 }]} />
+          </View>
           <SkeletonCard variant="shelf" />
           <SkeletonCard variant="shelf" />
         </View>
@@ -857,9 +866,20 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   skelBar: { height: 14, borderRadius: 7, backgroundColor: colors.surfaceVariant },
   skelPills: { marginTop: spacing.lg, marginBottom: spacing.xl },
   skelPill: {
-    height: 40,
+    // Matches the real subscribePill height (44) — the skeleton
+    // pill was 40, so the header shifted when data landed.
+    height: 44,
     borderRadius: radii.pill,
     backgroundColor: colors.surfaceVariant,
+  },
+  skelTabs: {
+    flexDirection: 'row',
+    gap: spacing.xl,
+    marginTop: spacing.xl,
+    paddingBottom: spacing.md,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    marginBottom: spacing.md,
   },
   tabs: {
     flexDirection: 'row',

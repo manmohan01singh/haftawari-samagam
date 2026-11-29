@@ -529,12 +529,14 @@ export function SubscriptionsScreen({ navigation }: Props) {
         <View style={styles.listPad}>
           {[0, 1, 2].map((row) => (
             <View key={row} style={styles.skeletonRow}>
-              <View style={styles.skeletonCell}>
-                <SkeletonCard variant="shelf" />
-              </View>
-              <View style={styles.skeletonCell}>
-                <SkeletonCard variant="shelf" />
-              </View>
+              {/* Column count follows the real grid (deepest-audit
+                  fix): the skeleton hard-coded 2 cells, so on wide
+                  layouts (3–4 columns) it under-filled the row. */}
+              {Array.from({ length: columns }, (_, cell) => (
+                <View key={cell} style={styles.skeletonCell}>
+                  <SkeletonCard variant="shelf" />
+                </View>
+              ))}
             </View>
           ))}
         </View>
