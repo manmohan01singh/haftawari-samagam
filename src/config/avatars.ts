@@ -5,7 +5,10 @@
  * were his ❤️ final picks in the Avatar Building chat, and eleven
  * more were sent by him directly the same day ("Use these avatar
  * also, am sending more"; the shipped files are his rembg-cleaned
- * transparent versions) — no avatar ships without his pick.
+ * transparent versions) — no avatar ships without his pick. Six
+ * men he sent were later rejected by him and removed the same day;
+ * a device still holding one of those ids simply resolves to "no
+ * pick" (the store validates every id through avatarById).
  * Adding or renaming an avatar is a one-line change HERE; no
  * other file should hard-code an avatar id, name or image.
  * Stored picks use these ids, so an id must never be renamed or
@@ -20,7 +23,11 @@
  * widened again (SW v47): 369×539 with the 288×404 render
  * centred — she displays at ~78% of the original render scale
  * (~22% more breathing room, verified with a simulated disc crop
- * before shipping). All the later ladies use the identical
+ * before shipping). Her padding was later rebalanced the same day
+ * on the user's word (too much air above the bana): the render
+ * sits at y=28 instead of 57 — top air in the disc halved from
+ * ~10.6% to ~5.2% of the disc height, scale untouched. All the
+ * later ladies use the identical
  * recipe (content at 288 wide on a /0.78 canvas, centred, 42%
  * headroom share) so every lady frames consistently. The men's
  * assets are square, exactly as selected.
@@ -100,40 +107,22 @@ export const BUILT_IN_AVATARS: BuiltInAvatar[] = [
     image: require('../../assets/avatars/royal-blue-dumala.png'),
   },
   {
-    id: 'cream-green-kurta',
-    name: 'Cream Green Kurta',
+    id: 'sky-khanda',
+    name: 'Sky Khanda',
     gender: 'male',
-    image: require('../../assets/avatars/cream-green-kurta.png'),
+    image: require('../../assets/avatars/sky-khanda.png'),
   },
   {
-    id: 'cream-green-scarf',
-    name: 'Cream Green Scarf',
+    id: 'white-sage',
+    name: 'White Sage',
     gender: 'male',
-    image: require('../../assets/avatars/cream-green-scarf.png'),
+    image: require('../../assets/avatars/white-sage.png'),
   },
   {
-    id: 'lavender-khanda',
-    name: 'Lavender Khanda',
+    id: 'cream-classic',
+    name: 'Cream Classic',
     gender: 'male',
-    image: require('../../assets/avatars/lavender-khanda.png'),
-  },
-  {
-    id: 'cream-sage-scarf',
-    name: 'Cream Sage Scarf',
-    gender: 'male',
-    image: require('../../assets/avatars/cream-sage-scarf.png'),
-  },
-  {
-    id: 'navy-light-blue',
-    name: 'Navy Light Blue',
-    gender: 'male',
-    image: require('../../assets/avatars/navy-light-blue.png'),
-  },
-  {
-    id: 'lavender-dumala',
-    name: 'Lavender Dumala',
-    gender: 'male',
-    image: require('../../assets/avatars/lavender-dumala.png'),
+    image: require('../../assets/avatars/cream-classic.png'),
   },
 ];
 
