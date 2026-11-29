@@ -136,13 +136,26 @@ export function EditProfileScreen({ navigation }: Props) {
                 size={96}
                 initialFontSize={38}
               />
-              <Text style={styles.avatarNote}>
-                {builtInSource
-                  ? 'You are using a built-in avatar — change it any time from your Profile.'
-                  : profile?.avatar_url
+              {builtInSource ? (
+                // The note is a link (deepest-audit fix): it used to
+                // name the Profile as the place to change the avatar
+                // but gave no way to get there.
+                <Pressable
+                  onPress={() => navigation.navigate('MainTabs', { screen: 'Library' })}
+                  accessibilityRole="button"
+                  accessibilityLabel="Open your Profile to change your avatar"
+                >
+                  <Text style={[styles.avatarNote, styles.avatarNoteLink]}>
+                    You are using a built-in avatar — change it any time from your Profile.
+                  </Text>
+                </Pressable>
+              ) : (
+                <Text style={styles.avatarNote}>
+                  {profile?.avatar_url
                     ? 'Your photo comes from your Google account.'
                     : 'When you sign in with Google, your photo appears here.'}
-              </Text>
+                </Text>
+              )}
             </View>
 
             <Text style={styles.label}>Display name</Text>
@@ -223,6 +236,10 @@ const createStyles = (colors: ThemeColors) =>
       color: colors.textSecondary,
       marginTop: spacing.sm,
       textAlign: 'center',
+    },
+    avatarNoteLink: {
+      color: colors.accent,
+      textDecorationLine: 'underline',
     },
     label: {
       fontSize: 14,

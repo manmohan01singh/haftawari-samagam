@@ -76,6 +76,7 @@ function displayError(err: unknown): string {
 function HostedContent({ ctx }: { ctx: AdminContext }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  const adminStyles = useMemo(() => createAdminStyles(colors), [colors]);
   const [bundles, setBundles] = useState<HostedVideoBundle[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -134,6 +135,10 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
           recorded below; the database itself enforces that gate. Playback uses short-lived signed
           URLs for signed-in members only.
         </Text>
+        {/* Visible field labels (deepest-audit fix): every other
+            admin form uses fieldLabel; these relied on placeholder
+            text alone, which vanishes the moment you type. */}
+        <Text style={adminStyles.fieldLabel}>Recording title</Text>
         <TextInput
           style={styles.input}
           value={title}
@@ -142,6 +147,7 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
           placeholderTextColor={colors.textSecondary}
           accessibilityLabel="Recording title (as the channel published it)"
         />
+        <Text style={adminStyles.fieldLabel}>Description (optional)</Text>
         <TextInput
           style={styles.input}
           value={description}
@@ -585,6 +591,7 @@ function ManagePanel({
             disabled={panelBusy}
             onPress={() => setPermissionConfirmed((v) => !v)}
           />
+          <Text style={adminStyles.fieldLabel}>Permission note (optional)</Text>
           <TextInput style={adminStyles.input} value={permissionNote} onChangeText={setPermissionNote} placeholder="Note (optional — who gave permission, when)" placeholderTextColor={colors.textSecondary}  accessibilityLabel="Note (optional — who gave permission, when)" />
           <AdminButton
             title={savingAuthz ? 'Saving…' : 'Save permission'}
@@ -791,8 +798,11 @@ function ManagePanel({
             PLAYING, with live chat and the real sangat count. You do not need to be here when it
             starts.
           </Text>
+          <Text style={adminStyles.fieldLabel}>Date</Text>
           <TextInput style={adminStyles.input} value={sessionDate} onChangeText={setSessionDate} placeholder="Date (YYYY-MM-DD)" placeholderTextColor={colors.textSecondary} autoCapitalize="none"  accessibilityLabel="Date (YYYY-MM-DD)" />
+          <Text style={adminStyles.fieldLabel}>Start time</Text>
           <TextInput style={adminStyles.input} value={sessionTime} onChangeText={setSessionTime} placeholder="Start time (HH:MM, 24-hour)" placeholderTextColor={colors.textSecondary} autoCapitalize="none"  accessibilityLabel="Start time (HH:MM, 24-hour)" />
+          <Text style={adminStyles.fieldLabel}>Duration (optional)</Text>
           <TextInput style={adminStyles.input} value={sessionDurationMin} onChangeText={setSessionDurationMin} placeholder="Duration in minutes (optional — e.g. 135)" placeholderTextColor={colors.textSecondary} keyboardType="numeric"  accessibilityLabel="Duration in minutes (optional — e.g. 135)" />
           <AdminButton title="Schedule Samagam session" variant="primary" disabled={panelBusy} onPress={onScheduleSession} />
         </>

@@ -143,13 +143,20 @@ export function LibraryScreen({ navigation }: Props) {
   );
 
   const refreshing = history.refreshing || saved.refreshing || summaries.refreshing || liked.refreshing;
+  // Depend on the hooks' STABLE member callbacks (deepest-audit
+  // fix): the resource objects get a new identity every render, so
+  // depending on them recreated onRefresh on every state change.
+  const refreshHistory = history.refresh;
+  const refreshSaved = saved.refresh;
+  const refreshSummaries = summaries.refresh;
+  const refreshLiked = liked.refresh;
   const onRefresh = useCallback(() => {
-    history.refresh();
-    saved.refresh();
-    summaries.refresh();
-    liked.refresh();
-    local.reload();
-  }, [history, saved, summaries, liked, local]);
+    refreshHistory();
+    refreshSaved();
+    refreshSummaries();
+    refreshLiked();
+    reloadLocal();
+  }, [refreshHistory, refreshSaved, refreshSummaries, refreshLiked, reloadLocal]);
 
   // Web pull-to-refresh (audit A1): RefreshControl above is a no-op
   // stub in the PWA; the shared hook restores the gesture on web
@@ -558,7 +565,13 @@ export function LibraryScreen({ navigation }: Props) {
                   >
                     <View style={styles.historyThumbWrap}>
                       {item.thumbnailUrl ? (
-                        <Image source={{ uri: item.thumbnailUrl }} style={styles.historyThumb} resizeMode="cover" />
+                        <Image
+                          source={{ uri: item.thumbnailUrl }}
+                          style={styles.historyThumb}
+                          contentFit="cover"
+                          cachePolicy="memory-disk"
+                          recyclingKey={item.youtubeVideoId}
+                        />
                       ) : (
                         <View style={[styles.historyThumb, styles.thumbEmpty]} />
                       )}
@@ -966,8 +979,8 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   statValue: { fontSize: 19, fontWeight: '700', color: colors.text },
   statLabel: { fontSize: 12, color: colors.textSecondary, marginTop: 2 },
   statDivider: { width: StyleSheet.hairlineWidth, height: 28, backgroundColor: colors.border },
-  profileName: { fontSize: 25, fontWeight: '700', letterSpacing: -0.3, color: colors.text },
-  profileNameAdvanced: { fontSize: 28 },
+  profileName: { ...typography.profileName, letterSpacing: -0.3, color: colors.text },
+  profileNameAdvanced: { ...typography.profileNameAdvanced },
   profileMeta: { fontSize: 14, color: colors.textSecondary, marginTop: 3 },
   profileButtons: {
     flexDirection: 'row',
