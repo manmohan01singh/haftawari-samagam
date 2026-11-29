@@ -3,6 +3,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   AppState,
   BackHandler,
   Platform,
@@ -62,6 +63,12 @@ import {
   type SessionWithVideo,
 } from '../../features/sessions/sessionService';
 import { deriveOffsetSeconds, deriveStatus } from '../../features/sessions/stateMachine';
+import { usePlaybackStore, type PlaybackItem } from '../../features/playback/playbackStore';
+import {
+  minimizeDragScale,
+  minimizeDragTranslateY,
+  useMinimizeDragResponder,
+} from '../../features/playback/minimizeDrag';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import {
   layout,
@@ -238,6 +245,60 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     });
   }, [session, durationSeconds, nowMs]);
 
+  // ── Dock on leave (user fault report, 29 Nov 2026: "Sessions da
+  // mini player v nhi a") ────────────────────────────────────────
+  // While WATCHING, this screen keeps its own player (presence,
+  // chat, group sync). On LEAVE it now hands the playback to the
+  // persistent dock as a session item — the samagam keeps playing
+  // in the mini player, and the dock's expand returns here, to the
+  // session, not to the plain Watch page. The hand-off position:
+  // for a COMPLETED session, where this viewer actually is; for a
+  // NOW PLAYING session the host re-derives the synced offset
+  // from the schedule at mount (fresher than any saved value) and
+  // polices the live edge in the mini player from there.
+  const dockSession = useCallback(() => {
+    if (!session || !video) return;
+    const live = status === 'now_playing';
+    const done = status === 'completed';
+    if (!live && !done) return;
+    const guestFallback = done && isHosted && !user && video.youtube_video_id != null;
+    const useHostedPlayer = isHosted && !guestFallback;
+    const playerMounted = useHostedPlayer
+      ? hostedPlayback?.videoId === video.id && hostedPlayback.kind === 'ready'
+      : video.youtube_video_id != null;
+    if (!playerMounted) return;
+    const key = video.youtube_video_id ?? `row:${video.id}`;
+    const item: PlaybackItem = {
+      key,
+      kind: useHostedPlayer ? 'hosted' : 'youtube',
+      youtubeVideoId: video.youtube_video_id ?? null,
+      videoRowId: video.id,
+      title: session.title?.trim() || video.title?.trim() || 'Samagam',
+      channelLine: officialChannel?.title ?? '',
+      thumbnailUrl:
+        video.thumbnail_url ??
+        (video.youtube_video_id
+          ? `https://i.ytimg.com/vi/${video.youtube_video_id}/hqdefault.jpg`
+          : null),
+      sessionId,
+      sessionStartedAt: session.scheduled_start_at,
+      sessionLive: live,
+    };
+    const st = usePlaybackStore.getState();
+    if (!live) {
+      const pos = playerTimeRef.current;
+      if (pos != null && pos > 1) st.setRescuePosition({ key, seconds: pos });
+      else if (st.rescuePosition?.key === key) st.setRescuePosition(null);
+    } else if (st.rescuePosition?.key === key) {
+      // A live dock derives its position from the schedule; a
+      // stale hand-back for the same video must not linger (it
+      // would also flip the dock mount's autoplay source).
+      st.setRescuePosition(null);
+    }
+    st.open(item);
+    st.minimize();
+  }, [session, video, status, isHosted, user, hostedPlayback, officialChannel, sessionId]);
+
   const refreshJoinedCount = useCallback(async () => {
     try {
       setJoinedCount(await getJoinedParticipantCount(sessionId));
@@ -394,6 +455,43 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // whose track ENDS at the live edge — the recording's total length
   // exists nowhere on this screen while the session is live.
   const [embedPlaying, setEmbedPlaying] = useState(true);
+  // Drag-down-to-minimize on the video (user order, 29 Nov 2026):
+  // the player follows the finger (shared minimizeDrag value) and
+  // past the threshold the release simply navigates away — the
+  // beforeRemove listener (dock-on-leave, below) performs the
+  // dock, so the gesture, the header back and hardware back all
+  // land in the same place. Native claims only unambiguous
+  // downward drags in the move-capture phase (taps keep reaching
+  // the player); web gets the capture layer (rendered over the
+  // player, top zone only), whose taps toggle play/pause through
+  // the player handles.
+  const [playerDragging, setPlayerDragging] = useState(false);
+  const [hostedPlaying, setHostedPlaying] = useState(false);
+  const sessionDragPan = useMinimizeDragResponder({
+    onDragStart: () => setPlayerDragging(true),
+    onDragEnd: () => setPlayerDragging(false),
+    onMinimize: () => goBackOrTab(navigation, 'Home'),
+  });
+  const sessionDragWebPan = useMinimizeDragResponder(
+    {
+      onDragStart: () => setPlayerDragging(true),
+      onDragEnd: () => setPlayerDragging(false),
+      onMinimize: () => goBackOrTab(navigation, 'Home'),
+      // A tap on the web capture layer toggles play/pause — what
+      // a tap there does inside the embed. Same ref-priority
+      // dispatch as activePlay/activePause.
+      onTap: () => {
+        if (hostedRef.current) {
+          if (hostedPlaying) hostedRef.current.pause();
+          else hostedRef.current.play();
+        } else if (embedRef.current) {
+          if (embedPlaying) embedRef.current.pause();
+          else embedRef.current.play();
+        }
+      },
+    },
+    { claimOnStart: true },
+  );
   // The live bar's ticking state (position, scrub, its own edge)
   // lives inside EmbedLiveBar below (deepest-audit fix): the
   // 500 ms position ticker and the 1 s edge ticker used to
@@ -687,6 +785,17 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     };
   }, [sessionId]);
 
+  // Dock on ANY removal of this screen — header back, hardware
+  // back, the swipe-down gesture's navigation, a deep link away.
+  // dockSession is gated (loaded session + a mounted player), so
+  // the loading/error states' exits stay plain backs.
+  useEffect(() => {
+    const unsub = navigation.addListener('beforeRemove', () => {
+      dockSession();
+    });
+    return unsub;
+  }, [navigation, dockSession]);
+
   // Web tab close / navigation away: React unmount cleanup does not
   // reliably run when the page itself is being torn down, so without
   // this a closed tab left its Presence entry (and a stale 'joined'
@@ -800,6 +909,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // same recording plays freely elsewhere in the app.
   const guestYoutubeFallback =
     isCompleted && isHosted && !user && video?.youtube_video_id != null;
+  // A player is actually mounted (vs. the poster / sign-in states):
+  // the drag-down gesture only lives then.
+  const playerMountedNow =
+    !!showEmbed &&
+    (isHosted && !guestYoutubeFallback ? hostedUrl != null : video?.youtube_video_id != null);
 
   return (
     <View style={styles.root}>
@@ -808,7 +922,20 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         {/* Phase 9: NOTHING of ours overlays the player (same rule as
             Watch, round-3). The back control lives in the sheet's
             header zone below — previously it was a dark circle over
-            the player, the third back placement in the app. */}
+            the player, the third back placement in the app.
+            Drag-to-minimize (29 Nov 2026) adds two things that are
+            NOT overlays in that sense: the drag transform on the
+            block below (invisible at rest), and — web only — the
+            capture layer, which exists because an iframe gives the
+            page no other way to hear a drag; it forwards its taps
+            to play/pause, the embed's own tap behaviour. */}
+        <Animated.View
+          style={{
+            transform: [{ translateY: minimizeDragTranslateY }, { scale: minimizeDragScale }],
+          }}
+          {...(Platform.OS !== 'web' && playerMountedNow ? sessionDragPan.panHandlers : {})}
+        >
+          <View pointerEvents={playerDragging ? 'none' : 'auto'}>
         {showEmbed && isHosted && !guestYoutubeFallback ? (
           hostedUrl ? (
             <HostedPlayer
@@ -820,6 +947,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
               autoplay={isPlaying}
               onReady={handlePlayerReady}
               onTimeUpdate={handleTimeUpdate}
+              onPlayingChange={setHostedPlaying}
               onDuration={(seconds) => void reportVideoDurationIfMissing(video.id, seconds)}
               onRefreshUri={async () => {
                 try {
@@ -885,6 +1013,17 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             ) : null}
           </View>
         )}
+          </View>
+          {Platform.OS === 'web' && playerMountedNow && playerReady ? (
+            // Web drag-capture layer: top zone only — the embed's
+            // bottom control strip (completed sessions) stays
+            // directly tappable, and the live bar below the player
+            // is outside this block entirely. Waits for the
+            // player's ready report so the loading facade is
+            // never covered.
+            <View style={styles.dragLayer} {...sessionDragWebPan.panHandlers} />
+          ) : null}
+        </Animated.View>
         {/* ── Live bar (Phase 1, embed NOW PLAYING) ─────────────────
             The embed runs chromeless (controls=0), so this is the
             transport: play/pause from the embed's own state, the
@@ -1433,6 +1572,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     width: '100%',
     maxWidth: 1060,
     alignSelf: 'center',
+  },
+  // Web drag-capture layer over the player: top zone only, so the
+  // embed's bottom control strip keeps receiving its own taps.
+  dragLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: '72%',
   },
   thumbnailWrap: { position: 'relative' },
   thumbnail: {

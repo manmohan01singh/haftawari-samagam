@@ -21,8 +21,12 @@
  *               live event itself and stay self-contained).
  *
  * Session watches (Watch route WITH a sessionId, and SessionWatch)
- * deliberately do NOT use this store: presence, chat and group sync
- * belong to their screen, so they keep their in-screen player.
+ * deliberately do NOT use this store WHILE WATCHING: presence, chat
+ * and group sync belong to their screen, so they keep their
+ * in-screen player. On LEAVE, however, SessionWatch hands its
+ * playback to this store as a session item (see PlaybackItem's
+ * session fields) so the samagam keeps playing in the dock and the
+ * dock can return the viewer to the session.
  */
 import { create } from 'zustand';
 import { Platform } from 'react-native';
@@ -118,6 +122,20 @@ export interface PlaybackItem {
   title: string;
   channelLine: string;
   thumbnailUrl: string | null;
+  /**
+   * Session identity, set only when the item was docked FROM a
+   * SessionWatch (session docking, 29 Nov 2026): the dock then
+   * belongs to that Samagam session — expanding it returns to the
+   * Session page (not the plain Watch page), and a still-live
+   * session keeps its live-edge discipline in the mini player
+   * (PlaybackHost polices the position against the derived edge).
+   * Plain Watch items leave all three unset.
+   */
+  sessionId?: string | null;
+  /** The session's scheduled start (ISO) — the edge derives from it. */
+  sessionStartedAt?: string | null;
+  /** True when the session was NOW PLAYING at dock time. */
+  sessionLive?: boolean;
 }
 
 export interface SlotRect {

@@ -17,6 +17,13 @@ interface HostedWatchPlayerProps {
   thumbnailUrl: string | null;
   /** Shown at the player's top-left while its chrome is up. */
   title?: string;
+  /**
+   * Resume / join position, forwarded to HostedPlayer (which
+   * freezes it at mount). Used by PlaybackHost when a session is
+   * docked: the mini continues at the session's position instead
+   * of restarting the recording.
+   */
+  startSeconds?: number;
   autoplay?: boolean;
   /** The player's own transport state, as it changes. */
   onPlayingChange?: (playing: boolean) => void;
@@ -36,7 +43,7 @@ export type { HostedPlayerHandle };
  * a member session), instead of showing a dead black box.
  */
 export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlayerProps>(
-  function HostedWatchPlayer({ videoId, thumbnailUrl, title, autoplay = true, onPlayingChange, mini = false, onReady }, ref) {
+  function HostedWatchPlayer({ videoId, thumbnailUrl, title, startSeconds, autoplay = true, onPlayingChange, mini = false, onReady }, ref) {
   const { colors } = useTheme();
   const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -101,6 +108,7 @@ export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlaye
         ref={ref}
         uri={state.url}
         title={title}
+        startSeconds={startSeconds}
         autoplay={autoplay}
         mini={mini}
         onPlayingChange={onPlayingChange}

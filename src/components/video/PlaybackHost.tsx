@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   Animated,
   PanResponder,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -16,6 +17,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { YouTubePlayer, type YouTubePlayerHandle } from './YouTubePlayer';
 import { HostedWatchPlayer, type HostedPlayerHandle } from './HostedWatchPlayer';
 import { persistDockPosition, usePlaybackStore } from '../../features/playback/playbackStore';
+import {
+  minimizeDragScale,
+  minimizeDragTranslateY,
+  useMinimizeDragResponder,
+} from '../../features/playback/minimizeDrag';
+import { serverClock } from '../../features/sessions/serverClock';
+import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { useAuth } from '../../features/auth';
 import { recordLocalWatch } from '../../features/library/localHistory';
@@ -149,6 +157,59 @@ export function PlaybackHost({
     [miniDrag, miniOffset, windowWidth, windowHeight, insets.bottom, insets.top],
   );
 
+  // Drag-down-to-minimize on the FULL player (user order, 29 Nov
+  // 2026): a downward drag on the video follows the finger (the
+  // shared minimizeDrag value also transforms the Watch screen's
+  // slot, so poster/rescue travel with the real player) and past
+  // the threshold it hands off to the dock — the same minimize +
+  // leave the Watch screen's own affordances perform. Native
+  // claims the drag in the move-capture phase from this container
+  // (the player's ancestor), so taps keep reaching the player;
+  // web cannot hear anything over an iframe, so a capture layer
+  // (rendered below, top zone only — the embed's bottom control
+  // strip stays directly tappable) takes the touch from the
+  // start and forwards taps to the play/pause toggle. The layer
+  // only mounts once the player has reported ready, so the
+  // loading facade and the stuck-recovery button are never
+  // covered.
+  const [fullDragging, setFullDragging] = useState(false);
+  const [fullReadyKey, setFullReadyKey] = useState<string | null>(null);
+  const leaveWatchToMini = useCallback(() => {
+    usePlaybackStore.getState().minimize();
+    const nav = navigationRef.current;
+    if (!nav) return;
+    if (nav.canGoBack()) nav.goBack();
+    else nav.navigate('MainTabs', { screen: 'Home' });
+  }, [navigationRef]);
+  const fullDragPan = useMinimizeDragResponder({
+    onDragStart: () => setFullDragging(true),
+    onDragEnd: () => setFullDragging(false),
+    onMinimize: leaveWatchToMini,
+  });
+  const fullDragWebPan = useMinimizeDragResponder(
+    {
+      onDragStart: () => setFullDragging(true),
+      onDragEnd: () => setFullDragging(false),
+      onMinimize: leaveWatchToMini,
+      // A tap on the covered zone toggles play/pause — what a tap
+      // there does inside the embed. Reads the store live (like
+      // togglePlay below) so it never goes stale.
+      onTap: () => {
+        const st = usePlaybackStore.getState();
+        if (!st.item) return;
+        if (st.item.kind === 'youtube') {
+          if (st.playing) ytRef.current?.pause();
+          else ytRef.current?.play();
+        } else {
+          if (st.playing) hostedRef.current?.pause();
+          else hostedRef.current?.play();
+        }
+        st.setPlaying(!st.playing);
+      },
+    },
+    { claimOnStart: true },
+  );
+
   // HOOKS FIRST, always (regression fix, 28 Nov 2026): the Batch A
   // parked-pause effect was placed after an early
   // `if (!item) return null`, so the first video open rendered MORE
@@ -229,6 +290,65 @@ export function PlaybackHost({
     }, 5000);
     return () => clearInterval(t);
   }, [mode, item?.kind, item?.key, playing]);
+
+  // Live-edge discipline for a DOCKED session (session docking,
+  // 29 Nov 2026): a session that was NOW PLAYING when it docked
+  // keeps its edge in the mini player. The dock's embed has its
+  // own seek bar (unlike the session screen's chromeless one), so
+  // the position is policed exactly as on the session screen:
+  // every second it is compared with the derived live edge, and
+  // anything past edge + tolerance is seeked straight back. The
+  // embed reports its position on web; native reports none (the
+  // handle returns null), so there the guarantee is the synced
+  // start offset — the dock player itself starts at the edge and
+  // plays at 1×, so it cannot drift past it on its own.
+  const sessionLiveKey =
+    item?.sessionId && item.sessionLive && item.sessionStartedAt ? item.key : null;
+  React.useEffect(() => {
+    if (mode !== 'mini' || !item || item.kind !== 'youtube' || !sessionLiveKey) return;
+    const startedAt = item.sessionStartedAt;
+    if (!startedAt) return;
+    const t = setInterval(() => {
+      const reported = ytRef.current?.getCurrentTime();
+      if (reported == null) return;
+      const edge = deriveOffsetSeconds({
+        scheduledStartAt: startedAt,
+        durationSeconds: null,
+        nowMs: serverClock.nowMs(),
+      });
+      if (reported > edge + 1.5) ytRef.current?.seekTo(edge);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [mode, item, sessionLiveKey]);
+
+  // Re-dock position correction (session docking): when a session
+  // item flips INTO mini — freshly docked, or re-docked after an
+  // expand trip to the Session page — an already-mounted player
+  // may be sitting at an older position (it sat parked and paused
+  // while the session screen's own player advanced the samagam).
+  // Seek it to the hand-off position: the derived live offset for
+  // a live session, the viewer's handed-off place for a completed
+  // one. Fresh mounts reach the same values through onReady /
+  // startSeconds; a not-yet-ready player drops the command and
+  // its ready path applies them instead.
+  const prevModeRef = useRef(mode);
+  React.useEffect(() => {
+    const prev = prevModeRef.current;
+    prevModeRef.current = mode;
+    if (mode !== 'mini' || prev === 'mini' || !item?.sessionId || !item.sessionStartedAt) return;
+    const target = item.sessionLive
+      ? deriveOffsetSeconds({
+          scheduledStartAt: item.sessionStartedAt,
+          durationSeconds: null,
+          nowMs: serverClock.nowMs(),
+        })
+      : rescuePosition?.key === item.key
+        ? rescuePosition.seconds
+        : null;
+    if (target == null) return;
+    if (item.kind === 'youtube') ytRef.current?.seekTo(target);
+    else hostedRef.current?.seekTo(target);
+  }, [mode, item, rescuePosition]);
   useEffect(() => {
     if (usePlaybackStore.getState().dockVisible !== miniCardVisible) {
       setDockVisible(miniCardVisible);
@@ -382,6 +502,15 @@ export function PlaybackHost({
 
   const expandToWatch = () => {
     expand();
+    // A docked SESSION returns to its Session page, not the plain
+    // Watch page (session docking, 29 Nov 2026): the session
+    // screen re-derives the synced position from the schedule, so
+    // the viewer lands back in the samagam at the live point,
+    // with presence and chat, exactly where the dock took over.
+    if (item.sessionId) {
+      navigationRef.current?.navigate('SessionWatch', { sessionId: item.sessionId });
+      return;
+    }
     navigationRef.current?.navigate('Watch', {
       videoRowId: item.videoRowId ?? undefined,
       youtubeVideoId: item.youtubeVideoId ?? undefined,
@@ -400,6 +529,10 @@ export function PlaybackHost({
       // Belt-and-braces clip at the slot itself: nothing the player
       // renders may ever paint over the sheet below it.
       overflow: 'hidden',
+      // Drag-down-to-minimize: the shared drag value moves (and
+      // shrinks) the player with the finger. At rest it is the
+      // identity transform, so the slot geometry is untouched.
+      transform: [{ translateY: minimizeDragTranslateY }, { scale: minimizeDragScale }],
     };
   } else if (hostedMiniVisible || bridgeHostedVisible) {
     // Floating mini: 168 wide, 16:9 → ~94.5 tall. Draggable in mini
@@ -493,8 +626,12 @@ export function PlaybackHost({
         style={playerStyle}
         pointerEvents={playerVisible ? 'auto' : 'none'}
         {...(hostedMiniVisible ? miniPan.panHandlers : {})}
+        {...(fullVisible && Platform.OS !== 'web' ? fullDragPan.panHandlers : {})}
       >
-        <View style={miniCardVisible ? styles.miniStage : styles.stageFill}>
+        <View
+          style={miniCardVisible ? styles.miniStage : styles.stageFill}
+          pointerEvents={fullVisible && fullDragging ? 'none' : 'auto'}
+        >
           {mountPlayer && item.kind === 'youtube' && item.youtubeVideoId ? (
             <YouTubePlayer
               key={item.key}
@@ -512,12 +649,28 @@ export function PlaybackHost({
               }
               onPlayingChange={setPlaying}
               onReady={() => {
+                setFullReadyKey(item.key);
+                const st = usePlaybackStore.getState();
+                // Docked LIVE session: the synced position is a
+                // function of the schedule, so derive it fresh at
+                // mount — a saved position from dock time would
+                // already be stale by the seconds the mount took.
+                if (item.sessionId && item.sessionLive && item.sessionStartedAt) {
+                  ytRef.current?.seekTo(
+                    deriveOffsetSeconds({
+                      scheduledStartAt: item.sessionStartedAt,
+                      durationSeconds: null,
+                      nowMs: serverClock.nowMs(),
+                    }),
+                  );
+                  if (st.rescuePosition?.key === item.key) st.setRescuePosition(null);
+                  return;
+                }
                 // Rescue hand-back: if the Watch screen's rescue
                 // player left a position for this item, continue
                 // from there instead of restarting (fix round 4
                 // follow-up — the fresh instance otherwise begins
                 // at 0 / jumps a live stream to the edge).
-                const st = usePlaybackStore.getState();
                 const rp = st.rescuePosition;
                 if (rp && rp.key === item.key && rp.seconds > 1) {
                   ytRef.current?.seekTo(rp.seconds);
@@ -531,10 +684,30 @@ export function PlaybackHost({
               ref={hostedRef}
               videoId={item.videoRowId}
               thumbnailUrl={item.thumbnailUrl}
+              // Docked session (29 Nov 2026): continue at the
+              // session's position — the derived live offset for a
+              // still-live session, the handed-off position for a
+              // completed one — never a restart from 0.
+              startSeconds={
+                item.sessionId && item.sessionStartedAt
+                  ? item.sessionLive
+                    ? deriveOffsetSeconds({
+                        scheduledStartAt: item.sessionStartedAt,
+                        durationSeconds: null,
+                        nowMs: serverClock.nowMs(),
+                      })
+                    : rescuePosition?.key === item.key
+                      ? rescuePosition.seconds
+                      : undefined
+                  : undefined
+              }
               autoplay={autoplayEnabled}
               mini={mode === 'mini'}
               onPlayingChange={setPlaying}
-              onReady={() => setHostedReadyKey(item.key)}
+              onReady={() => {
+                setHostedReadyKey(item.key);
+                setFullReadyKey(item.key);
+              }}
             />
           ) : null}
         </View>
@@ -558,6 +731,13 @@ export function PlaybackHost({
             accessibilityRole="button"
             accessibilityLabel="Expand player"
           />
+        ) : null}
+        {fullVisible && Platform.OS === 'web' && fullReadyKey === item.key ? (
+          // Web drag-capture layer (see the responder note at the
+          // top of this component): covers the player's top zone;
+          // the embed's bottom control strip stays directly
+          // tappable, and a tap on the layer toggles play/pause.
+          <View style={styles.dragLayer} {...fullDragWebPan.panHandlers} />
         ) : null}
       </Animated.View>
 
@@ -617,6 +797,16 @@ const createStyles = (colors: ThemeColors) =>
       transform: [{ scale: 0.52 }],
     },
     stageFill: { flex: 1 },
+    // Web drag-capture layer over the full player: top zone only,
+    // so the embed's bottom control strip (seek, play/pause,
+    // fullscreen) keeps receiving its own taps.
+    dragLayer: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      height: '72%',
+    },
     // The mini dock: a slim 64-tall strip docked above the bottom
     // nav, YouTube-miniplayer style — spacer where the player
     // window sits, then the title/channel, then real buttons
