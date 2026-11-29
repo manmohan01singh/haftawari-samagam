@@ -14,7 +14,10 @@
  * replayed to late subscribers (the dock-return catch-up) and
  * forgotten on unregister (an epoch remount's dead instance must
  * not catch anyone up); time reports fan out only to the key's
- * listeners and stop after unsubscribe.
+ * listeners and stop after unsubscribe. The second half exercises
+ * the transition-recovery state machine (transitionRecovery.ts):
+ * arm only when playing at the transition, replay then muted
+ * escalation, deliberate-pause disarm, window expiry.
  *
  * Run:  node scripts/verify-player-bridge.mjs   (exit 1 on any FAIL)
  */
@@ -40,6 +43,19 @@ const { outputText } = ts.transpileModule(source, {
 const modulePath = path.join(outDir, 'playerBridge.cjs');
 fs.writeFileSync(modulePath, outputText);
 const bridge = require(modulePath);
+
+// The transition-recovery state machine (transitionRecovery.ts)
+// is pure like the bridge — transpile and exercise it here too.
+const recoverySource = fs.readFileSync(
+  path.join(repoRoot, 'src', 'features', 'playback', 'transitionRecovery.ts'),
+  'utf8',
+);
+const { outputText: recoveryOutput } = ts.transpileModule(recoverySource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+});
+const recoveryPath = path.join(outDir, 'transitionRecovery.cjs');
+fs.writeFileSync(recoveryPath, recoveryOutput);
+const recovery = require(recoveryPath);
 
 let passed = 0;
 let failed = 0;
@@ -107,6 +123,102 @@ bridge.onSessionPlayerPlaying(KEY, (p) => {
   playingSeen2 = p;
 });
 check('playing is NOT replayed after unregister', playingSeen2, null);
+
+// ── Transition recovery ───────────────────────────────────────────
+// A dock/expand arms recovery only when the video was playing as
+// the transition began; a self-pause inside the window is answered
+// with a replay, the second check escalates to the muted pattern
+// (plain player only), a deliberate pause disarms it forever, and
+// the window closes for good.
+const RK = 'video-recovery';
+check(
+  'no arm when the video was paused at the transition',
+  recovery.armTransitionRecovery(RK, false, 1000),
+  null,
+);
+const rec = recovery.armTransitionRecovery(RK, true, 1000);
+check('armed when playing at the transition', rec !== null && rec.key === RK, true);
+check(
+  'first check replays a self-paused embed',
+  recovery.nextRecoveryAction(rec, {
+    currentKey: RK,
+    reportedPlaying: false,
+    now: 1450,
+    mutedEscalation: true,
+  }),
+  'play',
+);
+check(
+  'second check escalates to the muted pattern (plain player)',
+  recovery.nextRecoveryAction(rec, {
+    currentKey: RK,
+    reportedPlaying: false,
+    now: 2400,
+    mutedEscalation: true,
+  }),
+  'play-muted',
+);
+const recSession = recovery.armTransitionRecovery(RK, true, 1000);
+recovery.nextRecoveryAction(recSession, {
+  currentKey: RK,
+  reportedPlaying: false,
+  now: 1450,
+  mutedEscalation: false,
+});
+check(
+  'second check stays a plain replay without setMuted (session embed)',
+  recovery.nextRecoveryAction(recSession, {
+    currentKey: RK,
+    reportedPlaying: false,
+    now: 2400,
+    mutedEscalation: false,
+  }),
+  'play',
+);
+const recPlaying = recovery.armTransitionRecovery(RK, true, 1000);
+check(
+  'no action while the embed reports playing',
+  recovery.nextRecoveryAction(recPlaying, {
+    currentKey: RK,
+    reportedPlaying: true,
+    now: 1450,
+    mutedEscalation: true,
+  }),
+  'none',
+);
+check(
+  'a check for a different item does nothing',
+  recovery.nextRecoveryAction(recPlaying, {
+    currentKey: 'other-video',
+    reportedPlaying: false,
+    now: 1450,
+    mutedEscalation: true,
+  }),
+  'none',
+);
+const recPaused = recovery.armTransitionRecovery(RK, true, 1000);
+recovery.noteRecoveryPauseCommand(recPaused, 1200);
+check(
+  'a deliberate pause after the transition disarms recovery',
+  recovery.nextRecoveryAction(recPaused, {
+    currentKey: RK,
+    reportedPlaying: false,
+    now: 1450,
+    mutedEscalation: true,
+  }),
+  'none',
+);
+const recExpired = recovery.armTransitionRecovery(RK, true, 1000);
+check(
+  'no action after the recovery window closes',
+  recovery.nextRecoveryAction(recExpired, {
+    currentKey: RK,
+    reportedPlaying: false,
+    now: 1000 + recovery.RECOVERY_WINDOW_MS + 1,
+    mutedEscalation: true,
+  }),
+  'none',
+);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);
