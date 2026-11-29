@@ -15,12 +15,30 @@ import type { PublishState, SessionStatus, UserRole } from '../../../types/datab
  * Turn a raw backend error into a short human message. Supabase /
  * PostgREST errors carry codes and constraint names that mean nothing
  * to an admin at the point of failure (and can read like JSON); map the
- * recognisable cases and fall back to a plain retry message. The raw
- * error is never shown verbatim.
+ * recognisable cases and fall back to a plain retry message. A raw
+ * BACKEND error is never shown verbatim — the one exception is the
+ * service layer's own composed messages (see below), which are
+ * written for the admin's eyes.
  */
 export function friendlyError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   const lower = raw.toLowerCase();
+  // The admin service layer's OWN composed messages are written to be
+  // shown verbatim — they are the actionable answer (a duplicate add,
+  // a link YouTube has no video for, a link that is not a video link).
+  // They must never be swallowed by the mapping below: the duplicate
+  // message embeds the video's title, so its length is unbounded and
+  // the ≤140-char passthrough at the bottom dropped it to the generic
+  // text (field report, 30 Nov 2026: re-adding an existing live video
+  // showed only "Something went wrong"). Checked FIRST for the same
+  // reason — a title could contain a word a backend branch keys on.
+  if (
+    lower.includes('already in the library') ||
+    lower.includes('no youtube video was found for that link') ||
+    lower.includes('does not look like a youtube video link')
+  ) {
+    return raw;
+  }
   if (lower.includes('42501') || lower.includes('permission') || lower.includes('row-level security')) {
     return 'You do not have permission to do this. Make sure you are signed in as an admin.';
   }
