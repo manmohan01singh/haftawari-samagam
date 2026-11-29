@@ -11,6 +11,7 @@ import { spacing, typography, useTheme, type ThemeColors } from '../../../theme'
 import type { SessionStatus, Video } from '../../../types/database';
 import {
   cancelSession,
+  endSessionNow,
   createSession,
   listPublishedVideos,
   listSessionsWithVideo,
@@ -128,7 +129,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   // the video when the session is created — same pipeline as the
   // Videos / Hosted screens.
   const [quickThumb, setQuickThumb] = useState<string | null>(null);
-  const [quickBusy, setQuickBusy] = useState<'fetch' | 'create' | null>(null);
+  const [quickBusy, setQuickBusy] = useState<'fetch' | 'create' | 'live' | null>(null);
   const [quickError, setQuickError] = useState<string | null>(null);
   const [quickNotice, setQuickNotice] = useState<string | null>(null);
 
@@ -426,6 +427,81 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
     }
   };
 
+  // GO LIVE from Quick Create (user, 29 Nov 2026): same one-tap path
+  // as onQuickCreate — publish + thumbnail — but the session starts
+  // THIS moment; no date/time to fill. The scheduled Create session
+  // button stays for sessions planned ahead.
+  const onQuickGoLive = async () => {
+    if (quickBusy || !quickVideo) return;
+    setQuickError(null);
+    setQuickNotice(null);
+    setQuickBusy('live');
+    try {
+      let video = quickVideo;
+      if (video.publish_state !== 'published') {
+        video = await setVideoPublishState(video, 'published', ctx.userId);
+      }
+      if (quickThumb) {
+        await setVideoThumbnail(video.id, quickThumb, ctx.userId);
+        video = { ...video, thumbnail_url: quickThumb };
+      }
+      const startIso = new Date().toISOString();
+      const endIso = video.duration_seconds
+        ? new Date(Date.parse(startIso) + video.duration_seconds * 1000).toISOString()
+        : null;
+      const session = await createSession(
+        {
+          videoId: video.id,
+          title: quickTitle.trim() ? quickTitle.trim() : null,
+          scheduledStartAt: startIso,
+          scheduledEndAt: endIso,
+        },
+        ctx.userId,
+      );
+      const videoRef = {
+        id: video.id,
+        title: video.title,
+        youtube_video_id: video.youtube_video_id,
+        thumbnail_url: video.thumbnail_url,
+        duration_seconds: video.duration_seconds,
+      };
+      setSessions((prev) => [{ ...session, video: videoRef }, ...(prev ?? [])]);
+      setPublishedVideos((prev) =>
+        prev.some((v) => v.id === video.id)
+          ? prev.map((v) => (v.id === video.id ? video : v))
+          : [video, ...prev],
+      );
+      setQuickNotice(`LIVE now: "${video.title}" — playing as a session from this moment.`);
+      setQuickUrl('');
+      setQuickVideo(null);
+      setQuickTitle('');
+      setQuickThumb(null);
+    } catch (err) {
+      setQuickError(friendlyError(err));
+    } finally {
+      setQuickBusy(null);
+    }
+  };
+
+  const onEndNow = async (session: SessionWithVideo) => {
+    setBusyId(session.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await endSessionNow(session, ctx.userId);
+      setSessions((prev) =>
+        (prev ?? []).map((s) =>
+          s.id === session.id ? { ...s, scheduled_end_at: new Date().toISOString() } : s,
+        ),
+      );
+      setNotice('Session ended — it now reads COMPLETED.');
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   // Edit-title state (Phase 13): which session's title is being
   // edited + the draft text. The create form always had a title
   // field; existing sessions previously could not be retitled at all
@@ -611,6 +687,15 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
               disabled={quickBusy != null}
               onPress={() => void onQuickCreate()}
             />
+            <AdminButton
+              title={quickBusy === 'live' ? 'Going LIVE…' : 'Go LIVE now — no date/time'}
+              disabled={quickBusy != null}
+              onPress={() => void onQuickGoLive()}
+            />
+            <Text style={styles.help}>
+              “Go LIVE now” starts the session this very moment — use it when the samagam is
+              starting now. “Create session” above is only for a session planned for later.
+            </Text>
           </>
         ) : null}
       </View>
@@ -857,6 +942,14 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
                   )}
                   {status === 'upcoming' || status === 'now_playing' ? (
                     <View style={styles.actions}>
+                      {status === 'now_playing' ? (
+                        <ConfirmButton
+                          title="End now"
+                          confirmTitle="Tap again to end the live session"
+                          disabled={busyId === session.id}
+                          onConfirm={() => void onEndNow(session)}
+                        />
+                      ) : null}
                       <ConfirmButton
                         title="Cancel session"
                         confirmTitle="Tap again to cancel"

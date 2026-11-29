@@ -561,6 +561,65 @@ export async function cancelSession(session: SamagamSession, actorId: string): P
   });
 }
 
+/**
+ * End a LIVE session right now, in-app (user, 29 Nov 2026: daily work
+ * never goes through SQL). Sets the window end to this moment — the
+ * state machine then truthfully derives COMPLETED and the session
+ * reads "Streamed … ago". Distinct from Cancel, which withdraws a
+ * session that should not have run at all.
+ */
+export async function endSessionNow(session: SamagamSession, actorId: string): Promise<void> {
+  const supabase = requireSupabase();
+  const nowIso = new Date().toISOString();
+  const { error } = await supabase
+    .from('sessions')
+    .update({ scheduled_end_at: nowIso, updated_at: nowIso })
+    .eq('id', session.id);
+  if (error) throw error;
+  await writeAuditLog(actorId, 'session.end_now', 'session', session.id, {
+    video_id: session.video_id,
+    title: session.title,
+    scheduled_start_at: session.scheduled_start_at,
+    ended_at: nowIso,
+  });
+}
+
+/**
+ * GO LIVE in one tap (user, 29 Nov 2026): publish the recording if it
+ * is still a draft, then create a session that starts THIS moment —
+ * no date/time to fill. The end is start + the recording's real
+ * length (createSession's known-end gate fetches the duration from
+ * YouTube if it is somehow unknown, and refuses if it cannot).
+ */
+export async function goLiveNow(video: Video, actorId: string): Promise<SamagamSession> {
+  let v = video;
+  if (v.publish_state !== 'published') {
+    v = await setVideoPublishState(v, 'published', actorId);
+  }
+  const startIso = new Date().toISOString();
+  const endIso =
+    v.duration_seconds != null
+      ? new Date(Date.parse(startIso) + v.duration_seconds * 1000).toISOString()
+      : null;
+  return createSession(
+    { videoId: v.id, title: null, scheduledStartAt: startIso, scheduledEndAt: endIso },
+    actorId,
+  );
+}
+
+/** Plain session rows for admin surfaces that map sessions to videos
+ *  (e. the Videos screen's per-video LIVE state). */
+export async function listSessionsForAdmin(): Promise<SamagamSession[]> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('sessions')
+    .select('*')
+    .order('scheduled_start_at', { ascending: false })
+    .limit(200);
+  if (error) throw error;
+  return (data ?? []) as SamagamSession[];
+}
+
 // ── Categories ───────────────────────────────────────────────────────
 
 export async function listCategories(): Promise<Category[]> {

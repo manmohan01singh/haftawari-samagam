@@ -6,18 +6,22 @@ import { FlatList, Image, StyleSheet, Text, TextInput, View } from 'react-native
 import { EmptyState } from '../../../components/common/EmptyState';
 import { isCustomThumbnail } from '../../../components/video/cardData';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
-import type { Category, Video } from '../../../types/database';
+import type { Category, SamagamSession, Video } from '../../../types/database';
 import { isYouTubeConfigured } from '../../../lib/youtube';
 import {
   addVideoFromYouTube,
   deleteVideo,
   listAllVideos,
   listCategories,
+  endSessionNow,
+  goLiveNow,
+  listSessionsForAdmin,
   setVideoCategory,
   setVideoPublishState,
   setVideoThumbnail,
   updateVideoTitle,
 } from '../adminService';
+import { deriveStatus } from '../../sessions/stateMachine';
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
   AdminButton,
@@ -49,16 +53,77 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   const [editingTitleFor, setEditingTitleFor] = useState<string | null>(null);
   const [videoTitleDraft, setVideoTitleDraft] = useState('');
 
+  const [allSessions, setAllSessions] = useState<SamagamSession[]>([]);
+  const [loadedAtMs, setLoadedAtMs] = useState<number>(0);
+
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [vids, cats] = await Promise.all([listAllVideos(), listCategories()]);
+      const [vids, cats, sess] = await Promise.all([
+        listAllVideos(),
+        listCategories(),
+        listSessionsForAdmin().catch(() => [] as SamagamSession[]),
+      ]);
       setVideos(vids);
       setCategories(cats);
+      setAllSessions(sess);
+      setLoadedAtMs(Date.now());
     } catch (err) {
       setError(friendlyError(err));
     }
   }, []);
+
+  // Which video is LIVE right now (derived with the same state
+  // machine the app uses everywhere — never the stored word alone).
+  const liveByVideo = useMemo(() => {
+    const map = new Map<string, SamagamSession>();
+    if (!videos) return map;
+    const durationOf = new Map(videos.map((v) => [v.id, v.duration_seconds]));
+    for (const s of allSessions) {
+      if (map.has(s.video_id)) continue;
+      const status = deriveStatus({
+        storedStatus: s.status,
+        scheduledStartAt: s.scheduled_start_at,
+        scheduledEndAt: s.scheduled_end_at,
+        durationSeconds: durationOf.get(s.video_id) ?? null,
+        nowMs: loadedAtMs,
+      });
+      if (status === 'now_playing') map.set(s.video_id, s);
+    }
+    return map;
+  }, [videos, allSessions, loadedAtMs]);
+
+  const onGoLive = async (video: Video) => {
+    setBusyId(video.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await goLiveNow(video, ctx.userId);
+      setNotice(`LIVE now: "${video.title}" — it is playing as a session from this moment.`);
+      await load();
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const onEndLive = async (video: Video) => {
+    const session = liveByVideo.get(video.id);
+    if (!session) return;
+    setBusyId(video.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await endSessionNow(session, ctx.userId);
+      setNotice(`Live ended: "${video.title}" — the session now reads COMPLETED.`);
+      await load();
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -195,6 +260,21 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
                   setEditingTitleFor(video.id);
                 }}
               />
+              {liveByVideo.has(video.id) ? (
+                <ConfirmButton
+                  title="End LIVE"
+                  confirmTitle="Tap again to end LIVE"
+                  disabled={busy}
+                  onConfirm={() => void onEndLive(video)}
+                />
+              ) : (
+                <AdminButton
+                  title="Go LIVE"
+                  variant="primary"
+                  disabled={busy}
+                  onPress={() => void onGoLive(video)}
+                />
+              )}
               {video.publish_state === 'published' ? (
                 <AdminButton
                   title="Unpublish"
@@ -366,7 +446,8 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
       />
       <Text style={styles.notice}>
         Note: adding + Publish only lists a video on Home as a normal video. To play a video LIVE
-        as a Samagam session (NOW PLAYING), use Admin → Sessions → “Quick create — paste a link”.
+        as a Samagam session (NOW PLAYING), tap “Go LIVE” on the video below — or schedule one
+        in Admin → Sessions.
       </Text>
     </View>
 
