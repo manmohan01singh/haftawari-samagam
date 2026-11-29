@@ -1,7 +1,10 @@
 import { useFocusEffect } from '@react-navigation/native';
+import * as ImageManipulator from 'expo-image-manipulator';
+import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useState, useMemo } from 'react';
 import { FlatList, Image, StyleSheet, Text, TextInput, View } from 'react-native';
 import { EmptyState } from '../../../components/common/EmptyState';
+import { isCustomThumbnail } from '../../../components/video/cardData';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { Category, Video } from '../../../types/database';
 import { isYouTubeConfigured } from '../../../lib/youtube';
@@ -12,6 +15,7 @@ import {
   listCategories,
   setVideoCategory,
   setVideoPublishState,
+  setVideoThumbnail,
 } from '../adminService';
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
@@ -99,6 +103,57 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   const categoryName = (id: string | null) =>
     id ? (categories.find((c) => c.id === id)?.name ?? 'Unknown category') : 'No category';
 
+  // Custom thumbnail (user request, 29 Nov 2026): any catalogue video
+  // can carry the admin's own photo as its thumbnail — the same
+  // pick → compress → data-URI pipeline the hosted screen uses, saved
+  // through setVideoThumbnail. Cards honour it via listThumbnailUrl /
+  // isCustomThumbnail; the player's own YouTube overlay is YouTube's
+  // and is not affected.
+  const pickThumbnailFor = async (video: Video) => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      setError('Photo access is needed to choose a thumbnail.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 1,
+    });
+    if (result.canceled || !result.assets?.[0]) return;
+    try {
+      const manipulated = await ImageManipulator.manipulateAsync(
+        result.assets[0].uri,
+        [{ resize: { width: 640 } }],
+        { compress: 0.72, format: ImageManipulator.SaveFormat.JPEG, base64: true },
+      );
+      if (!manipulated.base64) throw new Error('Could not process that image.');
+      const dataUri = `data:image/jpeg;base64,${manipulated.base64}`;
+      await runRowAction(
+        video,
+        async () => {
+          await setVideoThumbnail(video.id, dataUri, ctx.userId);
+          return { ...video, thumbnail_url: dataUri };
+        },
+        `Thumbnail saved — cards for "${video.title}" will show your photo.`,
+      );
+    } catch (err) {
+      setError(friendlyError(err));
+    }
+  };
+
+  const resetThumbnail = (video: Video) => {
+    if (!video.youtube_video_id) return;
+    const original = `https://i.ytimg.com/vi/${video.youtube_video_id}/maxresdefault.jpg`;
+    void runRowAction(
+      video,
+      async () => {
+        await setVideoThumbnail(video.id, original, ctx.userId);
+        return { ...video, thumbnail_url: original };
+      },
+      `Thumbnail reset to the YouTube original: "${video.title}"`,
+    );
+  };
+
   // Virtualised list (deepest-audit fix): the library used to be a
   // ScrollView + .map() — every card mounted at once. The add form,
   // banners and list header ride as ListHeaderComponent; loading and
@@ -160,6 +215,19 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
                   setCategoryPickerFor((cur) => (cur === video.id ? null : video.id))
                 }
               />
+              <AdminButton
+                title="Thumbnail"
+                disabled={busy}
+                onPress={() => void pickThumbnailFor(video)}
+              />
+              {video.youtube_video_id &&
+              isCustomThumbnail(video.thumbnail_url, video.youtube_video_id) ? (
+                <AdminButton
+                  title="Reset thumb"
+                  disabled={busy}
+                  onPress={() => resetThumbnail(video)}
+                />
+              ) : null}
               <ConfirmButton
                 title="Delete"
                 confirmTitle="Tap again to delete"

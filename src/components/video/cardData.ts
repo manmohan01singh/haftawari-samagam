@@ -51,8 +51,27 @@ export interface CardVideoData {
  * reserved for hero/watch surfaces.
  */
 export function listThumbnailUrl(youtubeVideoId: string | null, storedUrl: string | null): string | null {
+  // A custom thumbnail set by the admin (user request, 29 Nov 2026)
+  // wins over the derived YouTube image on every list surface.
+  if (storedUrl && isCustomThumbnail(storedUrl, youtubeVideoId)) {
+    return downgradeYouTubeThumbnailUrl(storedUrl);
+  }
   if (youtubeVideoId) return `https://i.ytimg.com/vi/${youtubeVideoId}/mqdefault.jpg`;
   return storedUrl ? downgradeYouTubeThumbnailUrl(storedUrl) : null;
+}
+
+/**
+ * True when the stored thumbnail is NOT simply this video's own
+ * YouTube image — i. an admin-set custom thumbnail (an uploaded data
+ * URI, or any non-YouTube URL). A stored ytimg URL for the same video
+ * id is the default, however it was written.
+ */
+export function isCustomThumbnail(storedUrl: string | null, youtubeVideoId: string | null): boolean {
+  if (!storedUrl) return false;
+  if (storedUrl.startsWith('data:')) return true;
+  const match = storedUrl.match(/i\.ytimg\.com\/vi\/([^/]+)\//);
+  if (!match) return true;
+  return youtubeVideoId != null && match[1] !== youtubeVideoId;
 }
 
 /**
