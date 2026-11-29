@@ -28,6 +28,13 @@ import {
   unregisterSessionPlayer,
 } from '../../features/playback/playerBridge';
 import { persistDockPosition, usePlaybackStore } from '../../features/playback/playbackStore';
+import {
+  armTransitionRecovery,
+  nextRecoveryAction,
+  noteRecoveryPauseCommand,
+  RECOVERY_CHECK_DELAYS_MS,
+  type TransitionRecovery,
+} from '../../features/playback/transitionRecovery';
 import { serverClock } from '../../features/sessions/serverClock';
 import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
 import { formatClock } from '../../features/library/format';
@@ -49,14 +56,16 @@ import type { RootStackParamList } from '../../navigation/types';
  *   inside the screen.
  * - mode 'mini', YouTube: the dock is a slim 104×59 window in a
  *   64-tall DOCK strip above the bottom nav — YouTube-miniplayer
- *   proportions, picture edge-to-edge, title + channel beside the
- *   picture, play/pause and close as real buttons in the strip,
- *   tap the picture or the title to expand back to Watch. (The
- *   earlier 200-wide window in a 129 strip, with a black shade
- *   over the picture, was the user's "boht broad, black shadow
- *   and lines" complaint, 28 Nov 2026.) The picture in the window
- *   is the FULL-SIZE stage, transform-scaled down — see CONSTANT
- *   STAGE below; the iframe's layout box never changes size. On
+ *   proportions, title + channel beside the picture, play/pause
+ *   and close as real buttons in the strip, tap the picture or
+ *   the title to expand back to Watch. (The earlier 200-wide
+ *   window in a 129 strip, with a black shade over the picture,
+ *   was the user's "boht broad, black shadow and lines"
+ *   complaint, 28 Nov 2026.) The picture in the window is a LIVE
+ *   CENTRE WINDOW of the full-size stage, shown through a
+ *   clipping viewport — see CONSTANT STAGE / CLIPPED WINDOW
+ *   below; the iframe's layout box never changes size and no
+ *   transform ever touches it or its ancestors. On
  *   routes where the mini must not show (a session watch, admin,
  *   auth) the embed parks off-screen at that same stage size —
  *   and the park-pause effect pauses it there; a parked player
@@ -321,6 +330,121 @@ export function PlaybackHost({
     if (item.sessionId != null) return sessionTimeRef.current;
     return ytRef.current?.getCurrentTime() ?? null;
   }, [item]);
+
+  // TRANSITION RECOVERY (mini-player phone-stall fix, 29 Nov
+  // 2026 — see transitionRecovery.ts for the full rationale):
+  // the embed can still pause ITSELF across a dock/expand on
+  // Android even with the geometry fixed below, and the store's
+  // `playing` is only the embed's last report — without a net,
+  // that self-pause is permanent until the next tap. Every pause
+  // THIS host issues goes through commandPause, which stamps the
+  // armed recovery: a deliberate pause always disarms it.
+  const recoveryRef = useRef<TransitionRecovery | null>(null);
+  const recoveryTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  // Set when a muted-escalation play is in flight for an item:
+  // the moment the embed reports playing again, the sound comes
+  // back (the Shorts autoplay pattern, completed).
+  const mutedRecoveryKeyRef = useRef<string | null>(null);
+  const commandPause = useCallback(() => {
+    noteRecoveryPauseCommand(recoveryRef.current, Date.now());
+    pauseActivePlayer();
+  }, [pauseActivePlayer]);
+  const runRecoveryCheck = useCallback(
+    (recovery: TransitionRecovery) => {
+      const st = usePlaybackStore.getState();
+      const current = st.item;
+      const action = nextRecoveryAction(recovery, {
+        currentKey: current?.key ?? null,
+        reportedPlaying: st.playing,
+        now: Date.now(),
+        // The muted escalation needs setMuted — only the plain
+        // Watch player's handle has it (session embeds and the
+        // hosted player get plain replays).
+        mutedEscalation:
+          current != null && current.kind === 'youtube' && current.sessionId == null,
+      });
+      if (action === 'none' || !current) return;
+      if (action === 'play-muted') {
+        mutedRecoveryKeyRef.current = current.key;
+        ytRef.current?.setMuted(true);
+      }
+      playActivePlayer();
+    },
+    [playActivePlayer],
+  );
+  // Arm on every full ↔ mini transition of a YouTube item that
+  // was playing as the transition began (either direction — the
+  // phone stalled both ways), and schedule the two checks. A
+  // transition of a paused video arms nothing.
+  const prevRecoveryModeRef = useRef(mode);
+  useEffect(() => {
+    const prev = prevRecoveryModeRef.current;
+    prevRecoveryModeRef.current = mode;
+    if (mode === 'closed' || !item) {
+      recoveryRef.current = null;
+      for (const t of recoveryTimersRef.current) clearTimeout(t);
+      recoveryTimersRef.current = [];
+      return;
+    }
+    const isTransition =
+      (prev === 'full' && mode === 'mini') || (prev === 'mini' && mode === 'full');
+    // Not a transition (a re-render, an item patch, a surface
+    // re-open of the same item): leave any armed recovery and
+    // its timers exactly as they are — a stale check neutralises
+    // itself against the current key in nextRecoveryAction.
+    if (!isTransition || item.kind !== 'youtube') return;
+    for (const t of recoveryTimersRef.current) clearTimeout(t);
+    recoveryTimersRef.current = [];
+    const recovery = armTransitionRecovery(
+      item.key,
+      usePlaybackStore.getState().playing,
+      Date.now(),
+    );
+    recoveryRef.current = recovery;
+    if (!recovery) return;
+    for (const delay of RECOVERY_CHECK_DELAYS_MS) {
+      recoveryTimersRef.current.push(
+        setTimeout(() => runRecoveryCheck(recovery), delay),
+      );
+    }
+  }, [mode, item, runRecoveryCheck]);
+  // Complete a muted escalation: playing again → sound back.
+  // Any other key/close state drops the pending unmute.
+  useEffect(() => {
+    const key = mutedRecoveryKeyRef.current;
+    if (!key) return;
+    if (!item || item.key !== key) {
+      mutedRecoveryKeyRef.current = null;
+      return;
+    }
+    if (playing) {
+      mutedRecoveryKeyRef.current = null;
+      ytRef.current?.setMuted(false);
+    }
+  }, [playing, item]);
+  // The last instant the mode (or the item) changed: the
+  // park-pause effect below must never land a pause inside a
+  // transition's landing window (see its comment).
+  const lastTransitionAtRef = useRef(0);
+  useEffect(() => {
+    lastTransitionAtRef.current = Date.now();
+  }, [mode, item?.key]);
+  // Expand bridging window (same fix): expanding flips the store
+  // to 'full' at once, but on a slow phone the route name and the
+  // Watch slot can land noticeably later — until they do, the
+  // player keeps the dock-window geometry (the bridging branch
+  // below) instead of flashing to the parked style, which the
+  // park-pause could then mistake for a hidden player.
+  const [expandBridgeActive, setExpandBridgeActive] = useState(false);
+  const prevBridgeModeRef = useRef(mode);
+  useEffect(() => {
+    const prev = prevBridgeModeRef.current;
+    prevBridgeModeRef.current = mode;
+    if (prev !== 'mini' || mode !== 'full') return;
+    setExpandBridgeActive(true);
+    const t = setTimeout(() => setExpandBridgeActive(false), 1600);
+    return () => clearTimeout(t);
+  }, [mode]);
   // Which hosted item has a loaded, controllable player. The
   // floating mini only offers play/pause once this matches — before
   // that (URL still minting, or the signed-out gate) a transport
@@ -393,13 +517,25 @@ export function PlaybackHost({
   // → 200×113 mini stage → slot size, via the stageFill ↔
   // miniStage style swap and the wrapper's width/height change).
   // Now the stage size is captured from the item's measured slot
-  // and then FROZEN for as long as the item lives: full mode
-  // places the stage over the slot 1:1, the dock transform-scales
-  // that same box into the 104×59 window, and parking moves it
-  // off-screen — position and scale change, width/height never
-  // do. The size only moves when a slot for the item is actually
-  // (re)measured in full view, i.e. a genuine viewport change
-  // (rotation, a different surface), never on a dock/expand.
+  // and then FROZEN for as long as the item lives. The size only
+  // moves when a slot for the item is actually (re)measured in
+  // full view, i.e. a genuine viewport change (rotation, a
+  // different surface), never on a dock/expand.
+  //
+  // CLIPPED WINDOW (second phone-stall fix, later the same day):
+  // the first fix docked by TRANSFORM-SCALING the frozen stage
+  // into the 104×59 window. The phone still stalled: the layout
+  // box never moved, but the player's RENDERED size fell to
+  // 104×59 — under YouTube's documented 200×200 minimum embed
+  // viewport — and a scale change on an ancestor makes Android
+  // Chrome re-raster the cross-process iframe's surface, which
+  // the mobile player stack answers by pausing. The stage now
+  // sits inside a plain viewport View (see the placement note at
+  // the render): full mode the viewport IS the slot and the
+  // stage sits at 0,0; the dock makes the viewport the 104×59
+  // window and centres the stage under its clip; parking moves
+  // the viewport off-screen. Only positions change — no resize,
+  // no transform, no remount, no re-parent, in either direction.
   // (The drag-down-to-minimize gesture that also lived here was
   // removed the same day on the user's order: Back is now the
   // only way to dock.)
@@ -449,12 +585,18 @@ export function PlaybackHost({
   // is still coming, the player now stays at its mini geometry —
   // visible, playing, same single instance — and the slot takes
   // over the moment it measures. No remount, no restart.
+  // Phone-stall fix (29 Nov 2026): the bridge ALSO holds for the
+  // first 1.6 s after ANY mini → full flip (expandBridgeActive),
+  // even before the route name has updated to Watch — on a slow
+  // phone that update can lag the tap by most of a second, and
+  // without the bridge the player flashed to the parked style
+  // mid-expand, where the park-pause could catch it.
   const bridging =
     mode === 'full' &&
     item != null &&
     !barHidden &&
     !fullVisible &&
-    ((isWatchRoute && watchKind === 'plain') || sessionRouteOwns);
+    ((isWatchRoute && watchKind === 'plain') || sessionRouteOwns || expandBridgeActive);
   const bridgeYouTubeVisible = bridging && item?.kind === 'youtube';
   const bridgeHostedVisible = bridging && item?.kind === 'hosted';
   // A rescue player on the Watch screen owns this item right now:
@@ -492,10 +634,10 @@ export function PlaybackHost({
   React.useEffect(() => {
     if (!barHidden || !item || mode === 'closed') return;
     const t = setInterval(() => {
-      pauseActivePlayer();
+      commandPause();
     }, 2500);
     return () => clearInterval(t);
-  }, [barHidden, item, mode, pauseActivePlayer]);
+  }, [barHidden, item, mode, commandPause]);
 
   // Dock position writer (fix round 6, R5-7): while the dock
   // plays, note the position every 5 s so a full page load can
@@ -579,8 +721,8 @@ export function PlaybackHost({
   // and cold-mounted a fresh one at hand-back, which reloaded the
   // embed on every rescue round-trip (the "mini discontinuity").
   React.useEffect(() => {
-    if (suppressed) pauseActivePlayer();
-  }, [suppressed, pauseActivePlayer]);
+    if (suppressed) commandPause();
+  }, [suppressed, commandPause]);
   const prevSuppressedRef = useRef(false);
   React.useEffect(() => {
     const was = prevSuppressedRef.current;
@@ -751,7 +893,7 @@ export function PlaybackHost({
     visibleRef.current = playerVisible;
     if (!item || playerVisible) return;
     const pauseNow = () => {
-      pauseActivePlayer();
+      commandPause();
       setPlaying(false);
     };
     // Bar-hidden routes FIRST (fix round 6, R5-2): on a session,
@@ -774,11 +916,23 @@ export function PlaybackHost({
     // changes the route (which re-runs this effect). Never pause
     // while Watch owns the screen.
     if (isWatchRoute) return;
+    // Transition guard (phone-stall fix, 29 Nov 2026): a dock or
+    // expand passes through a brief not-visible window while the
+    // route name and the slot land — on the desktop that window
+    // is far under 900 ms, but on the user's phone it can run
+    // longer, and the pause then landed on a legitimate expand:
+    // the app itself stopped the video it was supposed to carry
+    // across. The delay now stretches so the pause can never
+    // fire within 1.7 s of the last mode/item change; a player
+    // that is STILL invisible after that is genuinely parked
+    // (fault 19) and is paused exactly as before.
+    const sinceTransition = Date.now() - lastTransitionAtRef.current;
+    const delay = Math.max(900, 1700 - sinceTransition);
     const t = setTimeout(() => {
       if (!visibleRef.current) pauseNow();
-    }, 900);
+    }, delay);
     return () => clearTimeout(t);
-  }, [playerVisible, mode, item, itemKind, setPlaying, barHidden, isWatchRoute, suppressed, pauseActivePlayer]);
+  }, [playerVisible, mode, item, itemKind, setPlaying, barHidden, isWatchRoute, suppressed, commandPause]);
   const bottomOffset = layout.bottomNavHeight + Math.max(insets.bottom, 12) + 8;
 
   // The empty return — AFTER every hook above (see the hooks-first
@@ -786,7 +940,7 @@ export function PlaybackHost({
   if (!item || mode === 'closed') return null;
 
   const togglePlay = () => {
-    if (playing) pauseActivePlayer();
+    if (playing) commandPause();
     else playActivePlayer();
     // Native YouTube reports no state back; follow the command so
     // the icon stays truthful to what the bar last asked for. Web
@@ -842,12 +996,39 @@ export function PlaybackHost({
 
   // Player placement ------------------------------------------------
   // YouTube items are placed by the CONSTANT STAGE rules (see the
-  // stageSize note above): the wrapper IS the stage box — its
-  // width/height are stageW×stageH in every mode; only position
-  // and (in the dock) a centre scale change.
-  let playerStyle: ViewStyle;
+  // stageSize note above) PLUS the clipped-window dock (phone-stall
+  // fix, 29 Nov 2026 — this replaces the v83 transform-scale dock):
+  //
+  // - A plain VIEWPORT View, always in the tree at the same place
+  //   whenever a YouTube item exists, is the box the screen sees:
+  //   the Watch slot in full mode, the 104×59 dock window (clipped,
+  //   rounded) in mini/bridge mode, off-screen when parked.
+  // - The stage (the Animated.View holding the player) lives INSIDE
+  //   the viewport at stageW×stageH in EVERY mode — at 0,0 in full
+  //   and parked, centred on the window in the dock (left/top
+  //   negative offsets). Only positions ever change.
+  //
+  // The v83 dock TRANSFORM-SCALED the stage to 0.267: the layout
+  // box never moved, but the player's RENDERED size fell to
+  // 104×59 — far under YouTube's documented 200×200 minimum embed
+  // viewport — and Android Chrome re-rasters a cross-process
+  // iframe's surface when an ancestor's scale changes, which the
+  // mobile player stack answers by pausing. Desktop Chrome rides
+  // the same scale out invisibly, which is why every cloud
+  // regression passed while the user's phone kept stalling
+  // ("rukdi video", reported twice). A whole-frame shrunk picture
+  // inside an iframe embed can only be made by resizing the
+  // iframe (the pre-v83 rebuffer) or by scaling it (v83) — both
+  // are dead ends on Android — so the dock window now shows a
+  // LIVE CENTRE WINDOW of the full-size frame: the player renders
+  // at exactly its full-mode size and conditions, a real slice of
+  // it is painted in the window, and nothing about the embed's
+  // own rendering ever changes across dock/expand. The full frame
+  // returns untouched on expand.
+  let viewportStyle: ViewStyle = {};
+  let stageStyle: ViewStyle = {};
   if (item.kind === 'youtube' && fullVisible && slotRect) {
-    playerStyle = {
+    viewportStyle = {
       position: 'absolute',
       left: slotRect.x,
       top: slotRect.y,
@@ -857,34 +1038,40 @@ export function PlaybackHost({
       // renders may ever paint over the sheet below it.
       overflow: 'hidden',
     };
-  } else if (item.kind === 'youtube' && (miniCardVisible || bridgeYouTubeVisible)) {
-    // The dock window is 104×59 at left 8, its bottom edge at
-    // bottomOffset - 5 (see the miniDock strip below). Scaling is
-    // about the element's centre, so centre the stage box on the
-    // window's box: left = 8 + 104/2 - stageW/2, and the bottom
-    // offset likewise centres stageH on the 59-tall window. The
-    // rendered picture then fills the window edge-to-edge (the
-    // stage and the window are both ~16:9; the hair of difference
-    // is absorbed by the black background + clip, as before).
-    const dockScale = 104 / stageW;
-    playerStyle = {
+    stageStyle = {
       position: 'absolute',
-      left: 60 - stageW / 2,
-      bottom: bottomOffset - 5 + 59 / 2 - stageH / 2,
+      left: 0,
+      top: 0,
       width: stageW,
       height: stageH,
-      // The radius is scaled with the box, so divide it back to
-      // keep the same ~6px visual rounding the old window had.
-      borderRadius: 6 / dockScale,
+    };
+  } else if (item.kind === 'youtube' && (miniCardVisible || bridgeYouTubeVisible)) {
+    // The dock window: 104×59 at left 8, its bottom edge at
+    // bottomOffset - 5 (the miniDock strip's spacer box). The
+    // stage centres on the window — its middle 104×59 shows
+    // through the clip; the rest is simply not painted.
+    viewportStyle = {
+      position: 'absolute',
+      left: 8,
+      bottom: bottomOffset - 5,
+      width: 104,
+      height: 59,
+      borderRadius: 6,
       overflow: 'hidden',
       backgroundColor: '#000000',
-      transform: [{ scale: dockScale }],
+    };
+    stageStyle = {
+      position: 'absolute',
+      left: (104 - stageW) / 2,
+      top: (59 - stageH) / 2,
+      width: stageW,
+      height: stageH,
     };
   } else if (item.kind === 'youtube') {
     // Parked (a route where no mini may show, or 'full' before
     // the slot has measured): off-screen at the SAME stage size —
     // mounted, and paused by the park-pause effect.
-    playerStyle = {
+    viewportStyle = {
       position: 'absolute',
       left: -2000,
       top: 0,
@@ -892,7 +1079,18 @@ export function PlaybackHost({
       height: stageH,
       overflow: 'hidden',
     };
-  } else if (fullVisible && slotRect) {
+    stageStyle = {
+      position: 'absolute',
+      left: 0,
+      top: 0,
+      width: stageW,
+      height: stageH,
+    };
+  }
+  // Hosted items keep their single-element placement (native
+  // player — no iframe, no viewport rules to respect).
+  let playerStyle: ViewStyle;
+  if (fullVisible && slotRect) {
     // Hosted, full: the native player's view takes the slot
     // exactly (it has no viewport-resize cost, so it never needed
     // the constant-stage treatment).
@@ -970,13 +1168,24 @@ export function PlaybackHost({
           </Pressable>
         </View>
       ) : null}
-      <Animated.View
-        style={playerStyle}
-        pointerEvents={playerVisible ? 'auto' : 'none'}
-        {...(hostedMiniVisible ? miniPan.panHandlers : {})}
-      >
-        <View style={item.kind === 'youtube' ? { width: stageW, height: stageH } : styles.stageFill}>
-          {mountPlayer && item.kind === 'youtube' && item.sessionId && item.youtubeVideoId ? (
+      {item.kind === 'youtube' ? (
+        // The CLIPPED-WINDOW structure (phone-stall fix — see the
+        // placement note above): a plain viewport View that is
+        // ALWAYS in the tree at this place for a YouTube item,
+        // and the stage inside it. Neither element ever unmounts
+        // or changes parent across full / mini / parked — only
+        // their style props move, so the iframe's DOM node,
+        // parent chain and layout box are untouchable by
+        // transitions. box-none: the viewport box itself never
+        // eats a tap; its children (the player, the expand layer)
+        // stay hittable exactly as before.
+        <View style={viewportStyle} pointerEvents="box-none">
+          <Animated.View
+            style={stageStyle}
+            pointerEvents={playerVisible ? 'auto' : 'none'}
+          >
+            <View style={{ width: stageW, height: stageH }}>
+              {mountPlayer && item.sessionId && item.youtubeVideoId ? (
             // Session item (seamless-player fix): the instance is
             // the SESSION embed — frozen ?start=, controls=0 while
             // live — and it is the same element on the SessionWatch
@@ -1077,7 +1286,45 @@ export function PlaybackHost({
                 if (rp) st.setRescuePosition(null);
               }}
             />
-          ) : mountPlayer && item.kind === 'hosted' && item.videoRowId ? (
+          ) : null}
+            </View>
+            {miniCardVisible ? (
+              // The card body expands (the dock beside it carries
+              // the title and the transport/close controls — nothing
+              // rides on the picture any more, fix round 4 #20).
+              <Pressable
+                style={StyleSheet.absoluteFill}
+                onPress={expandToWatch}
+                accessibilityRole="button"
+                accessibilityLabel="Expand player"
+              />
+            ) : null}
+            {fullVisible && sessionRouteOwns && item.sessionLive && item.youtubeVideoId ? (
+              // The on-player live transport (see SessionLiveOverlay):
+              // ONLY on the expanded session surface — fullVisible is
+              // false in the dock and while parked/bridging, so the
+              // mini keeps its own chrome and nothing overlays a
+              // hidden player. The embed underneath is chromeless
+              // (controls=0), so this overlay is the only transport
+              // on the picture — elapsed + LIVE, never a duration.
+              <SessionLiveOverlay
+                playing={playing}
+                getTime={activePlayerTime}
+                onTogglePlay={togglePlay}
+                onGoLive={goLiveEdge}
+                onFullscreen={() => sessionEmbedRef.current?.goFullscreen?.()}
+              />
+            ) : null}
+          </Animated.View>
+        </View>
+      ) : (
+        <Animated.View
+          style={playerStyle}
+          pointerEvents={playerVisible ? 'auto' : 'none'}
+          {...(hostedMiniVisible ? miniPan.panHandlers : {})}
+        >
+          <View style={styles.stageFill}>
+            {mountPlayer && item.videoRowId ? (
             <HostedWatchPlayer
               key={item.key}
               ref={hostedRef}
@@ -1119,34 +1366,8 @@ export function PlaybackHost({
             accessibilityLabel="Expand player"
           />
         ) : null}
-        {miniCardVisible ? (
-          // The card body expands (the dock beside it carries the
-          // title and the transport/close controls — nothing rides
-          // on the picture any more, fix round 4 #20).
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={expandToWatch}
-            accessibilityRole="button"
-            accessibilityLabel="Expand player"
-          />
-        ) : null}
-        {fullVisible && sessionRouteOwns && item.sessionLive && item.youtubeVideoId ? (
-          // The on-player live transport (see SessionLiveOverlay):
-          // ONLY on the expanded session surface — fullVisible is
-          // false in the dock and while parked/bridging, so the
-          // mini keeps its own chrome and nothing overlays a
-          // hidden player. The embed underneath is chromeless
-          // (controls=0), so this overlay is the only transport
-          // on the picture — elapsed + LIVE, never a duration.
-          <SessionLiveOverlay
-            playing={playing}
-            getTime={activePlayerTime}
-            onTogglePlay={togglePlay}
-            onGoLive={goLiveEdge}
-            onFullscreen={() => sessionEmbedRef.current?.goFullscreen?.()}
-          />
-        ) : null}
-      </Animated.View>
+        </Animated.View>
+      )}
 
       {hostedMiniVisible ? (
         // The mini's buttons ride the SAME drag transform in an
