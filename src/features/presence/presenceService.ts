@@ -1,4 +1,5 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
+import { AppState, Platform } from 'react-native';
 import { requireSupabase } from '../../lib/supabase';
 import type { PresenceMember, PresenceSnapshot } from './types';
 
@@ -75,6 +76,39 @@ import type { PresenceMember, PresenceSnapshot } from './types';
  * settle step (`settleAfterJoinLeave`) removes the tracked entry but
  * keeps the channel alive for the observers; full teardown still
  * waits for the last subscriber of either kind.
+ *
+ * ── Freshness: away = not watching (29 Nov 2026) ──────────────────
+ *
+ * Graceful leaves and socket-kill vanishes already propagate in
+ * ~1–2.5 s. The one slow path was a client that goes SILENT without
+ * closing its socket — phone PWA backgrounded/frozen, screen locked,
+ * network silently dropped: its entry then survived until the
+ * server's heartbeat timeout, so other viewers kept seeing a stale
+ * "5 watching" long after someone had stopped watching. The app now
+ * speaks for itself: when the page/app goes away (web:
+ * `visibilitychange` → hidden, plus `pagehide` as the reliable close
+ * signal; native: AppState leaving 'active'), every tracked join is
+ * promptly untracked — best-effort, through the same per-session
+ * queue — so the count drops for everyone else within ~2.5 s. With
+ * the user's Route 1 the embed pauses when the app is left anyway,
+ * so "hidden = not watching" matches reality. When the app returns
+ * (`visibilitychange` → visible / `pageshow` / AppState 'active'),
+ * each join that was auto-untracked re-tracks its LATEST payload
+ * (`entry.me`, refreshed by any join that landed meanwhile) and
+ * every entry re-emits its current state, so observer cards refresh
+ * immediately instead of waiting for the next sync event.
+ *
+ * Discipline: the lifecycle listeners are registered ONCE (lazily,
+ * on the first join/observe), never per join. The away/return steps
+ * re-check everything at execution time — the app may have returned
+ * already (away step stands down), gone away again (return step
+ * stands down), or the join may have really left meanwhile (its
+ * subscriber is gone and its settle step cleared `entry.me`), in
+ * which case the pending re-track is a no-op: a dead handle is never
+ * resurrected. While away, the subscribe callback and the payload-
+ * refresh path refuse to track, so a socket that reconnects in the
+ * background cannot silently resurrect the count either; they mark
+ * the entry as owing a re-track instead.
  */
 
 /** Opaque token for one join; hand it back to `leavePresence`. */
@@ -100,6 +134,15 @@ interface SessionEntry {
   me: PresenceMember | null;
   channel: RealtimeChannel | null;
   subscribed: boolean;
+  /**
+   * True when this entry's tracked join was auto-untracked because
+   * the app went away and owes a re-track on return. Cleared by the
+   * return step (which re-checks the join is still alive before
+   * tracking) and by channel teardown (a fresh channel's subscribe
+   * callback re-tracks `me` itself when the app is visible, or
+   * re-marks this flag when it is not).
+   */
+  awayUntracked: boolean;
   subscribers: Set<Subscriber>;
   /** Serialises every channel create/teardown for this session. */
   queue: Promise<void>;
@@ -112,6 +155,18 @@ interface JoinRecord {
 
 const registry = new Map<string, SessionEntry>();
 const joins = new WeakMap<PresenceHandle, JoinRecord>();
+
+/**
+ * True while the page/app is away (hidden / backgrounded / closing).
+ * Set synchronously by the lifecycle handlers so the subscribe
+ * callback and the payload-refresh path — which can fire at any
+ * moment, e.g. a socket reconnecting in the background — know not to
+ * track until the app returns.
+ */
+let appAway = false;
+
+/** Lifecycle listeners are registered once, on first use. */
+let lifecycleHooksRegistered = false;
 
 function topicFor(sessionId: string): string {
   return `session-presence:${sessionId}`;
@@ -147,6 +202,11 @@ async function teardownChannel(entry: SessionEntry): Promise<void> {
   const channel = entry.channel;
   entry.channel = null;
   entry.subscribed = false;
+  // Nothing is owed to a channel that no longer exists: if a fresh
+  // channel is created for this entry, its subscribe callback
+  // re-tracks `me` when the app is visible (or re-marks the flag
+  // when it is not).
+  entry.awayUntracked = false;
   if (!channel) return;
   // Teardown-safe (mirrors sessionService.unsubscribe): every step is
   // best-effort so a slow untrack can never strand the channel in the
@@ -196,12 +256,20 @@ function createChannel(entry: SessionEntry, key: string): void {
         entry.subscribed = true;
         // Track the LATEST payload: a displayName that resolved while
         // the join was in flight is picked up here, and a Realtime
-        // rejoin after a socket drop re-tracks automatically.
+        // rejoin after a socket drop re-tracks automatically. While
+        // the app is AWAY, tracking is refused — a socket that
+        // reconnects in the background must not resurrect a viewer
+        // who is not watching; the entry is marked as owing a
+        // re-track, which the return step performs.
         if (entry.me) {
-          try {
-            await channel.track(entry.me);
-          } catch {
-            // Best-effort — the next presence sync re-emits anyway.
+          if (appAway) {
+            entry.awayUntracked = true;
+          } else {
+            try {
+              await channel.track(entry.me);
+            } catch {
+              // Best-effort — the next presence sync re-emits anyway.
+            }
           }
         }
         emit(entry);
@@ -224,7 +292,12 @@ async function ensureChannel(entry: SessionEntry, me: PresenceMember): Promise<v
   if (entry.channel && entry.key === me.userId) {
     const nameChanged = entry.me?.displayName !== me.displayName;
     entry.me = me;
-    if (entry.subscribed && nameChanged) {
+    if (appAway) {
+      // A join landing (or refreshing its payload) while the app is
+      // away must not put the viewer back in the count: the latest
+      // payload is stored above and the return step re-tracks it.
+      entry.awayUntracked = true;
+    } else if (entry.subscribed && nameChanged) {
       try {
         await entry.channel.track(me);
       } catch {
@@ -329,6 +402,140 @@ async function settleAfterJoinLeave(entry: SessionEntry, key: string): Promise<v
   await teardownIfIdle(entry);
 }
 
+/** True while a JOINED subscriber for `key` is registered on the entry. */
+function hasJoinedSubscriber(entry: SessionEntry, key: string): boolean {
+  for (const subscriber of entry.subscribers) {
+    if (subscriber.joinedKey === key) return true;
+  }
+  return false;
+}
+
+/**
+ * Queued away step: untrack this entry's join because the app went
+ * away. Re-checks at execution time:
+ *
+ *   - The app already returned (a return step is queued behind this
+ *     one and will refresh state): stand down — the viewer never
+ *     stopped watching.
+ *   - No tracked payload, or the join really left meanwhile (its
+ *     settle step owns the untrack): nothing is owed a re-track.
+ *
+ * The untrack itself is best-effort and fire-and-forget in spirit:
+ * it rides the per-session queue, which is idle in the common case,
+ * so the leave reaches the server immediately and every other
+ * viewer's count drops within ~2.5 s.
+ */
+async function applyAway(entry: SessionEntry): Promise<void> {
+  if (!appAway) return;
+  const me = entry.me;
+  if (!me) return;
+  if (!hasJoinedSubscriber(entry, me.userId)) return;
+  entry.awayUntracked = true;
+  if (entry.channel && entry.subscribed) {
+    try {
+      await entry.channel.untrack();
+    } catch {
+      // Best-effort — presence expiry on disconnect is the backstop,
+      // and the return step's re-track converges the count anyway.
+    }
+  }
+}
+
+/**
+ * Queued return step: the app is visible again.
+ *
+ *   - The app went away AGAIN before this step ran: stand down —
+ *     the newer away step queued behind owns the untrack, and the
+ *     re-track debt stays marked for the next return.
+ *   - Re-track ONLY what the away step (or an away-time join /
+ *     resubscribe) marked as owed, and only if the join is still
+ *     alive: a real `leavePresence` while away removed the
+ *     subscriber synchronously and its settle step cleared
+ *     `entry.me`, so a dead handle makes this a no-op. The payload
+ *     tracked is `entry.me` — the LATEST one.
+ *   - If the channel is not currently subscribed (socket still
+ *     reconnecting), the subscribe callback re-tracks `entry.me`
+ *     itself now that `appAway` is false.
+ *   - Finally, re-emit the channel's current state so observers
+ *     (live-card counts) refresh immediately instead of waiting for
+ *     the next presence sync event.
+ */
+async function applyReturn(entry: SessionEntry): Promise<void> {
+  if (appAway) return;
+  if (entry.awayUntracked) {
+    entry.awayUntracked = false;
+    const me = entry.me;
+    if (me && entry.channel && entry.subscribed && hasJoinedSubscriber(entry, me.userId)) {
+      try {
+        await entry.channel.track(me);
+      } catch {
+        // Best-effort — the next presence sync re-emits anyway.
+      }
+    }
+  }
+  if (entry.channel && entry.subscribed) emit(entry);
+}
+
+function onAppAway(): void {
+  if (appAway) return;
+  appAway = true;
+  for (const entry of Array.from(registry.values())) {
+    enqueue(entry, () => applyAway(entry));
+  }
+}
+
+function onAppReturn(): void {
+  if (!appAway) return;
+  appAway = false;
+  for (const entry of Array.from(registry.values())) {
+    enqueue(entry, () => applyReturn(entry));
+  }
+}
+
+/**
+ * Register the app-lifecycle listeners exactly ONCE (lazily, on the
+ * first join/observe — never per join). Web: `visibilitychange` for
+ * backgrounding/foregrounding and `pagehide`/`pageshow` for the
+ * close/restore signals (pagehide is the reliable close signal;
+ * SessionWatchScreen already relies on it for its own leave). A
+ * frozen page restored from the back/forward cache fires both
+ * `pageshow` and `visibilitychange` → visible; `onAppReturn` is
+ * idempotent, so the double signal is harmless. Native mirrors the
+ * codebase's existing AppState pattern (AuthContext, useServerClock):
+ * leaving 'active' is away, 'active' is return.
+ */
+function ensureLifecycleHooks(): void {
+  if (lifecycleHooksRegistered) return;
+  lifecycleHooksRegistered = true;
+  if (Platform.OS === 'web') {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        const hidden =
+          typeof document.visibilityState === 'string'
+            ? document.visibilityState === 'hidden'
+            : document.hidden;
+        if (hidden) {
+          onAppAway();
+        } else {
+          onAppReturn();
+        }
+      });
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', () => onAppAway());
+      window.addEventListener('pageshow', () => onAppReturn());
+    }
+    return;
+  }
+  AppState.addEventListener('change', (state) => {
+    if (state === 'active') {
+      onAppReturn();
+    } else {
+      onAppAway();
+    }
+  });
+}
+
 function getOrCreateEntry(sessionId: string): SessionEntry {
   let entry = registry.get(sessionId);
   if (!entry) {
@@ -338,6 +545,7 @@ function getOrCreateEntry(sessionId: string): SessionEntry {
       me: null,
       channel: null,
       subscribed: false,
+      awayUntracked: false,
       subscribers: new Set(),
       queue: Promise.resolve(),
     };
@@ -351,6 +559,7 @@ export function joinPresence(
   me: PresenceMember,
   onSync: (snapshot: PresenceSnapshot) => void,
 ): PresenceHandle {
+  ensureLifecycleHooks();
   const entry = getOrCreateEntry(sessionId);
   const subscriber: Subscriber = { onSync, joinedKey: me.userId };
   // Added synchronously, before any queued step can run: a pending
@@ -382,6 +591,7 @@ export function observePresence(
   onCount: (participantCount: number) => void,
   keyHint?: string | null,
 ): PresenceHandle {
+  ensureLifecycleHooks();
   const entry = getOrCreateEntry(sessionId);
   const subscriber: Subscriber = {
     onSync: (snapshot) => onCount(snapshot.participantCount),
