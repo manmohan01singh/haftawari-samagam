@@ -92,7 +92,7 @@ export function ChatPreviewCard({
               <Text style={styles.countText}>{formatCount(participantCount)}</Text>
             </View>
           ) : null}
-          <MaterialIcons name="chevron-right" size={20} color={colors.textSecondary} />
+          <MaterialIcons name="expand-more" size={20} color={colors.textSecondary} />
         </View>
       </View>
       <View style={styles.inputRow}>

@@ -180,7 +180,7 @@ export function SignUpScreen({ navigation }: Props) {
           <Pressable style={styles.primaryButton} onPress={() => navigation.replace('SignIn')}>
             <Text style={styles.primaryButtonText}>Go to Sign In</Text>
           </Pressable>
-          {error ? <Text style={styles.error}>{error}</Text> : null}
+          {error ? <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text> : null}
           <Pressable
             style={styles.switchRow}
             onPress={() => void resendConfirmation()}
@@ -309,7 +309,7 @@ export function SignUpScreen({ navigation }: Props) {
           {confirmPassword && !confirmValid ? (
             <Text style={styles.fieldError}>The two passwords do not match yet.</Text>
           ) : null}
-          {error ? <Text style={styles.error}>{error}</Text> : null}
+          {error ? <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text> : null}
           {alreadyRegistered ? (
             <Pressable style={styles.primaryButton} onPress={() => navigation.replace('SignIn')}>
               <Text style={styles.primaryButtonText}>Go to Sign In</Text>

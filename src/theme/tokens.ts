@@ -74,6 +74,12 @@ export const typography = {
   chip: { fontSize: 14, lineHeight: 20, fontWeight: '500' as const },
   sectionTitle: { fontSize: 18, lineHeight: 24, fontWeight: '700' as const },
   body: { fontSize: 14, lineHeight: 20, fontWeight: '400' as const },
+  /** Library/Profile hero name — standard UI (25) and the larger
+   *  Advanced hero (28). Tokenised (deepest-audit fix): the sizes
+   *  were literals in LibraryScreen, so the per-mode difference
+   *  read as an accidental jump instead of a designed scale. */
+  profileName: { fontSize: 25, fontWeight: '700' as const },
+  profileNameAdvanced: { fontSize: 28, fontWeight: '700' as const },
 } as const;
 
 export interface ThemeColors {

@@ -526,18 +526,33 @@ export function SubscriptionsScreen({ navigation }: Props) {
         // Geometry-matched skeleton grid (audit A9): the loaded state
         // is a multi-row 2-column grid, so the placeholder is too —
         // one lone row left most of the screen blank while loading.
-        <View style={styles.listPad}>
-          {[0, 1, 2].map((row) => (
-            <View key={row} style={styles.skeletonRow}>
-              <View style={styles.skeletonCell}>
-                <SkeletonCard variant="shelf" />
-              </View>
-              <View style={styles.skeletonCell}>
-                <SkeletonCard variant="shelf" />
-              </View>
+        <>
+        {/* Rail placeholder (deepest-audit fix): the loaded header
+            carries the channel avatar rail above the grid — without
+            a placeholder here the grid jumped down when data landed. */}
+        <View style={styles.skelRail}>
+          {[0, 1, 2].map((i) => (
+            <View key={i} style={styles.railItem}>
+              <View style={[styles.railAvatar, styles.skelBlock]} />
+              <View style={styles.skelNameBar} />
             </View>
           ))}
         </View>
+        <View style={styles.listPad}>
+          {[0, 1, 2].map((row) => (
+            <View key={row} style={styles.skeletonRow}>
+              {/* Column count follows the real grid (deepest-audit
+                  fix): the skeleton hard-coded 2 cells, so on wide
+                  layouts (3–4 columns) it under-filled the row. */}
+              {Array.from({ length: columns }, (_, cell) => (
+                <View key={cell} style={styles.skeletonCell}>
+                  <SkeletonCard variant="shelf" />
+                </View>
+              ))}
+            </View>
+          ))}
+        </View>
+        </>
       ) : error ? (
         <EmptyState
           title="Could not load subscriptions"
@@ -720,4 +735,19 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   ptrWrap: { flex: 1 },
   skeletonRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.md },
   skeletonCell: { flex: 1 },
+  skelRail: {
+    flexDirection: 'row',
+    gap: spacing.lg,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.md,
+  },
+  skelBlock: { backgroundColor: colors.surfaceVariant },
+  skelNameBar: {
+    width: 48,
+    height: 10,
+    borderRadius: 5,
+    marginTop: spacing.xs,
+    backgroundColor: colors.surfaceVariant,
+  },
 });

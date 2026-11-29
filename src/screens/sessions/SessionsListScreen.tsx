@@ -25,7 +25,7 @@ import { deriveStatus } from '../../features/sessions/stateMachine';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import { useDockInset } from '../../features/playback/useDockInset';
 import type { RootStackParamList } from '../../navigation/types';
-import { spacing, typography, useTheme, type ThemeColors } from '../../theme';
+import { radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import type { SessionStatus } from '../../types/database';
 
 /**
@@ -435,8 +435,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     fontWeight: '600',
     color: colors.textSecondary,
     backgroundColor: colors.surfaceVariant,
-    borderRadius: 10,
-    paddingHorizontal: 8,
+    // Tokenised (deepest-audit fix): pill radius + spacing scale
+    // instead of literals. paddingVertical stays 1 — no spacing
+    // token exists at that size and bumping it would fatten the pill.
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.sm,
     paddingVertical: 1,
     overflow: 'hidden',
   },

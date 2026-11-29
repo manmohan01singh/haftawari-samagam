@@ -182,7 +182,11 @@ export const HostedPlayer = memo(
     const readyHandledFor = useRef<string | null>(null);
     const durationReportedFor = useRef<string | null>(null);
     const callbacks = useRef({ onTimeUpdate, onReady, onDuration, onError, onRefreshUri, onPlayingChange, onUserSeek });
-    callbacks.current = { onTimeUpdate, onReady, onDuration, onError, onRefreshUri, onPlayingChange, onUserSeek };
+    // Keep the ref current from an effect (deepest-audit fix): refs
+    // are not written during render.
+    useEffect(() => {
+      callbacks.current = { onTimeUpdate, onReady, onDuration, onError, onRefreshUri, onPlayingChange, onUserSeek };
+    });
     // Signed-URL refresh bookkeeping (see onRefreshUri): last known
     // position / play state for a seamless resume, the CONSECUTIVE
     // failure count (a success resets it — long sessions refresh
@@ -1083,7 +1087,9 @@ const createStyles = (colors: ThemeColors) =>
     sheetBackLabel: { color: colors.text, fontSize: 15, fontWeight: '600' },
     sheetCheck: { width: 24, alignItems: 'center' },
     sheetNote: { color: colors.textSecondary, fontSize: 13, lineHeight: 19, paddingVertical: spacing.sm },
-    track: { flex: 1, height: 28, justifyContent: 'center' },
+    // 44px hit area (deepest-audit fix): the track was 28 tall; the
+    // visible line stays the same centred 3px track/fill/thumb.
+    track: { flex: 1, height: 44, justifyContent: 'center' },
     trackSpacer: { flex: 1 },
     trackBackground: {
       position: 'absolute',

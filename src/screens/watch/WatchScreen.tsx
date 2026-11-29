@@ -1854,7 +1854,19 @@ export function WatchScreen({ route, navigation }: Props) {
               renderItem={renderUpNext}
               keyExtractor={keyExtractor}
               ListEmptyComponent={
-                <Text style={styles.upNextEmpty}>No other published recordings yet.</Text>
+                <View>
+                  <Text style={styles.upNextEmpty}>No other published recordings yet.</Text>
+                  {/* Way out (deepest-audit fix): the empty state was
+                      dead text — now it offers the catalogue. */}
+                  <Pressable
+                    onPress={() => goBackOrTab(navigation, 'Home')}
+                    style={styles.upNextBrowse}
+                    accessibilityRole="button"
+                    accessibilityLabel="Browse recordings on Home"
+                  >
+                    <Text style={styles.upNextBrowseText}>Browse recordings</Text>
+                  </Pressable>
+                </View>
               }
               ListFooterComponent={
                 upNextItems.length > 0 && upNextLoadingMore ? (
@@ -1915,7 +1927,19 @@ export function WatchScreen({ route, navigation }: Props) {
               </View>
             }
             ListEmptyComponent={
-              <Text style={styles.upNextEmpty}>No other published recordings yet.</Text>
+              <View>
+                <Text style={styles.upNextEmpty}>No other published recordings yet.</Text>
+                {/* Way out (deepest-audit fix): the empty state was
+                    dead text — now it offers the catalogue. */}
+                <Pressable
+                  onPress={() => goBackOrTab(navigation, 'Home')}
+                  style={styles.upNextBrowse}
+                  accessibilityRole="button"
+                  accessibilityLabel="Browse recordings on Home"
+                >
+                  <Text style={styles.upNextBrowseText}>Browse recordings</Text>
+                </Pressable>
+              </View>
             }
             ListFooterComponent={
               // Paging continues automatically via onEndReached (audit
@@ -2282,6 +2306,13 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: spacing.lg,
     paddingBottom: spacing.sm,
   },
+  upNextBrowse: {
+    alignSelf: 'center',
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+  },
+  upNextBrowseText: { fontSize: 14, fontWeight: '600', color: colors.accent },
   upNextEmpty: {
     fontSize: 14,
     color: colors.textSecondary,
