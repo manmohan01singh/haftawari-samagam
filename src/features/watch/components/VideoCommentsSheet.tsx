@@ -86,7 +86,7 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
   viewerIsAdmin,
   ownAvatarUrl,
   ownBuiltInSource,
-  onDelete,
+  onRequestDelete,
 }: {
   comment: VideoCommentWithAuthor;
   isOwn: boolean;
@@ -95,11 +95,21 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
   ownAvatarUrl: string | null;
   /** The user's built-in avatar pick, for their OWN rows only. */
   ownBuiltInSource: ImageSource | null;
-  onDelete: (commentId: string) => void;
+  /**
+   * Ask the sheet to confirm deleting this comment. The confirm
+   * itself is a bar PINNED above the list (see pendingDelete in
+   * the sheet) — deliberately NOT a second tap on this row: the
+   * row-local arm lived on a small target inside a list that
+   * re-renders on every arrival and, in the live panel,
+   * auto-scrolls to follow the tail, so rows moved under the
+   * user's finger between the two taps and deletes landed only
+   * intermittently (user report, 29 Nov 2026 — the server path
+   * was verified correct; one of four stuck comments did land).
+   */
+  onRequestDelete: (comment: VideoCommentWithAuthor) => void;
 }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const [confirming, setConfirming] = useState(false);
   const name = comment.author.displayName?.trim()
     ? comment.author.displayName
     : UNKNOWN_AUTHOR_LABEL;
@@ -136,33 +146,14 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
         <Text style={styles.rowBody}>{comment.body}</Text>
         {canDelete ? (
           <Pressable
-            onPress={() => {
-              if (confirming) {
-                setConfirming(false);
-                onDelete(comment.id);
-              } else {
-                setConfirming(true);
-              }
-            }}
+            onPress={() => onRequestDelete(comment)}
             hitSlop={SMALL_ICON_HIT_SLOP}
             accessibilityRole="button"
-            accessibilityLabel={
-              confirming
-                ? 'Tap again to delete'
-                : isOwn
-                  ? 'Delete your comment'
-                  : 'Delete this comment (admin)'
-            }
+            accessibilityLabel={isOwn ? 'Delete your comment' : 'Delete this comment (admin)'}
             style={styles.deleteRow}
           >
-            <MaterialIcons
-              name="delete-outline"
-              size={16}
-              color={confirming ? colors.accent : colors.textSecondary}
-            />
-            <Text style={[styles.deleteText, confirming && styles.deleteTextConfirm]}>
-              {confirming ? 'Tap again to delete' : 'Delete'}
-            </Text>
+            <MaterialIcons name="delete-outline" size={16} color={colors.textSecondary} />
+            <Text style={styles.deleteText}>Delete</Text>
           </Pressable>
         ) : null}
       </View>
@@ -218,6 +209,21 @@ export function VideoCommentsSheet({
   // lint bars ref reads during render (the AvatarPickerSheet
   // pattern), and the value is read during render for the style.
   const [dragY] = useState(() => new Animated.Value(0));
+  // The comment a row's Delete has named for deletion, or null.
+  // While set, a confirm bar is pinned above the list (rendered
+  // below the header) — it never scrolls with the list, so the
+  // confirm tap lands on a still target in BOTH variants. See
+  // the row's onRequestDelete for why the per-row second tap it
+  // replaces failed intermittently.
+  const [pendingDelete, setPendingDelete] = useState<VideoCommentWithAuthor | null>(null);
+  // Every in-component close path clears a pending confirm
+  // first: a stale "Delete this comment?" must never greet the
+  // next open. (Both hosts also unmount this component on
+  // close, which clears the state with it.)
+  const handleClose = useCallback(() => {
+    setPendingDelete(null);
+    onClose?.();
+  }, [onClose]);
   const dragResponder = useMemo(
     () =>
       PanResponder.create({
@@ -228,7 +234,7 @@ export function VideoCommentsSheet({
         onPanResponderRelease: (_evt, gesture) => {
           if (gesture.dy > nativeApp.chatSheet.dragSnapThreshold) {
             dragY.setValue(0);
-            onClose?.();
+            handleClose();
           } else {
             Animated.spring(dragY, {
               toValue: 0,
@@ -247,7 +253,7 @@ export function VideoCommentsSheet({
           }).start();
         },
       }),
-    [dragY, onClose],
+    [dragY, handleClose],
   );
   const [draft, setDraft] = useState('');
   const inputRef = useRef<React.ElementRef<typeof TextInput>>(null);
@@ -265,6 +271,31 @@ export function VideoCommentsSheet({
     deleteError,
     retryLoad,
   } = engagement;
+
+  // ── Pinned delete-confirm bar (see pendingDelete above) ──
+  // Another row's Delete simply replaces the pending comment.
+  const requestDelete = useCallback((comment: VideoCommentWithAuthor) => {
+    setPendingDelete(comment);
+  }, []);
+  // A pending confirm must never outlive its comment: if the row
+  // leaves the loaded list — deleted on another device, or the
+  // list reset because the video changed — the bar goes with it.
+  // Derived at render (not an effect) from the same list the
+  // rows render from, so the bar and the row vanish together.
+  const visiblePendingDelete =
+    pendingDelete && comments.some((c) => c.id === pendingDelete.id)
+      ? pendingDelete
+      : null;
+  const confirmDelete = useCallback(() => {
+    if (!visiblePendingDelete) return;
+    const id = visiblePendingDelete.id;
+    // Clear regardless of outcome: the hook's delete flow
+    // surfaces failures itself (deleteError line + the row is
+    // restored), so the bar never needs to linger for a retry.
+    setPendingDelete(null);
+    void deleteComment(id);
+  }, [visiblePendingDelete, deleteComment]);
+  const cancelDelete = useCallback(() => setPendingDelete(null), []);
 
   // The user's chosen built-in avatar (device-local pick): their
   // OWN comment rows and the composer identity row show it when
@@ -311,10 +342,10 @@ export function VideoCommentsSheet({
         viewerIsAdmin={viewerIsAdmin}
         ownAvatarUrl={user?.avatarUrl ?? null}
         ownBuiltInSource={ownBuiltInSource}
-        onDelete={(id) => void deleteComment(id)}
+        onRequestDelete={requestDelete}
       />
     ),
-    [user, viewerIsAdmin, deleteComment, ownBuiltInSource],
+    [user, viewerIsAdmin, requestDelete, ownBuiltInSource],
   );
   const keyExtractor = useCallback((item: VideoCommentWithAuthor) => item.id, []);
 
@@ -483,7 +514,7 @@ export function VideoCommentsSheet({
           <View style={styles.headerSpacer} />
           {onClose ? (
             <Pressable
-              onPress={onClose}
+              onPress={handleClose}
               accessibilityRole="button"
               accessibilityLabel="Close comments"
               hitSlop={ICON_HIT_SLOP}
@@ -495,6 +526,37 @@ export function VideoCommentsSheet({
       </View>
 
       <View style={styles.listArea}>
+        {visiblePendingDelete ? (
+          // Pinned confirm bar: a sibling ABOVE the list (never
+          // inside the FlatList), so it holds still while the
+          // list scrolls or follows the tail beneath it.
+          <View style={styles.confirmBar}>
+            <View style={styles.confirmTextWrap}>
+              <Text style={styles.confirmTitle}>Delete this comment?</Text>
+              <Text style={styles.confirmBody} numberOfLines={1}>
+                {visiblePendingDelete.body}
+              </Text>
+            </View>
+            <Pressable
+              onPress={confirmDelete}
+              accessibilityRole="button"
+              accessibilityLabel="Delete comment"
+              hitSlop={SMALL_ICON_HIT_SLOP}
+              style={styles.confirmAction}
+            >
+              <Text style={styles.confirmDeleteText}>Delete</Text>
+            </Pressable>
+            <Pressable
+              onPress={cancelDelete}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel delete"
+              hitSlop={SMALL_ICON_HIT_SLOP}
+              style={styles.confirmAction}
+            >
+              <Text style={styles.confirmCancelText}>Cancel</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {body}
         {isPanel && showNewPill ? (
           <Pressable
@@ -717,7 +779,26 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     alignSelf: 'flex-start',
   },
   deleteText: { fontSize: 12, color: colors.textSecondary },
-  deleteTextConfirm: { color: colors.danger, fontWeight: '600' },
+  // Pinned delete-confirm bar (see pendingDelete): sits on the
+  // danger surface at the top of the list area in both variants;
+  // the Delete action is danger-coloured text, Cancel secondary.
+  confirmBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.dangerSurface,
+    borderRadius: radii.card,
+  },
+  confirmTextWrap: { flex: 1, minWidth: 0 },
+  confirmTitle: { fontSize: 13, lineHeight: 18, fontWeight: '700', color: colors.text },
+  confirmBody: { fontSize: 12, lineHeight: 16, color: colors.textSecondary },
+  confirmAction: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
+  confirmDeleteText: { fontSize: 13, fontWeight: '700', color: colors.danger },
+  confirmCancelText: { fontSize: 13, fontWeight: '600', color: colors.textSecondary },
   centerState: {
     flex: 1,
     alignItems: 'center',
