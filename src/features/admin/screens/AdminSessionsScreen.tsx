@@ -25,6 +25,7 @@ import {
 } from '../adminService';
 import { shareContent, shareFeedback } from '../../../lib/share';
 import { sessionShareUrl } from '../../../navigation/linking';
+import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
   AdminButton,
@@ -133,6 +134,19 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   const [quickEndDate, setQuickEndDate] = useState(todayLocalDate());
   const [quickEndTime, setQuickEndTime] = useState('16:00');
   const [quickEndTouched, setQuickEndTouched] = useState(false);
+  // Channel pick (user, 29 Nov 2026): 'original' = the channel the
+  // recording came from (the default); otherwise a registry
+  // channel's YouTube id. The session is presented under the pick.
+  const [quickChannelPick, setQuickChannelPick] = useState<string>('original');
+  const pickedQuickChannel = (video: Video) =>
+    quickChannelPick === 'original'
+      ? { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null }
+      : (() => {
+          const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === quickChannelPick);
+          return found
+            ? { channelId: found.youtubeChannelId, channelTitle: found.title }
+            : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
+        })();
   const [quickDate, setQuickDate] = useState(todayLocalDate());
   const [quickTime, setQuickTime] = useState('16:00');
   // A picked custom thumbnail (compressed JPEG data URI), saved onto
@@ -363,6 +377,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
       setQuickDesc(video.description ?? '');
       setQuickThumb(null);
       setQuickEndTouched(false);
+      setQuickChannelPick('original');
       syncQuickEnd(quickDate, quickTime, video.duration_seconds, false);
       setQuickNotice(
         reused
@@ -466,6 +481,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
           title: null,
           scheduledStartAt: startIso,
           scheduledEndAt: endIso,
+          ...pickedQuickChannel(video),
         },
         ctx.userId,
       );
@@ -528,6 +544,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
           title: null,
           scheduledStartAt: startIso,
           scheduledEndAt: endIso,
+          ...pickedQuickChannel(video),
         },
         ctx.userId,
       );
@@ -760,6 +777,38 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
               numberOfLines={4}
               accessibilityLabel="Description (shown under the video)"
             />
+
+            <Text style={adminStyles.fieldLabel}>Session channel</Text>
+            <Text style={styles.help}>
+              The session shows under this channel. Default: the channel this recording
+              originally came from
+              {quickVideo.channel_title ? ` — ${quickVideo.channel_title}` : ''}. Pick another
+              only if the samagam is being presented by a different channel.
+            </Text>
+            <Pressable
+              style={[styles.channelOption, quickChannelPick === 'original' && styles.channelOptionOn]}
+              onPress={() => setQuickChannelPick('original')}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: quickChannelPick === 'original' }}
+            >
+              <Text style={styles.channelOptionText}>
+                Original channel{quickVideo.channel_title ? ` — ${quickVideo.channel_title}` : ''}
+              </Text>
+            </Pressable>
+            {APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => (
+              <Pressable
+                key={c.youtubeChannelId}
+                style={[
+                  styles.channelOption,
+                  quickChannelPick === c.youtubeChannelId && styles.channelOptionOn,
+                ]}
+                onPress={() => setQuickChannelPick(c.youtubeChannelId)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: quickChannelPick === c.youtubeChannelId }}
+              >
+                <Text style={styles.channelOptionText}>{c.title}</Text>
+              </Pressable>
+            ))}
 
             <View style={styles.dateRow}>
               <View style={styles.dateField}>
@@ -1140,6 +1189,16 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   quickMeta: { flex: 1, gap: spacing.xs },
   help: { ...typography.body, color: colors.textSecondary },
   descInput: { minHeight: 96, textAlignVertical: 'top' },
+  channelOption: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    marginTop: 8,
+  },
+  channelOptionOn: { borderColor: colors.accent, backgroundColor: colors.surfaceVariant },
+  channelOptionText: { ...typography.body, color: colors.text },
   notice: { ...typography.body, color: colors.success },
   videoOptions: { gap: spacing.sm },
   videoRow: {

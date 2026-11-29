@@ -4,7 +4,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { CompositeScreenProps } from '@react-navigation/native';
-import { useScrollToTop } from '@react-navigation/native';
+import { useFocusEffect, useScrollToTop } from '@react-navigation/native';
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { AppHeader } from '../../components/layout/AppHeader';
@@ -404,6 +404,21 @@ export function HomeScreen({ navigation }: Props) {
     title: string;
     thumbnailUrl: string | null;
   } | null>(null);
+  // EVERY now-playing session gets its own Home card (fault fix,
+  // 29 Nov 2026): the old single-slot `find()` meant a second live
+  // session NEVER appeared — the admin's Go LIVE for "Mann Meh Baso"
+  // was invisible because an earlier test session held the one slot.
+  // liveSession above stays = the most recent, for the Sessions row.
+  const [liveSessions, setLiveSessions] = useState<
+    {
+      id: string;
+      title: string;
+      thumbnailUrl: string | null;
+      channelTitle: string | null;
+      channelId: string | null;
+    }[]
+  >([]);
+  const sessionsCheckRef = useRef<(() => Promise<void>) | null>(null);
 
   // The NEXT upcoming session, derived in the same 60s check: Home
   // shows it as a normal feed card with an UPCOMING chip and the real
@@ -439,15 +454,33 @@ export function HomeScreen({ navigation }: Props) {
         const rows = await listSessionsWithVideos();
         if (!active) return;
         const nowMs = serverClock.nowMs();
-        const playing = rows.find(
-          (row) =>
-            deriveStatus({
-              storedStatus: row.session.status,
-              scheduledStartAt: row.session.scheduled_start_at,
-              scheduledEndAt: row.session.scheduled_end_at,
-              durationSeconds: row.video?.duration_seconds ?? null,
-              nowMs,
-            }) === 'now_playing',
+        const playingRows = rows
+          .filter(
+            (row) =>
+              deriveStatus({
+                storedStatus: row.session.status,
+                scheduledStartAt: row.session.scheduled_start_at,
+                scheduledEndAt: row.session.scheduled_end_at,
+                durationSeconds: row.video?.duration_seconds ?? null,
+                nowMs,
+              }) === 'now_playing',
+          )
+          // Most recently started first — the newest Go LIVE leads.
+          .sort((a, b) =>
+            b.session.scheduled_start_at.localeCompare(a.session.scheduled_start_at),
+          );
+        const playing = playingRows[0];
+        setLiveSessions(
+          playingRows.map((row) => ({
+            id: row.session.id,
+            title: row.session.title ?? row.video?.title ?? 'Samagam',
+            thumbnailUrl: listThumbnailUrl(
+              row.video?.youtube_video_id ?? null,
+              row.video?.thumbnail_url ?? null,
+            ),
+            channelTitle: row.session.channel_title ?? row.video?.channel_title ?? null,
+            channelId: row.session.channel_id ?? row.video?.channel_id ?? null,
+          })),
         );
         setLiveSession(
           playing
@@ -503,6 +536,7 @@ export function HomeScreen({ navigation }: Props) {
         // check must never break the feed — the row just stays plain.
       }
     };
+    sessionsCheckRef.current = check;
     void check();
     // INSTANT session updates (user, 28 Nov 2026): the moment an
     // admin schedules / edits / cancels a session, Home must show
@@ -538,6 +572,16 @@ export function HomeScreen({ navigation }: Props) {
       if (channel && supabase) void supabase.removeChannel(channel);
     };
   }, []);
+
+  // Returning to Home re-checks the sessions immediately (fault
+  // fix, 29 Nov 2026): a backgrounded PWA throttles the 30s sweep
+  // and can drop the realtime socket, so without a focus check a
+  // fresh Go LIVE could stay invisible long after it started.
+  useFocusEffect(
+    useCallback(() => {
+      void sessionsCheckRef.current?.();
+    }, []),
+  );
 
   // (Re)build the pager for the current chip + channel set and load
   // its first batch. The pager itself degrades per source (a failed
@@ -820,27 +864,35 @@ export function HomeScreen({ navigation }: Props) {
     };
   }, [items]);
 
-  // The NOW PLAYING session as a NORMAL feed card (user order,
+  // The NOW PLAYING sessions as NORMAL feed cards (user order,
   // 27 Nov 2026: on YouTube's home the live item is an ordinary big
   // card like every other card — no special banner). Rendered as
-  // the FlatList header on the All and Live chips only, so it
-  // scrolls with the feed exactly like YouTube's live card.
-  const sessionCardData = useMemo<CardVideoData | null>(() => {
-    if (!liveSession) return null;
-    return {
-      key: `session-${liveSession.id}`,
-      title: liveSession.title,
-      thumbnailUrl: liveSession.thumbnailUrl,
-      durationSeconds: null,
-      broadcastState: 'none',
-      nowPlayingSession: true,
-      channelLine: channel?.title ?? 'Bhai Gursharan Singh Ji',
-      metaLine: 'Samagam Session',
-      channelAvatarUrl: avatarUrl,
-      youtubeVideoId: null,
-      channelId: channel?.channelId ?? OFFICIAL_CHANNEL_ID,
-    };
-  }, [liveSession, channel, avatarUrl]);
+  // the FlatList header on the All and Live chips only, so they
+  // scroll with the feed exactly like YouTube's live card. EVERY
+  // live session gets a card (fault fix, 29 Nov 2026), and each
+  // card names the session's OWN channel — the one the admin set,
+  // or the recording's original channel — never a blanket official
+  // label (channel option, user 29 Nov 2026).
+  const sessionCardsData = useMemo<CardVideoData[]>(
+    () =>
+      liveSessions.map((s) => {
+        const isOfficial = !s.channelTitle || !s.channelId || s.channelId === OFFICIAL_CHANNEL_ID;
+        return {
+          key: `session-${s.id}`,
+          title: s.title,
+          thumbnailUrl: s.thumbnailUrl,
+          durationSeconds: null,
+          broadcastState: 'none',
+          nowPlayingSession: true,
+          channelLine: s.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji',
+          metaLine: 'Samagam Session',
+          channelAvatarUrl: isOfficial ? avatarUrl : null,
+          youtubeVideoId: null,
+          channelId: s.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
+        };
+      }),
+    [liveSessions, channel, avatarUrl],
+  );
 
   // The NEXT upcoming session as a NORMAL feed card too (same user
   // order): full title + thumbnail, a neutral UPCOMING chip on the
@@ -1070,19 +1122,22 @@ export function HomeScreen({ navigation }: Props) {
   // when the session cards, chip or column count actually change.
   const headerElement = useMemo(
     () =>
-      (sessionCardData && liveSession && (selectedChip === ALL_CHIP || selectedChip === 'Live')) ||
+      (sessionCardsData.length > 0 && (selectedChip === ALL_CHIP || selectedChip === 'Live')) ||
       (upcomingCardData && upcomingSession && selectedChip === ALL_CHIP) ||
       columns > 1 ? (
         <View>
-          {sessionCardData && liveSession && (selectedChip === ALL_CHIP || selectedChip === 'Live') ? (
-            <FeedCard
-              data={sessionCardData}
-              onPress={() => navigation.navigate('SessionWatch', { sessionId: liveSession.id })}
-              onChannelPress={() =>
-                navigation.navigate('Channel', { channelId: channel?.channelId ?? OFFICIAL_CHANNEL_ID })
-              }
-            />
-          ) : null}
+          {selectedChip === ALL_CHIP || selectedChip === 'Live'
+            ? sessionCardsData.map((card) => (
+                <FeedCard
+                  key={card.key}
+                  data={card}
+                  onPress={() =>
+                    navigation.navigate('SessionWatch', { sessionId: card.key.replace('session-', '') })
+                  }
+                  onChannelPress={() => navigation.navigate('Channel', { channelId: card.channelId })}
+                />
+              ))
+            : null}
           {upcomingCardData && upcomingSession && selectedChip === ALL_CHIP ? (
             <FeedCard
               data={upcomingCardData}
@@ -1097,7 +1152,7 @@ export function HomeScreen({ navigation }: Props) {
           {columns > 1 ? feedStrip : null}
         </View>
       ) : undefined,
-    [sessionCardData, liveSession, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, channel],
+    [sessionCardsData, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, channel],
   );
 
   const initial = profile?.display_name?.charAt(0)?.toUpperCase() ?? user?.email?.charAt(0)?.toUpperCase() ?? null;

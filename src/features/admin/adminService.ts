@@ -229,7 +229,9 @@ export async function addVideoFromYouTube(input: string, actorId: string): Promi
     youtube_video_id: video.youtube_video_id,
     title: video.title,
   });
-  return video;
+  // Remember the recording's original channel (best-effort — the
+  // metadata is already in hand from the fetch above).
+  return setVideoChannel(video, metadata.channelId, metadata.channelTitle, actorId);
 }
 
 /** Find a catalogue row by its YouTube id (any publish state), or null. */
@@ -262,7 +264,12 @@ export async function resolveVideoForQuickCreate(
     );
   }
   const existing = await findVideoByYouTubeId(youtubeVideoId);
-  if (existing) return { video: existing, reused: true };
+  if (existing) {
+    // Older rows predate channel capture — learn the original
+    // channel now so the flow can default the session to it.
+    const withChannel = await ensureVideoChannel(existing, actorId);
+    return { video: withChannel, reused: true };
+  }
   const video = await addVideoFromYouTube(input, actorId);
   return { video, reused: false };
 }
@@ -463,12 +470,61 @@ export async function listPublishedVideos(): Promise<Video[]> {
   return (data ?? []) as Video[];
 }
 
+/**
+ * Remember which YouTube channel a recording originally came from
+ * (channel option, user 29 Nov 2026). BEST-EFFORT by design: the
+ * channel columns arrive with the one-time Part 5 setup, so until
+ * that has run the update simply fails soft and the app behaves
+ * exactly as before — the channel is captured on a later pass.
+ */
+export async function setVideoChannel(
+  video: Video,
+  channelId: string | null,
+  channelTitle: string | null,
+  actorId: string,
+): Promise<Video> {
+  if (!channelId && !channelTitle) return video;
+  try {
+    const supabase = requireSupabase();
+    const { error } = await supabase
+      .from('videos')
+      .update({
+        channel_id: channelId,
+        channel_title: channelTitle,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', video.id);
+    if (error) return video;
+    await writeAuditLog(actorId, 'video.set_channel', 'video', video.id, {
+      channel_id: channelId,
+      channel_title: channelTitle,
+    });
+    return { ...video, channel_id: channelId, channel_title: channelTitle };
+  } catch {
+    return video;
+  }
+}
+
+/** Fetch + store a catalogue video's original channel if unknown. */
+export async function ensureVideoChannel(video: Video, actorId: string): Promise<Video> {
+  if (video.channel_title || !video.youtube_video_id) return video;
+  const metadata = await validateVideoUrlOrId(video.youtube_video_id);
+  if (!metadata) return video;
+  return setVideoChannel(video, metadata.channelId, metadata.channelTitle, actorId);
+}
+
 export async function createSession(
   input: {
     videoId: string;
     title: string | null;
     scheduledStartAt: string; // ISO 8601
     scheduledEndAt: string | null; // ISO 8601
+    /** The channel the session is presented under (admin's pick;
+     *  the create flows default it to the recording's original
+     *  channel). Written best-effort after the insert — see
+     *  setVideoChannel for why. */
+    channelId?: string | null;
+    channelTitle?: string | null;
   },
   actorId: string,
 ): Promise<SamagamSession> {
@@ -536,7 +592,23 @@ export async function createSession(
     .select('*')
     .single();
   if (error) throw error;
-  const session = data as SamagamSession;
+  let session = data as SamagamSession;
+  // Channel pick (best-effort, same reasoning as setVideoChannel):
+  // stored on the session so every surface names the SAME channel
+  // the admin chose; absent the Part 5 columns this just no-ops.
+  if (input.channelId || input.channelTitle) {
+    try {
+      const { error: channelError } = await supabase
+        .from('sessions')
+        .update({ channel_id: input.channelId ?? null, channel_title: input.channelTitle ?? null })
+        .eq('id', session.id);
+      if (!channelError) {
+        session = { ...session, channel_id: input.channelId ?? null, channel_title: input.channelTitle ?? null };
+      }
+    } catch {
+      // Columns not there yet — the session itself is what matters.
+    }
+  }
   await writeAuditLog(actorId, 'session.create', 'session', session.id, {
     video_id: session.video_id,
     title: session.title,
@@ -615,18 +687,34 @@ export async function endSessionNow(session: SamagamSession, actorId: string): P
  * length (createSession's known-end gate fetches the duration from
  * YouTube if it is somehow unknown, and refuses if it cannot).
  */
-export async function goLiveNow(video: Video, actorId: string): Promise<SamagamSession> {
+export async function goLiveNow(
+  video: Video,
+  actorId: string,
+  channelOverride?: { channelId: string | null; channelTitle: string | null } | null,
+): Promise<SamagamSession> {
   let v = video;
   if (v.publish_state !== 'published') {
     v = await setVideoPublishState(v, 'published', actorId);
   }
+  // One-tap LIVE runs under the recording's ORIGINAL channel
+  // (channel option, user 29 Nov 2026) — captured first if an
+  // older row never learned it — unless the flow's picker chose
+  // another channel, which arrives as channelOverride.
+  v = await ensureVideoChannel(v, actorId);
   const startIso = new Date().toISOString();
   const endIso =
     v.duration_seconds != null
       ? new Date(Date.parse(startIso) + v.duration_seconds * 1000).toISOString()
       : null;
   return createSession(
-    { videoId: v.id, title: null, scheduledStartAt: startIso, scheduledEndAt: endIso },
+    {
+      videoId: v.id,
+      title: null,
+      scheduledStartAt: startIso,
+      scheduledEndAt: endIso,
+      channelId: channelOverride ? channelOverride.channelId : (v.channel_id ?? null),
+      channelTitle: channelOverride ? channelOverride.channelTitle : (v.channel_title ?? null),
+    },
     actorId,
   );
 }
