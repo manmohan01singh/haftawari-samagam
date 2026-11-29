@@ -132,7 +132,7 @@ export function parseYouTubeVideoId(input: string): string | null {
   const patterns = [
     /[?&]v=([A-Za-z0-9_-]{11})/,
     /youtu\.be\/([A-Za-z0-9_-]{11})/,
-    /youtube\.com\/(?:embed|live)\/([A-Za-z0-9_-]{11})/,
+    /youtube\.com\/(?:embed|live|shorts)\/([A-Za-z0-9_-]{11})/,
   ];
   for (const pattern of patterns) {
     const match = trimmed.match(pattern);
