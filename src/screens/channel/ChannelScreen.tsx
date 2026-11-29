@@ -294,7 +294,12 @@ export function ChannelScreen({ route, navigation }: Props) {
   // Merged live/upcoming: uploads-derived items (zero extra quota —
   // their metadata already carries liveBroadcastContent) UNION the
   // search leg's items, search winning per-id (fresher viewer counts).
-  const mergedLive = (() => {
+  // Memoised (deepest-audit fix): this merge + dedupe ran as an
+  // IIFE on EVERY render, and `data` below was filtered inline —
+  // both produced new identities per render, so any state change
+  // (e.g. toggling the description "…more" in the header)
+  // re-rendered the entire uploads list.
+  const mergedLive = useMemo(() => {
     const byId = new Map<string, YouTubeVideoMetadata>();
     for (const v of uploads) {
       if (v.liveBroadcastContent === 'live' || v.liveBroadcastContent === 'upcoming') {
@@ -305,8 +310,20 @@ export function ChannelScreen({ route, navigation }: Props) {
     // Title dedupe (fix round 6, R5-9): the LIVE tab listed the
     // same programme title repeatedly under different ids.
     return dedupeByTitleHard([...byId.values()], (v) => v.title);
-  })();
+  }, [uploads, liveItems]);
   const liveNow = mergedLive.find((v) => v.liveBroadcastContent === 'live') ?? null;
+
+  // Uploads grid data, memoised with mergedLive: Shorts filtered
+  // OUT with the search stream's heuristic (user ban), ghost items
+  // (no title) dropped. Computed before the early returns below —
+  // it depends only on tab/uploads/mergedLive.
+  const data = useMemo(
+    () =>
+      (tab === 'videos' ? uploads : tab === 'live' ? mergedLive : []).filter(
+        (v) => v.title.trim().length > 0 && (tab !== 'videos' || !isShortVideo(v)),
+      ),
+    [tab, uploads, mergedLive],
+  );
 
   const header = channel ? (
     <View>
@@ -536,20 +553,16 @@ export function ChannelScreen({ route, navigation }: Props) {
         <EmptyState
           title="Channel unavailable"
           message={error ?? 'This channel could not be loaded.'}
-          actionLabel="Go back"
-          onAction={() => goBackOrTab(navigation, 'Home')}
+          actionLabel="Try again"
+          onAction={() => setReloadKey((k) => k + 1)}
         />
         <StackTabBar navigation={navigation} />
       </View>
     );
   }
 
-  // Uploads grid: Shorts filtered OUT with the search stream's
-  // heuristic (user ban), ghost items (no title) dropped. The About
-  // tab has no list rows — its content renders from ListEmptyComponent.
-  const data = (tab === 'videos' ? uploads : tab === 'live' ? mergedLive : []).filter(
-    (v) => v.title.trim().length > 0 && (tab !== 'videos' || !isShortVideo(v)),
-  );
+  // The About tab has no list rows — its content renders from
+  // ListEmptyComponent. (`data` is memoised above the returns.)
 
   return (
     <View style={styles.container}>

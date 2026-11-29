@@ -111,8 +111,11 @@ export function SubscriptionsScreen({ navigation }: Props) {
   // so the web gesture comes from the shared hook — same pattern as
   // Home. A pull re-runs the whole load via reloadKey.
   const onRefresh = useCallback(() => {
+    // Deepest-audit fix: a pull must NOT set `loading` — isLoading
+    // swaps the whole list for the skeleton grid and throws away
+    // the scroll position. Home keeps its items and lets the PTR
+    // indicator carry the gesture; this screen does the same now.
     setRefreshing(true);
-    setLoading(true);
     setReloadKey((k) => k + 1);
   }, []);
   const ptr = useWebPullToRefresh({ onRefresh, refreshing });
@@ -181,18 +184,30 @@ export function SubscriptionsScreen({ navigation }: Props) {
     let active = true;
     (async () => {
       try {
+        // Failure tracking (deepest-audit fix): the per-channel
+        // catch used to swallow EVERY failure, so a total outage
+        // rendered the "Nothing here" empty state and the error
+        // state below could never fire.
+        let failures = 0;
         const entries = await Promise.all(
           followedChannels.map(async (c) => {
             const videos = await getUploadsCached(
               c.youtubeChannelId,
               uploadsPlaylistIdFor(c.youtubeChannelId),
-            ).catch(() => [] as YouTubeVideoMetadata[]);
+            ).catch(() => {
+              failures++;
+              return [] as YouTubeVideoMetadata[];
+            });
             return [c.youtubeChannelId, videos] as const;
           }),
         );
         if (!active) return;
         setUploadsByChannel(new Map(entries));
-        setError(null);
+        if (failures === followedChannels.length) {
+          setError('Could not load subscriptions.');
+        } else {
+          setError(null);
+        }
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : 'Could not load subscriptions.');
       } finally {
@@ -211,6 +226,11 @@ export function SubscriptionsScreen({ navigation }: Props) {
     if (followedChannels.length === 0) return;
     let active = true;
     (async () => {
+      // Batched state update (deepest-audit fix): results collect
+      // into a local map and land in ONE setLiveByChannel — the
+      // per-channel setState re-rendered the header + list up to
+      // 9 extra times on load.
+      const collected = new Map<string, YouTubeVideoMetadata[]>();
       for (const c of followedChannels) {
         if (!active) return;
         // A failed live check leaves this channel's entry unset (it
@@ -220,9 +240,10 @@ export function SubscriptionsScreen({ navigation }: Props) {
           () => null,
         );
         if (!active) return;
-        if (items) {
-          setLiveByChannel((prev) => new Map(prev).set(c.youtubeChannelId, items));
-        }
+        if (items) collected.set(c.youtubeChannelId, items);
+      }
+      if (active && collected.size > 0) {
+        setLiveByChannel((prev) => new Map([...prev, ...collected]));
       }
     })();
     return () => {
@@ -335,7 +356,10 @@ export function SubscriptionsScreen({ navigation }: Props) {
   const selectedChannel = activeSelected === 'all' ? null : (channelById.get(activeSelected) ?? null);
   const isLoading = channelsLoading || loading || (channels.length > 0 && followedIds === null);
 
-  const header = (
+  // Memoised (deepest-audit fix): this element — avatar rail
+  // ScrollView included — was rebuilt on every render.
+  const header = useMemo(
+    () => (
     <View style={styles.headerZone}>
       {/* Blur material behind the rail + heading zone (user request,
           27 Nov 2026: the selected-channel header should carry the
@@ -417,7 +441,9 @@ export function SubscriptionsScreen({ navigation }: Props) {
             <MaterialIcons name="chevron-right" size={22} color={colors.textSecondary} />
           </Pressable>
         ) : (
-          <Text style={styles.heading}>Most relevant</Text>
+          // Truthful label (deepest-audit fix): this feed is
+          // strictly date-sorted, not relevance-ranked.
+          <Text style={styles.heading}>Latest from your channels</Text>
         )}
         {followedChannels.length > 1 && activeSelected !== 'all' ? (
           <Pressable
@@ -461,6 +487,8 @@ export function SubscriptionsScreen({ navigation }: Props) {
         </Pressable>
       </View>
     </View>
+    ),
+    [styles, user, followedChannels, liveByChannel, activeSelected, avatarFor, navigation, selectedChannel, filter, sort, colors],
   );
 
   return (
@@ -606,14 +634,17 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     borderColor: colors.background,
   },
   railName: {
-    fontSize: 11,
+    // Token value (nativeApp.avatarRail.nameFontSize = 12); the
+    // code had drifted to 11 (deepest-audit fix).
+    fontSize: 12,
     lineHeight: 14,
     color: colors.text,
     marginTop: spacing.xs,
     textAlign: 'center',
     width: '100%',
   },
-  railAll: { paddingVertical: 4 },
+  // minHeight 44 = tap floor (was ≈27px tall, deepest-audit fix).
+  railAll: { paddingVertical: 4, minHeight: 44, justifyContent: 'center' },
   railAllText: { fontSize: 15, fontWeight: '600', color: colors.linkBlue },
   headingRow: {
     flexDirection: 'row',
@@ -652,6 +683,8 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: 4,
     paddingVertical: 7,
     paddingHorizontal: spacing.sm,
+    // Tap floor (was ≈34px tall, deepest-audit fix).
+    minHeight: 44,
   },
   sortText: { fontSize: 14, fontWeight: '600', color: colors.text },
   columnWrapper: { gap: spacing.md },

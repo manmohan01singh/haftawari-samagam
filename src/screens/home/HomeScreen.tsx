@@ -247,6 +247,10 @@ export function HomeScreen({ navigation }: Props) {
   const [selectedChip, setSelectedChip] = useState<string>(ALL_CHIP);
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
+  // Distinct failure state (deepest-audit fix): a first page that
+  // threw with nothing cached is NOT the same as an empty
+  // catalogue, and the empty state must not claim it is.
+  const [feedFailed, setFeedFailed] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [exhausted, setExhausted] = useState(false);
@@ -330,18 +334,23 @@ export function HomeScreen({ navigation }: Props) {
     const fresh = await fetchVideosMetadata([...ids]).catch(() => null);
     if (!fresh) return;
     setLiveMap((prev) => {
+      // Deepest-audit fix (29 Nov 2026): return `prev` untouched
+      // when no count actually moved. A fresh Map identity every
+      // tick rebuilt cardDataByKey, changed renderItem's identity
+      // and re-rendered every mounted cell mid-scroll.
+      let changed = false;
       const next = new Map(prev);
       for (const m of fresh) {
         const old = next.get(m.youtubeVideoId) ?? feedMetaById.get(m.youtubeVideoId);
         if (old) {
-          next.set(m.youtubeVideoId, {
-            ...old,
-            concurrentViewers: m.concurrentViewers,
-            viewCount: m.viewCount ?? old.viewCount,
-          });
+          const viewCount = m.viewCount ?? old.viewCount;
+          if (old.concurrentViewers !== m.concurrentViewers || old.viewCount !== viewCount) {
+            changed = true;
+            next.set(m.youtubeVideoId, { ...old, concurrentViewers: m.concurrentViewers, viewCount });
+          }
         }
       }
-      return next;
+      return changed ? next : prev;
     });
   }, []);
 
@@ -593,11 +602,13 @@ export function HomeScreen({ navigation }: Props) {
       setItems(sortedFirst);
       setExhausted(first.exhausted);
       setEndReached(first.endOfReachable);
+      setFeedFailed(false);
     } catch {
       if (generationRef.current !== generation) return;
       if (!cached) {
         setItems([]);
         setExhausted(true);
+        setFeedFailed(true);
       }
     } finally {
       if (generationRef.current === generation) {
@@ -1039,6 +1050,42 @@ export function HomeScreen({ navigation }: Props) {
 
   const keyExtractor = useCallback((item: HomeFeedItem) => item.key, []);
 
+  // Memoised header element (deepest-audit fix): the inline JSX
+  // was rebuilt on every render, so the session cards in it
+  // re-rendered on every state change. Identity now changes only
+  // when the session cards, chip or column count actually change.
+  const headerElement = useMemo(
+    () =>
+      (sessionCardData && liveSession && (selectedChip === ALL_CHIP || selectedChip === 'Live')) ||
+      (upcomingCardData && upcomingSession && selectedChip === ALL_CHIP) ||
+      columns > 1 ? (
+        <View>
+          {sessionCardData && liveSession && (selectedChip === ALL_CHIP || selectedChip === 'Live') ? (
+            <FeedCard
+              data={sessionCardData}
+              onPress={() => navigation.navigate('SessionWatch', { sessionId: liveSession.id })}
+              onChannelPress={() =>
+                navigation.navigate('Channel', { channelId: channel?.channelId ?? OFFICIAL_CHANNEL_ID })
+              }
+            />
+          ) : null}
+          {upcomingCardData && upcomingSession && selectedChip === ALL_CHIP ? (
+            <FeedCard
+              data={upcomingCardData}
+              onPress={() => navigation.navigate('SessionWatch', { sessionId: upcomingSession.id })}
+              onChannelPress={() =>
+                navigation.navigate('Channel', { channelId: channel?.channelId ?? OFFICIAL_CHANNEL_ID })
+              }
+            />
+          ) : null}
+          {/* In grid mode the Sessions strip lives here
+              (in 1-column mode it sits after the 2nd card). */}
+          {columns > 1 ? feedStrip : null}
+        </View>
+      ) : undefined,
+    [sessionCardData, liveSession, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, channel],
+  );
+
   const initial = profile?.display_name?.charAt(0)?.toUpperCase() ?? user?.email?.charAt(0)?.toUpperCase() ?? null;
   const notConfigured = !isSupabaseConfigured && !isYouTubeConfigured;
 
@@ -1086,11 +1133,19 @@ export function HomeScreen({ navigation }: Props) {
         // filtered empty offers "Show all"; the All empty — which can
         // also mean a transient failure — offers "Try again".
         <EmptyState
-          title={selectedChip === ALL_CHIP ? 'No samagams yet' : 'Nothing in this filter yet'}
+          title={
+            feedFailed && selectedChip === ALL_CHIP
+              ? "Couldn't load the feed"
+              : selectedChip === ALL_CHIP
+                ? 'No samagams yet'
+                : 'Nothing in this filter yet'
+          }
           message={
-            selectedChip === ALL_CHIP
-              ? 'Recordings from the sangat channels will appear here.'
-              : `No videos match "${selectedChip}" yet — try another chip.`
+            feedFailed && selectedChip === ALL_CHIP
+              ? 'The recordings could not be fetched. Please check your connection and try again.'
+              : selectedChip === ALL_CHIP
+                ? 'Recordings from the sangat channels will appear here.'
+                : `No videos match "${selectedChip}" yet — try another chip.`
           }
           actionLabel={selectedChip === ALL_CHIP ? 'Try again' : 'Show all'}
           onAction={
@@ -1116,35 +1171,7 @@ export function HomeScreen({ navigation }: Props) {
             // ≥ the bar height (56) + breathing room, or the bar would
             // cover them at the end of the list.
             contentContainerStyle={[styles.feedContent, { paddingBottom: layout.bottomNavHeight + insets.bottom + 24 + dockInset }]}
-            ListHeaderComponent={
-              (sessionCardData && liveSession && (selectedChip === ALL_CHIP || selectedChip === 'Live')) ||
-              (upcomingCardData && upcomingSession && selectedChip === ALL_CHIP) ||
-              columns > 1 ? (
-                <View>
-                  {sessionCardData && liveSession && (selectedChip === ALL_CHIP || selectedChip === 'Live') ? (
-                    <FeedCard
-                      data={sessionCardData}
-                      onPress={() => navigation.navigate('SessionWatch', { sessionId: liveSession.id })}
-                      onChannelPress={() =>
-                        navigation.navigate('Channel', { channelId: channel?.channelId ?? OFFICIAL_CHANNEL_ID })
-                      }
-                    />
-                  ) : null}
-                  {upcomingCardData && upcomingSession && selectedChip === ALL_CHIP ? (
-                    <FeedCard
-                      data={upcomingCardData}
-                      onPress={() => navigation.navigate('SessionWatch', { sessionId: upcomingSession.id })}
-                      onChannelPress={() =>
-                        navigation.navigate('Channel', { channelId: channel?.channelId ?? OFFICIAL_CHANNEL_ID })
-                      }
-                    />
-                  ) : null}
-                  {/* In grid mode the Sessions strip lives here
-                      (in 1-column mode it sits after the 2nd card). */}
-                  {columns > 1 ? feedStrip : null}
-                </View>
-              ) : undefined
-            }
+            ListHeaderComponent={headerElement}
             onEndReached={onEndReached}
             onEndReachedThreshold={0.6}
             refreshing={refreshing}

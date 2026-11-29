@@ -212,16 +212,22 @@ export function SessionsListScreen({ navigation, route }: Props) {
   const { width: windowWidth } = useWindowDimensions();
   const wideCap = windowWidth >= 900;
 
+  // Minute-bucketed clock for the CARDS (deepest-audit fix):
+  // renderItem used to depend on the raw 15s tick, defeating
+  // SessionCard's memo — every card re-rendered every 15s. Card
+  // labels are minute-granularity, so they get a minute clock;
+  // section grouping above keeps the real 15s value.
+  const nowMinute = Math.floor(nowMs / 60_000) * 60_000;
   const renderItem = useCallback(
     ({ item, section }: { item: SessionWithVideo; section: Section }) => (
       <SessionCard
         item={item}
         effectiveStatus={section.status}
-        nowMs={nowMs}
+        nowMs={nowMinute}
         onPress={handlePressSession}
       />
     ),
-    [nowMs, handlePressSession],
+    [nowMinute, handlePressSession],
   );
 
   const renderSectionFooter = useCallback(
@@ -300,9 +306,20 @@ export function SessionsListScreen({ navigation, route }: Props) {
               (loading-state audit, 28 Nov 2026). */}
           <View style={styles.contentWide}>
             <Text style={styles.loadingLabel}>Loading sessions…</Text>
-            <SkeletonCard variant="shelf" />
-            <SkeletonCard variant="shelf" />
-            <SkeletonCard variant="shelf" />
+            {/* Section-header skeletons (deepest-audit fix): the
+                loaded page opens with NOW PLAYING / UPCOMING /
+                COMPLETED headers + count pills; without them the
+                headers popped in and every card shifted on load. */}
+            {[0, 1].map((s) => (
+              <View key={s}>
+                <View style={styles.skelHeader}>
+                  <View style={styles.skelHeaderTitle} />
+                  <View style={styles.skelHeaderCount} />
+                </View>
+                <SkeletonCard variant="shelf" />
+                {s === 0 ? <SkeletonCard variant="shelf" /> : null}
+              </View>
+            ))}
           </View>
         </View>
         <StackTabBar navigation={navigation} activeTab={null} />
@@ -389,8 +406,22 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: colors.background,
   },
-  loadingPad: { flex: 1, backgroundColor: colors.background, paddingHorizontal: spacing.lg, paddingTop: spacing.lg },
-  loadingLabel: { ...typography.body, color: colors.textSecondary, marginBottom: spacing.lg },
+  // No horizontal padding (deepest-audit fix): real SessionCards
+  // carry their own marginHorizontal, so the pad's 16px doubled
+  // the inset and the skeleton cards sat narrower than the real
+  // ones.
+  loadingPad: { flex: 1, backgroundColor: colors.background, paddingTop: spacing.lg },
+  skelHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.md,
+  },
+  skelHeaderTitle: { width: 130, height: 20, borderRadius: 4, backgroundColor: colors.surfaceVariant },
+  skelHeaderCount: { width: 28, height: 20, borderRadius: 10, backgroundColor: colors.surfaceVariant },
+  loadingLabel: { ...typography.body, color: colors.textSecondary, marginBottom: spacing.lg, paddingHorizontal: spacing.lg },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',

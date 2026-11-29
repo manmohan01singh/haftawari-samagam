@@ -127,7 +127,9 @@ export function SearchResultsScreen({ route, navigation }: Props) {
     f: 'all',
   });
   const filter = filterState.q === query ? filterState.f : 'all';
-  const setFilter = (f: ResultFilter) => setFilterState({ q: query, f });
+  // Stable identity (deepest-audit fix): the header useMemo below
+  // depends on this — a fresh closure per render defeated it.
+  const setFilter = useCallback((f: ResultFilter) => setFilterState({ q: query, f }), [query]);
   const [draftState, setDraftState] = useState<{ q: string; text: string }>({
     q: query,
     text: query,
@@ -388,16 +390,22 @@ export function SearchResultsScreen({ route, navigation }: Props) {
   // every result is a local result, "In this app" is All with a
   // second name — hide it. The render below also drops zero-count
   // chips.
-  const filterChips: { key: ResultFilter; label: string; count: number }[] = [
-    { key: 'all', label: 'All', count: counts.all },
-    ...(counts.local !== counts.all
-      ? [{ key: 'local' as ResultFilter, label: 'In this app', count: counts.local }]
-      : []),
-    { key: 'youtube', label: 'On channels', count: counts.youtube },
-    { key: 'live', label: 'Live', count: counts.live },
-  ];
+  const filterChips = useMemo<{ key: ResultFilter; label: string; count: number }[]>(
+    () => [
+      { key: 'all', label: 'All', count: counts.all },
+      ...(counts.local !== counts.all
+        ? [{ key: 'local' as ResultFilter, label: 'In this app', count: counts.local }]
+        : []),
+      { key: 'youtube', label: 'On channels', count: counts.youtube },
+      { key: 'live', label: 'Live', count: counts.live },
+    ],
+    [counts],
+  );
 
-  const header = (
+  // Memoised (deepest-audit fix): this header — nested horizontal
+  // list included — was rebuilt on every render.
+  const header = useMemo(
+    () => (
     <View>
       {didYouMean && didYouMean !== query ? (
         <Pressable
@@ -590,6 +598,8 @@ export function SearchResultsScreen({ route, navigation }: Props) {
         </>
       ) : null}
     </View>
+    ),
+    [allItems.length, carouselCardWidth, channel, channelResult, colors, counts.all, data, didYouMean, filter, filterChips, following, hasExactMatch, latest, legRetrying, navigation, query, remoteCapped, remotePending, retryLeg, setFilter, shareVideo, styles, toggleFollow, youtubeSkipped],
   );
 
   const navItems: BottomNavItem[] = [
