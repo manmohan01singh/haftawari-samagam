@@ -124,6 +124,24 @@ export const BUILT_IN_AVATARS: BuiltInAvatar[] = [
     gender: 'male',
     image: require('../../assets/avatars/cream-classic.png'),
   },
+  {
+    id: 'olive-glasses',
+    name: 'Olive Glasses',
+    gender: 'male',
+    image: require('../../assets/avatars/olive-glasses.png'),
+  },
+  {
+    id: 'navy-challa',
+    name: 'Navy Challa',
+    gender: 'male',
+    image: require('../../assets/avatars/navy-challa.png'),
+  },
+  {
+    id: 'cream-rust',
+    name: 'Cream Rust',
+    gender: 'male',
+    image: require('../../assets/avatars/cream-rust.png'),
+  },
 ];
 
 export function avatarById(id: string | null | undefined): BuiltInAvatar | null {
