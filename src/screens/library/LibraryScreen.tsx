@@ -63,7 +63,8 @@ const HISTORY_CARD_WIDTH = Math.round(Dimensions.get('window').width * 0.36);
  * imitated.)
  */
 export function LibraryScreen({ navigation }: Props) {
-  const { colors } = useTheme();
+  const { colors, uiMode } = useTheme();
+  const advanced = uiMode === 'advanced';
   const dockInset = useDockInset();
   // This tab has its own header row (not AppHeader): it must carry
   // the top inset itself, and the scroll content must clear the
@@ -207,6 +208,18 @@ export function LibraryScreen({ navigation }: Props) {
 
   const displayName = profile?.display_name ?? null;
   const initial = (displayName ?? user?.email ?? '?').charAt(0).toUpperCase();
+  // Profile hero facts (Phase 5 slice 2): the member-since line
+  // comes from the real profile row; the three counts are the
+  // loaded library lists below (fetched whole for these sets), and
+  // the row only renders once all three have finished loading so
+  // it never flashes a wrong zero.
+  const memberSince = (() => {
+    if (!profile?.created_at) return null;
+    const date = new Date(profile.created_at);
+    if (Number.isNaN(date.getTime())) return null;
+    return date.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+  })();
+  const statsReady = !saved.loading && !liked.loading && !summaries.loading;
   const historyShelf = history.data.slice(0, 10);
   const savedPreview = saved.data.slice(0, 4);
   const playlistPreview = summaries.data.slice(0, 4);
@@ -264,25 +277,46 @@ export function LibraryScreen({ navigation }: Props) {
             </View>
           </View>
         ) : user ? (
-          <>
-            <View style={styles.profileBlock}>
-              <UserAvatar avatarUrl={profile?.avatar_url ?? null} initial={initial} size={72} initialFontSize={28} />
+          <View style={[styles.heroCard, advanced && styles.heroCardAdvanced]}>
+            <View style={[styles.profileBlock, styles.profileBlockInCard]}>
+              <UserAvatar avatarUrl={profile?.avatar_url ?? null} initial={initial} size={80} initialFontSize={30} />
               <View style={styles.profileLines}>
-                <Text style={styles.profileName} numberOfLines={1}>
+                <Text style={[styles.profileName, advanced && styles.profileNameAdvanced]} numberOfLines={1}>
                   {displayName ?? 'Sangat member'}
                 </Text>
                 <Text style={styles.profileMeta} numberOfLines={1}>
                   {user.email ?? ''}
                 </Text>
+                {memberSince ? (
+                  <Text style={styles.memberSince}>Member since {memberSince}</Text>
+                ) : null}
               </View>
             </View>
+            {statsReady ? (
+              <View style={styles.statsRow}>
+                <View style={styles.stat}>
+                  <Text style={styles.statValue}>{saved.data.length}</Text>
+                  <Text style={styles.statLabel}>Saved</Text>
+                </View>
+                <View style={styles.statDivider} />
+                <View style={styles.stat}>
+                  <Text style={styles.statValue}>{liked.data.length}</Text>
+                  <Text style={styles.statLabel}>Liked</Text>
+                </View>
+                <View style={styles.statDivider} />
+                <View style={styles.stat}>
+                  <Text style={styles.statValue}>{summaries.data.length}</Text>
+                  <Text style={styles.statLabel}>Playlists</Text>
+                </View>
+              </View>
+            ) : null}
             {/* Phase 11 (user order): NO "View channel" pill here.
                 Users have no channel of their own in this app, and
                 the old pill opened the OFFICIAL BGSJ channel from the
                 user's own profile — wrong destination, removed. The
                 official channel stays reachable via the bottom-nav
                 centre slot and Settings → Official channel. */}
-            <View style={styles.profileButtons}>
+            <View style={[styles.profileButtons, styles.buttonsInCard]}>
               <Pressable
                 style={[styles.pillButton, styles.pillLight]}
                 onPress={() => navigation.navigate('Sessions')}
@@ -293,7 +327,7 @@ export function LibraryScreen({ navigation }: Props) {
             </View>
             {profile?.role === 'admin' ? (
               <Pressable
-                style={styles.adminLink}
+                style={[styles.adminLink, styles.buttonsInCard]}
                 onPress={() => navigation.navigate('Admin', { screen: 'AdminOverview' })}
                 hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
                 accessibilityRole="button"
@@ -302,7 +336,7 @@ export function LibraryScreen({ navigation }: Props) {
                 <Text style={styles.adminLinkText}>Admin dashboard</Text>
               </Pressable>
             ) : null}
-          </>
+          </View>
         ) : (
           <View style={styles.signInBlock}>
             <View style={styles.signInRow}>
@@ -755,7 +789,42 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     marginTop: spacing.sm,
   },
   skeletonRows: { paddingHorizontal: spacing.lg, paddingTop: spacing.xl, gap: spacing.md },
-  profileName: { fontSize: 24, fontWeight: '600', color: colors.text },
+  // Profile hero card (Phase 5 slice 2): the profile block, stats
+  // and actions sit on one raised card in BOTH interfaces — the
+  // cream mode gets the larger radius; the palette itself already
+  // follows the active mode via colors.
+  heroCard: {
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    backgroundColor: colors.surface,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    padding: spacing.lg,
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 2,
+  },
+  heroCardAdvanced: { borderRadius: 24 },
+  profileBlockInCard: { paddingHorizontal: 0, paddingTop: 0 },
+  buttonsInCard: { paddingHorizontal: 0 },
+  memberSince: { fontSize: 13, color: colors.textSecondary, marginTop: 3 },
+  statsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: spacing.lg,
+    backgroundColor: colors.surfaceVariant,
+    borderRadius: radii.card,
+    paddingVertical: spacing.md,
+  },
+  stat: { flex: 1, alignItems: 'center' },
+  statValue: { fontSize: 19, fontWeight: '700', color: colors.text },
+  statLabel: { fontSize: 12, color: colors.textSecondary, marginTop: 2 },
+  statDivider: { width: StyleSheet.hairlineWidth, height: 28, backgroundColor: colors.border },
+  profileName: { fontSize: 25, fontWeight: '700', letterSpacing: -0.3, color: colors.text },
+  profileNameAdvanced: { fontSize: 28 },
   profileMeta: { fontSize: 14, color: colors.textSecondary, marginTop: 3 },
   profileButtons: {
     flexDirection: 'row',
