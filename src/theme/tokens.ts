@@ -187,25 +187,29 @@ export const darkColors: ThemeColors = {
  * same truthful red.
  */
 export const creamColors: ThemeColors = {
-  background: '#FAF5EA',
-  surface: '#FFFDF6',
-  surfaceVariant: '#F0E7D3',
+  // LIGHT cream (user correction, 29 Nov 2026): the first pass was
+  // "tooo creamy" — the Advanced ground is now a near-white warm
+  // tint, with the cream warmth carried by the borders, chips and
+  // raised surfaces instead of the whole page.
+  background: '#FDFBF6',
+  surface: '#FFFFFF',
+  surfaceVariant: '#F5F0E4',
   text: '#2A2019',
   textSecondary: '#7C6C58',
-  border: '#E6DAC3',
+  border: '#EAE1CE',
   accent: '#E8112D',
   onAccent: '#FFFFFF',
   subscribeBackground: '#2A2019',
-  subscribeText: '#FFF6E5',
+  subscribeText: '#FFF8EA',
   selectedChipBackground: '#2A2019',
-  selectedChipText: '#FFF6E5',
+  selectedChipText: '#FFF8EA',
   playerBackground: '#000000',
-  searchTint: '#F2E8D5',
-  secondaryTabSelectedBg: '#F6DFC0',
-  pageGround: '#F4EDDD',
-  headerBlockBackground: 'rgba(250,245,234,0.9)',
+  searchTint: '#F4EEE0',
+  secondaryTabSelectedBg: '#F7EBD0',
+  pageGround: '#FAF7EF',
+  headerBlockBackground: 'rgba(253,251,246,0.92)',
   danger: '#93392F',
-  dangerSurface: '#F9E9E1',
+  dangerSurface: '#FAEDE5',
   success: '#2F6B33',
   linkBlue: '#8A5A13',
   undoLink: '#FFD9A3',

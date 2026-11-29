@@ -20,7 +20,7 @@ import { registerServiceWorker } from './src/lib/registerServiceWorker';
 import { PwaBanners } from './src/components/pwa/PwaBanners';
 import { AppErrorBoundary } from './src/components/common/AppErrorBoundary';
 import { PlaybackHost } from './src/components/video/PlaybackHost';
-import { OrbBackground } from './src/components/layout/OrbBackground';
+
 import { usePlaybackStore } from './src/features/playback/playbackStore';
 
 // Phase 9 (forensic audit §11.1): a real native splash. Hold the
@@ -89,26 +89,9 @@ function SplashGate() {
  * owns the screen. Route name comes from the playback store, which
  * App's container callbacks already keep current.
  */
-// The orb belongs ONLY on Home and the Profile (Library) page
-// (user, 28 Nov 2026): 'har ek page te nahi aani chahidi — sirf
-// homepage te te profile page te rahe.' An allowlist, so new
-// screens never inherit it by accident. routeName is null only
-// before the first navigation state lands (the splash covers it).
-const ORB_ROUTES = new Set(['Home', 'Library']);
-
-function OrbOverlay() {
-  const routeName = usePlaybackStore((state) => state.routeName);
-  if (routeName !== null && !ORB_ROUTES.has(routeName)) return null;
-  return (
-    <View pointerEvents="none" style={orbOverlayStyles.wrap}>
-      <OrbBackground />
-    </View>
-  );
-}
-
-const orbOverlayStyles = StyleSheet.create({
-  wrap: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 999 },
-});
+// The red orb/glow overlay is REMOVED entirely (user, 29 Nov
+// 2026): no glow on any page, in either interface. (It previously
+// sat over Home + Library only; the component is deleted.)
 
 function ThemedNavigation() {
   const { colors, isDark } = useTheme();
@@ -167,7 +150,6 @@ function ThemedNavigation() {
           without the mini player rather than dying with it. */}
       <AppErrorBoundary fallback={null}>
         <PlaybackHost navigationRef={navigationRef} />
-        <OrbOverlay />
       </AppErrorBoundary>
       <StatusBar style={isDark ? 'light' : 'dark'} />
     </NavigationContainer>
