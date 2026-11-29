@@ -536,6 +536,20 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     st.updateItem({ sessionDurationSeconds: durationSeconds });
   }, [itemKey, sessionId, durationSeconds]);
 
+  // Keep the held item's watching count current for the host
+  // overlay's top-left eye chip (live-controls redesign v2): the
+  // REAL presence count, patched the same no-epoch way as the
+  // duration above — the chip renders only while this is a
+  // number, so an unknown count shows the LIVE badge alone and
+  // never an invented figure.
+  useEffect(() => {
+    if (!itemKey) return;
+    const st = usePlaybackStore.getState();
+    if (st.item?.key !== itemKey || st.item?.sessionId !== sessionId) return;
+    if ((st.item.sessionWatchingCount ?? null) === presenceCount) return;
+    st.updateItem({ sessionWatchingCount: presenceCount });
+  }, [itemKey, sessionId, presenceCount]);
+
   // Slot measurement (mirrors WatchScreen): the host positions
   // its player exactly over this screen's player box.
   const measureSlot = useCallback(() => {

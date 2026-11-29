@@ -27,10 +27,17 @@ import {
   emitSessionPlayerPlaying,
   emitSessionPlayerReady,
   emitSessionPlayerTime,
+  emitSessionQualityState,
   emitSessionResyncRequest,
   emitSessionUserSeek,
+  emitSessionVolumeState,
+  getSessionPlayer,
+  onSessionQualityState,
+  onSessionVolumeState,
   registerSessionPlayer,
   unregisterSessionPlayer,
+  type SessionQualityState,
+  type SessionVolumeState,
 } from '../../features/playback/playerBridge';
 import { formatClock } from '../../features/library/format';
 import { persistDockPosition, usePlaybackStore } from '../../features/playback/playbackStore';
@@ -127,49 +134,55 @@ const BAR_HIDDEN_ROUTES = new Set(['SessionWatch', 'Admin', 'SignIn', 'SignUp', 
  * no native seek bar, no total duration — a pre-recorded
  * Samagam played live must read as a broadcast), so this
  * overlay is the ONE control set; nothing sits below the
- * player for a live session any more (the EmbedLiveBar strip
- * that lived there is gone, and with it the duplication the
- * earlier "black ptti" round had to slim away).
+ * player for a live session any more.
  *
- * What it draws:
- * - A fully transparent tap layer: tap toggles the controls.
- * - The centre play/pause button (as before).
- * - A bottom control row on a transparent-to-dark gradient
- *   scrim, white on the picture in BOTH themes (the overlay
- *   lives on the picture, so no theme-coloured strip exists):
- *   play/pause, the ELAPSED time only (plus "· X behind" when
- *   the viewer is behind), the LIVE pill (tappable to resync
- *   to the live edge while behind), fullscreen (web).
- * - The red live-progress line, in two states (user, 29 Nov
- *   2026: the hidden-state line was right, but with the
- *   controls up it should sit "a bit up and highlight"). With
- *   the controls HIDDEN it is the slim 3px line flush with the
- *   picture's VERY bottom edge — the only thing that stays up
- *   (YouTube keeps its live line). With the controls VISIBLE
- *   it RAISES to just above the control row, at the top edge
- *   of the scrim's control area: 5px, vivid full-opacity red,
- *   with a round playhead dot at the viewer's position. Its
- *   hit area is an invisible strip straddling the raised line,
- *   rendered only while the controls are up; the scrub is
- *   capped at the live edge, exactly as the old bar's was, and
- *   a committed scrub is reported back to SessionWatch over
- *   the bridge (emitSessionUserSeek) so the screen's
- *   intentionally-behind bookkeeping stays in charge.
+ * REDESIGN v2 (later the same day): v1's bottom row was right,
+ * but the raised progress line floated 74px above the bottom
+ * edge and the user sent it back — "boht uper" — with a
+ * screenshot of the REAL YouTube live player as the spec
+ * ("menu image 1 wala chahida"). The overlay now mirrors that
+ * layout, with only real, working controls:
+ * - Top-left chips while the controls are up: the red LIVE
+ *   badge, and an eye chip with the session's REAL watching
+ *   count (presence, patched onto the item by SessionWatch —
+ *   an unknown count shows the badge alone, never a guess).
+ * - Centre cluster: −10s · play/pause · +10s in dark
+ *   translucent circles. The steps commit through the same
+ *   bridge-reported seek as the scrub, capped at the live
+ *   edge, so SessionWatch's behind/drift bookkeeping stays
+ *   in charge.
+ * - Bottom cluster hugging the picture's bottom edge: the
+ *   red progress line (5px, vivid red, playhead dot) sits
+ *   DIRECTLY above the control row — its bottom edge 50px
+ *   above the picture's bottom (the 44px row plus a small
+ *   gap) — and the row below it holds play/pause, the volume
+ *   cluster (speaker toggle + slider, driving the embed
+ *   through playerBridge), the "● Live" indicator (solid red
+ *   and tappable — the resync — while behind), the ELAPSED
+ *   time only, then the settings gear and fullscreen. The
+ *   gear opens a sheet in the HostedPlayer pattern with ONE
+ *   backed row: Quality, from the levels the player itself
+ *   reported, plus Auto. No speed row (it fights the drift
+ *   corrector), no Captions row (the wrapper cannot honestly
+ *   report or set caption state), no CC/PiP buttons.
+ * - With the controls HIDDEN, only the slim 3px line flush
+ *   with the picture's VERY bottom edge stays up (YouTube
+ *   keeps its live line) — unchanged from v1.
  *
- * Show/hide is ONE state for centre button, scrim row and
- * scrub strip alike: while playing, everything fades once 3 s
- * of playing time have accumulated (planOverlayHide — a
- * deadline, not a restarted timer, so embed state flapping
- * cannot keep it up); while paused it all stays, as the way
- * back in. An active scrub holds the controls up — hiding
- * mid-drag would strand the gesture; the deadline survives in
- * its ref and re-plans when the scrub ends.
+ * Show/hide is ONE state for chips, centre cluster, scrim
+ * row, scrub strip and sheet alike: while playing, everything
+ * fades once 3 s of playing time have accumulated
+ * (planOverlayHide — a deadline, not a restarted timer, so
+ * embed state flapping cannot keep it up); while paused it
+ * all stays, as the way back in. An active scrub, a volume
+ * drag, or an open sheet holds the controls up; a deliberate
+ * control press re-plans a fresh window through the same
+ * module (its documented resume semantics).
  *
  * The ticking state (reported position 500 ms, live edge 1 s,
  * in-progress scrub) lives HERE, so those ticks re-render this
- * overlay only — the same isolation the old bar had. Rendered
- * ONLY on the expanded session surface — the mini dock keeps
- * its own chrome and never sees this.
+ * overlay only. Rendered ONLY on the expanded session surface
+ * — the mini dock keeps its own chrome and never sees this.
  */
 // Mirrors EMBED_BEHIND_THRESHOLD_SECONDS in SessionWatchScreen:
 // the gap from the live edge past which the viewer counts as
@@ -184,6 +197,8 @@ function SessionLiveOverlay({
   playing,
   startedAt,
   durationSeconds,
+  watchingCount,
+  playerKey,
   timeRef,
   onTogglePlay,
   onSeek,
@@ -193,6 +208,12 @@ function SessionLiveOverlay({
   playing: boolean;
   startedAt: string | null;
   durationSeconds: number | null;
+  /** The session's REAL presence count, or null when unknown —
+   *  the top-left eye chip renders only for a real number. */
+  watchingCount: number | null;
+  /** The bridge key of this session's player instance: the
+   *  volume/quality wire (playerBridge) is keyed by it. */
+  playerKey: string;
   timeRef: RefObject<number | null>;
   onTogglePlay: () => void;
   onSeek: (seconds: number) => void;
@@ -204,6 +225,15 @@ function SessionLiveOverlay({
   // planOverlayHide (pure, unit-verified): set once per showing,
   // preserved across playing-state flaps, cleared on hide.
   const hideDeadlineRef = useRef<number | null>(null);
+  // Bumped by every deliberate control interaction: the hide
+  // effect re-runs and planOverlayHide — fed a cleared deadline —
+  // grants the fresh window a user action earns (the module's
+  // own resume semantics), without touching the module itself.
+  const [aliveTick, setAliveTick] = useState(0);
+  const keepAlive = useCallback(() => {
+    hideDeadlineRef.current = null;
+    setAliveTick((t) => t + 1);
+  }, []);
   const [livePos, setLivePos] = useState(0);
   const [liveEdge, setLiveEdge] = useState(0);
   const [scrubPos, setScrubPos] = useState<number | null>(null);
@@ -211,11 +241,77 @@ function SessionLiveOverlay({
   const scrubTargetRef = useRef<number | null>(null);
   const scrubbing = scrubPos != null;
 
+  // ── Volume / quality (bridge-reported, command-driven) ──────
+  // The wrapper reads the embed's real volume/quality back and
+  // reports them over the bridge; until a report lands, the UI
+  // follows the last command (initialised to the embed's own
+  // default: unmuted at full volume). A report always wins over
+  // the commanded echo of an earlier moment.
+  const [volumeUi, setVolumeUi] = useState<SessionVolumeState | null>(null);
+  const [qualityState, setQualityState] = useState<SessionQualityState | null>(null);
+  const [volumeCapable, setVolumeCapable] = useState(false);
+  const [volumeDragging, setVolumeDragging] = useState(false);
+  const volumeWidth = useRef(0);
+  const lastNonZeroVolumeRef = useRef(100);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [sheetView, setSheetView] = useState<'menu' | 'quality'>('menu');
+
+  useEffect(() => onSessionVolumeState(playerKey, (s) => setVolumeUi(s)), [playerKey]);
+  useEffect(() => onSessionQualityState(playerKey, (s) => setQualityState(s)), [playerKey]);
   useEffect(() => {
-    // An active scrub holds the controls up (see the header
-    // note): no timer is armed mid-drag, and the stored
-    // deadline re-plans when the scrub ends.
-    if (scrubbing) return;
+    if (volumeUi && volumeUi.volume > 0) {
+      lastNonZeroVolumeRef.current = volumeUi.volume;
+    }
+  }, [volumeUi]);
+
+  const volumeState: SessionVolumeState = useMemo(
+    () => volumeUi ?? { volume: 100, muted: false },
+    [volumeUi],
+  );
+  const volumePct = volumeState.muted ? 0 : Math.max(0, Math.min(100, volumeState.volume));
+
+  const applyVolume = useCallback(
+    (volume: number) => {
+      const vol = Math.max(0, Math.min(100, Math.round(volume)));
+      const handle = getSessionPlayer(playerKey);
+      handle?.setVolume?.(vol);
+      if (vol > 0) handle?.unMute?.();
+      setVolumeUi({ volume: vol, muted: vol === 0 ? volumeState.muted : false });
+    },
+    [playerKey, volumeState.muted],
+  );
+  const toggleMute = useCallback(() => {
+    const handle = getSessionPlayer(playerKey);
+    if (volumeState.muted || volumeState.volume === 0) {
+      handle?.unMute?.();
+      if (volumeState.volume === 0) {
+        const restored = lastNonZeroVolumeRef.current;
+        handle?.setVolume?.(restored);
+        setVolumeUi({ volume: restored, muted: false });
+      } else {
+        setVolumeUi({ ...volumeState, muted: false });
+      }
+    } else {
+      handle?.mute?.();
+      setVolumeUi({ ...volumeState, muted: true });
+    }
+    keepAlive();
+  }, [playerKey, volumeState, keepAlive]);
+  const volumeFromTrackX = (locationX: number) => {
+    const width = volumeWidth.current;
+    if (width <= 0) return;
+    const fraction = Math.max(0, Math.min(1, locationX / width));
+    applyVolume(fraction * 100);
+  };
+
+  // An active scrub, a volume drag, or an open settings sheet
+  // holds the controls up: hiding mid-gesture would strand the
+  // interaction, and a sheet that vanishes mid-choice is a dead
+  // end. The stored deadline re-plans when the hold ends.
+  const hideSuspended = scrubbing || volumeDragging || sheetOpen;
+
+  useEffect(() => {
+    if (hideSuspended) return;
     const plan = planOverlayHide({
       visible,
       playing,
@@ -229,18 +325,24 @@ function SessionLiveOverlay({
       setVisible(false);
     }, plan.delayMs);
     return () => clearTimeout(timer);
-  }, [visible, playing, scrubbing]);
+  }, [visible, playing, hideSuspended, aliveTick]);
 
   useEffect(() => {
     const update = () => {
       if (typeof timeRef.current === 'number') {
         setLivePos(timeRef.current);
       }
+      // The bridge registration lands in a host effect that can
+      // run after this overlay's first paint (cold deep-link):
+      // pick the volume capability up within one tick of it
+      // existing instead of gating the cluster on mount order.
+      const capable = getSessionPlayer(playerKey)?.setVolume != null;
+      setVolumeCapable((prev) => (prev === capable ? prev : capable));
     };
     update();
     const timer = setInterval(update, 500);
     return () => clearInterval(timer);
-  }, [timeRef]);
+  }, [timeRef, playerKey]);
 
   useEffect(() => {
     if (!startedAt) return;
@@ -289,6 +391,51 @@ function SessionLiveOverlay({
   const fillPct =
     liveEdge > 0 ? Math.max(0, Math.min(100, (shownPos / liveEdge) * 100)) : 0;
 
+  // The centre cluster's ±10s steps (the reference layout): back
+  // floors at 0, forward caps at the live edge, and both commit
+  // through the SAME onSeek the scrub uses — the host seeks the
+  // embed and reports over the bridge, so SessionWatch's
+  // behind/drift bookkeeping stays in charge of the result.
+  const seekBy = (deltaSeconds: number) => {
+    if (!startedAt) return;
+    const edge = deriveOffsetSeconds({
+      scheduledStartAt: startedAt,
+      durationSeconds,
+      nowMs: serverClock.nowMs(),
+    });
+    const target = Math.max(0, Math.min(shownPos + deltaSeconds, edge));
+    onSeek(target);
+    setLivePos(target);
+    keepAlive();
+  };
+
+  // Quality sheet data: ONLY the levels the player itself
+  // reported, plus Auto ('default' — a real setPlaybackQuality
+  // command). The check follows the player's reported current
+  // level; an unreported or 'default' current reads as Auto.
+  const qualityLevels = useMemo(() => {
+    const reported = qualityState?.levels ?? [];
+    const unique = [...new Set(reported)].filter((level) => level !== 'default');
+    unique.sort((a, b) => (QUALITY_RANK[b] ?? -1) - (QUALITY_RANK[a] ?? -1));
+    return unique;
+  }, [qualityState]);
+  const qualityCurrent =
+    qualityState?.current && qualityState.current !== 'default'
+      ? qualityState.current
+      : 'default';
+  const qualityLabel = (level: string) => QUALITY_LABELS[level] ?? level;
+  const chooseQuality = (level: string) => {
+    getSessionPlayer(playerKey)?.setPlaybackQuality?.(level);
+    setSheetOpen(false);
+    keepAlive();
+  };
+
+  const volumeIcon = volumeState.muted || volumeState.volume === 0
+    ? 'volume-off'
+    : volumeState.volume < 50
+      ? 'volume-down'
+      : 'volume-up';
+
   return (
     <>
       <Pressable
@@ -301,9 +448,9 @@ function SessionLiveOverlay({
           slim 3px line flush with the picture's bottom edge —
           the one thing that stays when the controls hide. Track
           ends at the live edge; the recording's total length
-          appears nowhere. While the controls are up, the raised
-          prominent line inside bottomBlock replaces it (see
-          lineRaisedWrap) — the two never paint together. */}
+          appears nowhere. While the controls are up, the
+          prominent line inside bottomBlock replaces it — the
+          two never paint together. */}
       {!visible ? (
         <View pointerEvents="none" style={stylesLiveOverlay.lineWrap}>
           <View style={stylesLiveOverlay.lineTrack} />
@@ -312,19 +459,59 @@ function SessionLiveOverlay({
       ) : null}
       {visible ? (
         <>
+          {/* Top-left chips (the reference layout): the red
+              LIVE badge, and the eye chip with the REAL watching
+              count when presence has reported one — an unknown
+              count shows the badge alone, never a guess. */}
+          <View pointerEvents="none" style={stylesLiveOverlay.topRow}>
+            <View style={stylesLiveOverlay.liveBadge}>
+              <View style={stylesLiveOverlay.liveBadgeDot} />
+              <Text style={stylesLiveOverlay.liveBadgeText}>LIVE</Text>
+            </View>
+            {watchingCount != null ? (
+              <View style={stylesLiveOverlay.eyeChip}>
+                <MaterialIcons name="visibility" size={14} color="#FFFFFF" />
+                <Text style={stylesLiveOverlay.eyeChipText}>{watchingCount}</Text>
+              </View>
+            ) : null}
+          </View>
+          {/* Centre cluster (the reference layout): −10s, the
+              play/pause, +10s — dark translucent circles over
+              the picture. */}
           <View pointerEvents="box-none" style={stylesLiveOverlay.centreWrap}>
-            <Pressable
-              style={stylesLiveOverlay.centreButton}
-              onPress={onTogglePlay}
-              accessibilityRole="button"
-              accessibilityLabel={playing ? 'Pause' : 'Play'}
-            >
-              <MaterialIcons
-                name={playing ? 'pause' : 'play-arrow'}
-                size={40}
-                color="#FFFFFF"
-              />
-            </Pressable>
+            <View style={stylesLiveOverlay.centreRow}>
+              <Pressable
+                style={stylesLiveOverlay.centreSideButton}
+                onPress={() => seekBy(-10)}
+                accessibilityRole="button"
+                accessibilityLabel="Back 10 seconds"
+              >
+                <MaterialIcons name="replay-10" size={26} color="#FFFFFF" />
+              </Pressable>
+              <Pressable
+                style={stylesLiveOverlay.centreButton}
+                onPress={() => {
+                  onTogglePlay();
+                  keepAlive();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={playing ? 'Pause' : 'Play'}
+              >
+                <MaterialIcons
+                  name={playing ? 'pause' : 'play-arrow'}
+                  size={40}
+                  color="#FFFFFF"
+                />
+              </Pressable>
+              <Pressable
+                style={stylesLiveOverlay.centreSideButton}
+                onPress={() => seekBy(10)}
+                accessibilityRole="button"
+                accessibilityLabel="Forward 10 seconds"
+              >
+                <MaterialIcons name="forward-10" size={26} color="#FFFFFF" />
+              </Pressable>
+            </View>
           </View>
           <View pointerEvents="box-none" style={stylesLiveOverlay.bottomBlock}>
             <Svg
@@ -345,7 +532,10 @@ function SessionLiveOverlay({
             </Svg>
             <View style={stylesLiveOverlay.row}>
               <Pressable
-                onPress={onTogglePlay}
+                onPress={() => {
+                  onTogglePlay();
+                  keepAlive();
+                }}
                 hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel={playing ? 'Pause' : 'Play'}
@@ -353,10 +543,82 @@ function SessionLiveOverlay({
               >
                 <MaterialIcons
                   name={playing ? 'pause' : 'play-arrow'}
-                  size={28}
+                  size={26}
                   color="#FFFFFF"
                 />
               </Pressable>
+              {volumeCapable ? (
+                <View style={stylesLiveOverlay.volumeCluster}>
+                  <Pressable
+                    onPress={toggleMute}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={volumeState.muted ? 'Unmute' : 'Mute'}
+                    style={stylesLiveOverlay.volumeButton}
+                  >
+                    <MaterialIcons name={volumeIcon} size={24} color="#FFFFFF" />
+                  </Pressable>
+                  <View
+                    style={stylesLiveOverlay.volumeZone}
+                    onLayout={(e) => {
+                      volumeWidth.current = e.nativeEvent.layout.width;
+                    }}
+                    onStartShouldSetResponder={() => true}
+                    onMoveShouldSetResponder={() => true}
+                    onResponderGrant={(e: GestureResponderEvent) => {
+                      setVolumeDragging(true);
+                      volumeFromTrackX(e.nativeEvent.locationX);
+                    }}
+                    onResponderMove={(e: GestureResponderEvent) =>
+                      volumeFromTrackX(e.nativeEvent.locationX)
+                    }
+                    onResponderRelease={() => {
+                      setVolumeDragging(false);
+                      keepAlive();
+                    }}
+                    onResponderTerminate={() => {
+                      setVolumeDragging(false);
+                      keepAlive();
+                    }}
+                  >
+                    <View style={stylesLiveOverlay.volumeTrack} />
+                    <View
+                      style={[stylesLiveOverlay.volumeFill, { width: `${volumePct}%` }]}
+                    />
+                    <View
+                      style={[stylesLiveOverlay.volumeDot, { left: `${volumePct}%` }]}
+                    />
+                  </View>
+                </View>
+              ) : null}
+              {behind ? (
+                <Pressable
+                  onPress={() => {
+                    onGoLive();
+                    keepAlive();
+                  }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Go to live"
+                  style={[
+                    stylesLiveOverlay.livePill,
+                    stylesLiveOverlay.livePillBehind,
+                  ]}
+                >
+                  <View
+                    style={[
+                      stylesLiveOverlay.liveDot,
+                      stylesLiveOverlay.liveDotBehind,
+                    ]}
+                  />
+                  <Text style={stylesLiveOverlay.livePillText}>LIVE</Text>
+                </Pressable>
+              ) : (
+                <View style={stylesLiveOverlay.liveInline}>
+                  <View style={stylesLiveOverlay.liveDot} />
+                  <Text style={stylesLiveOverlay.liveInlineText}>Live</Text>
+                </View>
+              )}
               <Text style={stylesLiveOverlay.time}>
                 {formatClock(Math.max(0, Math.floor(shownPos)))}
                 {behind ? ` · ${formatClock(behindSeconds)} behind` : ''}
@@ -364,30 +626,23 @@ function SessionLiveOverlay({
               <View style={stylesLiveOverlay.rowSpacer} />
               <Pressable
                 onPress={() => {
-                  if (!behind) return;
-                  onGoLive();
+                  setSheetView('menu');
+                  setSheetOpen(true);
+                  keepAlive();
                 }}
                 hitSlop={8}
                 accessibilityRole="button"
-                accessibilityLabel={behind ? 'Go to live' : 'Live'}
-                style={[
-                  stylesLiveOverlay.livePill,
-                  behind
-                    ? stylesLiveOverlay.livePillBehind
-                    : stylesLiveOverlay.livePillAtEdge,
-                ]}
+                accessibilityLabel="Player settings"
+                style={stylesLiveOverlay.rowButton}
               >
-                <View
-                  style={[
-                    stylesLiveOverlay.liveDot,
-                    behind && stylesLiveOverlay.liveDotBehind,
-                  ]}
-                />
-                <Text style={stylesLiveOverlay.livePillText}>LIVE</Text>
+                <MaterialIcons name="settings" size={24} color="#FFFFFF" />
               </Pressable>
               {Platform.OS === 'web' ? (
                 <Pressable
-                  onPress={onFullscreen}
+                  onPress={() => {
+                    onFullscreen();
+                    keepAlive();
+                  }}
                   hitSlop={8}
                   accessibilityRole="button"
                   accessibilityLabel="Fullscreen"
@@ -398,12 +653,16 @@ function SessionLiveOverlay({
               ) : null}
             </View>
             {/* The live progress line, VISIBLE-controls state:
-                raised to just above the control row (its bottom
-                edge 74px above the picture's bottom edge — the
-                top edge of the scrim's control area), 5px of
-                vivid full-opacity red with a round playhead dot
-                at the viewer's position. The slim flush line
-                (lineWrap) stands down while this paints. */}
+                it hugs the control row — its bottom edge 50px
+                above the picture's bottom edge (the 44px row
+                plus a small gap), at the top edge of the scrim's
+                control area: 5px of vivid full-opacity red with
+                a round playhead dot. (v90 raised it to 74px and
+                the user sent it back down — "boht uper" — with
+                the real YouTube live player as the reference:
+                there the bar sits directly above the row.) The
+                slim flush line (lineWrap) stands down while
+                this paints. */}
             <View pointerEvents="none" style={stylesLiveOverlay.lineRaisedWrap}>
               <View style={stylesLiveOverlay.lineRaisedTrack} />
               <View
@@ -435,11 +694,112 @@ function SessionLiveOverlay({
               onResponderTerminate={cancelScrub}
             />
           </View>
+          {/* Settings sheet (the HostedPlayer pattern): an
+              absolute overlay INSIDE the player wrap, never a
+              Modal — a Modal portals outside the element that
+              goes fullscreen on web and the gear would open an
+              invisible sheet there. Only backed rows exist:
+              Quality, from the levels the player itself
+              reported (plus Auto). No speed row (it fights the
+              session's drift correction) and no Captions row
+              (the wrapper cannot honestly report or set the
+              caption state, so the row is omitted entirely). */}
+          {sheetOpen ? (
+            <View style={stylesLiveOverlay.sheetOverlay}>
+              <Pressable
+                style={stylesLiveOverlay.sheetBackdrop}
+                onPress={() => setSheetOpen(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Close settings"
+              />
+              <View style={stylesLiveOverlay.sheet}>
+                <View style={stylesLiveOverlay.sheetHandle} />
+                {sheetView === 'menu' ? (
+                  <Pressable
+                    style={stylesLiveOverlay.sheetRow}
+                    onPress={() => setSheetView('quality')}
+                    accessibilityRole="button"
+                    accessibilityLabel="Quality"
+                  >
+                    <MaterialIcons name="tune" size={22} color="#FFFFFF" />
+                    <Text style={stylesLiveOverlay.sheetRowLabel}>Quality</Text>
+                    <Text style={stylesLiveOverlay.sheetRowValue}>
+                      {qualityLabel(qualityCurrent)}
+                    </Text>
+                    <MaterialIcons name="chevron-right" size={20} color="#BDBDBD" />
+                  </Pressable>
+                ) : (
+                  <>
+                    <Pressable
+                      style={stylesLiveOverlay.sheetBackRow}
+                      onPress={() => setSheetView('menu')}
+                      accessibilityRole="button"
+                      accessibilityLabel="Back to settings"
+                    >
+                      <MaterialIcons name="arrow-back" size={20} color="#FFFFFF" />
+                      <Text style={stylesLiveOverlay.sheetBackLabel}>Quality</Text>
+                    </Pressable>
+                    {['default', ...qualityLevels].map((level) => (
+                      <Pressable
+                        key={level}
+                        style={stylesLiveOverlay.sheetRow}
+                        onPress={() => chooseQuality(level)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Quality ${qualityLabel(level)}`}
+                      >
+                        <View style={stylesLiveOverlay.sheetCheck}>
+                          {qualityCurrent === level ? (
+                            <MaterialIcons name="check" size={18} color="#FFFFFF" />
+                          ) : null}
+                        </View>
+                        <Text style={stylesLiveOverlay.sheetRowLabel}>
+                          {level === 'default' ? 'Auto (recommended)' : qualityLabel(level)}
+                        </Text>
+                      </Pressable>
+                    ))}
+                    {qualityLevels.length === 0 ? (
+                      <Text style={stylesLiveOverlay.sheetNote}>
+                        The player has not reported other qualities for this
+                        stream, so only Auto can be offered.
+                      </Text>
+                    ) : null}
+                  </>
+                )}
+              </View>
+            </View>
+          ) : null}
         </>
       ) : null}
     </>
   );
 }
+
+// IFrame API quality levels → the labels the sheet shows, and
+// the rank that orders them best-first. Levels outside the map
+// still render (their raw string) and sort last.
+const QUALITY_LABELS: Record<string, string> = {
+  highres: '2160p+',
+  hd2160: '2160p',
+  hd1440: '1440p',
+  hd1080: '1080p',
+  hd720: '720p',
+  large: '480p',
+  medium: '360p',
+  small: '240p',
+  tiny: '144p',
+  default: 'Auto',
+};
+const QUALITY_RANK: Record<string, number> = {
+  highres: 8,
+  hd2160: 7,
+  hd1440: 6,
+  hd1080: 5,
+  hd720: 4,
+  large: 3,
+  medium: 2,
+  small: 1,
+  tiny: 0,
+};
 
 const stylesLiveOverlay = StyleSheet.create({
   centreWrap: {
@@ -451,6 +811,9 @@ const stylesLiveOverlay = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // The centre cluster (redesign v2, the reference layout):
+  // −10s · play/pause · +10s in one centred row.
+  centreRow: { flexDirection: 'row', alignItems: 'center', gap: 28 },
   centreButton: {
     width: 64,
     height: 64,
@@ -459,6 +822,46 @@ const stylesLiveOverlay = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  centreSideButton: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // Top-left chips (redesign v2): the red LIVE badge and the
+  // eye chip with the real watching count, over the picture's
+  // top-left corner, shown only while the controls are up.
+  topRow: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  liveBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: LIVE_RED,
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+  },
+  liveBadgeDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#FFFFFF' },
+  liveBadgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
+  eyeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+  },
+  eyeChipText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
   // The hidden-controls live line, flush with the picture's
   // bottom edge: a faint full-width track (its end IS the live
   // edge) and the red fill up to the viewer's position. No
@@ -489,19 +892,19 @@ const stylesLiveOverlay = StyleSheet.create({
   // The controls block over the picture's bottom edge: every
   // child is absolutely placed against the picture's bottom
   // edge — the gradient scrim behind all, the control row at
-  // the very bottom (0–48), the invisible scrub strip
-  // straddling the raised line (63–89, centred on it), and the
-  // raised line itself at 74–79, just above the row at the top
-  // edge of the scrim's control area. The block's own height
-  // covers the row + line; the strip and scrim overflow above
-  // it by design (overflow is visible, box-none keeps the gaps
-  // tap-transparent).
+  // the very bottom (0–44), the invisible scrub strip
+  // straddling the raised line (39–65, centred on it), and the
+  // raised line itself at 50–55, directly above the row (the
+  // reference layout; v90's 74px float was sent back down by
+  // the user). The block's own height covers the row + line;
+  // the strip and scrim overflow above it by design (overflow
+  // is visible, box-none keeps the gaps tap-transparent).
   bottomBlock: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
-    height: 79,
+    height: 55,
   },
   scrim: {
     position: 'absolute',
@@ -518,7 +921,7 @@ const stylesLiveOverlay = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 8,
-    height: 48,
+    height: 44,
   },
   // The raised line (visible-controls state): 5px, vivid
   // full-opacity red over a faint track, plus the playhead dot
@@ -528,7 +931,7 @@ const stylesLiveOverlay = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 74,
+    bottom: 50,
     height: 5,
   },
   lineRaisedTrack: {
@@ -561,6 +964,45 @@ const stylesLiveOverlay = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // The volume cluster (redesign v2): speaker button + a 64px
+  // slider, drawn like the reference — a thin white track, a
+  // filled portion and a round dot at the level.
+  volumeCluster: { flexDirection: 'row', alignItems: 'center' },
+  volumeButton: {
+    width: 40,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  volumeZone: {
+    width: 64,
+    height: 44,
+    justifyContent: 'center',
+  },
+  volumeTrack: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 20.5,
+    height: 3,
+    backgroundColor: 'rgba(255,255,255,0.35)',
+  },
+  volumeFill: {
+    position: 'absolute',
+    left: 0,
+    top: 20.5,
+    height: 3,
+    backgroundColor: '#FFFFFF',
+  },
+  volumeDot: {
+    position: 'absolute',
+    top: 16,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    marginLeft: -6,
+    backgroundColor: '#FFFFFF',
+  },
   time: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   rowSpacer: { flex: 1 },
   livePill: {
@@ -571,14 +1013,72 @@ const stylesLiveOverlay = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 5,
   },
-  livePillAtEdge: { backgroundColor: 'rgba(0,0,0,0.45)' },
   livePillBehind: { backgroundColor: LIVE_RED },
+  // At the live edge the indicator is the reference's plain
+  // "● Live" text on the scrim; while behind it becomes the
+  // solid-red tappable pill above (the resync target).
+  liveInline: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 2 },
+  liveInlineText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: LIVE_RED },
   liveDotBehind: { backgroundColor: '#FFFFFF' },
   livePillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
-  // Straddles the raised line: 63–89 above the picture's
-  // bottom edge, centred on the line's 74–79 span.
-  scrubZone: { position: 'absolute', left: 0, right: 0, bottom: 63, height: 26 },
+  // Straddles the raised line: 39–65 above the picture's
+  // bottom edge, centred on the line's 50–55 span.
+  scrubZone: { position: 'absolute', left: 0, right: 0, bottom: 39, height: 26 },
+  // The settings sheet (redesign v2 — the HostedPlayer pattern
+  // in the overlay's on-picture colours): an absolute overlay
+  // inside the player wrap with a tappable backdrop and a
+  // bottom-anchored dark panel. Never a Modal (see the
+  // component note).
+  sheetOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: 'flex-end',
+  },
+  sheetBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  sheet: {
+    backgroundColor: 'rgba(18,18,18,0.97)',
+    borderTopLeftRadius: 12,
+    borderTopRightRadius: 12,
+    paddingTop: 8,
+    paddingBottom: 16,
+    paddingHorizontal: 16,
+  },
+  sheetHandle: {
+    alignSelf: 'center',
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.35)',
+    marginBottom: 8,
+  },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+  },
+  sheetRowLabel: { flex: 1, color: '#FFFFFF', fontSize: 15 },
+  sheetRowValue: { color: '#BDBDBD', fontSize: 14 },
+  sheetBackRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+  },
+  sheetBackLabel: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
+  sheetCheck: { width: 24, alignItems: 'center' },
+  sheetNote: { color: '#BDBDBD', fontSize: 13, lineHeight: 18, paddingVertical: 8 },
 });
 
 export function PlaybackHost({
@@ -809,7 +1309,26 @@ export function PlaybackHost({
         onPanResponderMove: Animated.event([null, { dx: miniDrag.x, dy: miniDrag.y }], {
           useNativeDriver: false,
         }),
+        // Release AND forced termination settle identically
+        // (artifact fix, 29 Nov 2026): termination used to be
+        // unhandled, so a drag the system interrupted (a parent
+        // scroll taking over, an OS gesture) left the Animated
+        // value mid-drag — offset at the OLD base, value at the
+        // raw delta, never clamped, never flattened — and the
+        // floating mini stayed wherever the finger had left it:
+        // dragged up the screen and slid partway off the RIGHT
+        // edge (the clamp only ever runs here), a foreign video
+        // card peeking onto whatever surface was showing. The
+        // React offset state never learned the position either,
+        // so the next grant double-applied it. Both endings now
+        // run the same clamped settle.
         onPanResponderRelease: (_e, g) => {
+          miniDrag.flattenOffset();
+          const next = clampMiniOffset(miniOffset.x + g.dx, miniOffset.y + g.dy);
+          setMiniOffset(next);
+          miniDrag.setValue(next);
+        },
+        onPanResponderTerminate: (_e, g) => {
           miniDrag.flattenOffset();
           const next = clampMiniOffset(miniOffset.x + g.dx, miniOffset.y + g.dy);
           setMiniOffset(next);
@@ -899,6 +1418,26 @@ export function PlaybackHost({
   // (sessionId === activeSessionId) is untouched by this guard.
   const foreignToActiveSession =
     activeSessionId != null && item != null && item.sessionId !== activeSessionId;
+  // Foreign PAINT guard (artifact fix, 29 Nov 2026): the rules
+  // below already park a foreign item on a session surface, but
+  // parking is a POSITION — belt-and-braces, a foreign item on a
+  // session surface also paints at opacity 0, so no geometry
+  // path (a stale slot, a mid-transition bridge, a drag offset
+  // the clamp never saw) can put any part of it on screen. The
+  // guard covers the case the activeSessionId check cannot:
+  // the SessionWatch route is known but the screen's mount
+  // effect has not published activeSessionId yet, and the held
+  // item is a PLAIN video (sessionId null) — a session surface's
+  // own item always carries its sessionId, so a plain item
+  // there is foreign by construction. A session item awaiting
+  // its id is never touched: it parks by position alone for
+  // the frame or two until the id lands, exactly as before.
+  const foreignPaintGuard =
+    foreignToActiveSession ||
+    (routeName === 'SessionWatch' &&
+      activeSessionId == null &&
+      item != null &&
+      item.sessionId == null);
   const fullVisible =
     mode === 'full' &&
     slotRect != null &&
@@ -1106,6 +1645,14 @@ export function PlaybackHost({
       seekTo: (seconds) => sessionEmbedRef.current?.seekTo(seconds),
       goFullscreen: () => sessionEmbedRef.current?.goFullscreen?.(),
       getCurrentTime: () => sessionTimeRef.current,
+      // Live-overlay transport (redesign v2): the overlay's
+      // volume cluster and settings sheet drive the instance
+      // through the same bridge SessionWatch uses.
+      setVolume: (volume) => sessionEmbedRef.current?.setVolume(volume),
+      mute: () => sessionEmbedRef.current?.mute(),
+      unMute: () => sessionEmbedRef.current?.unMute(),
+      setPlaybackQuality: (quality) =>
+        sessionEmbedRef.current?.setPlaybackQuality(quality),
     });
     return () => unregisterSessionPlayer(key);
   }, [sessionItemKey, sessionEpoch]);
@@ -1423,7 +1970,10 @@ export function PlaybackHost({
   } else if (item.kind === 'youtube') {
     // Parked (a route where no mini may show, or 'full' before
     // the slot has measured): off-screen at the SAME stage size —
-    // mounted, and paused by the park-pause effect.
+    // mounted, and paused by the park-pause effect. A foreign
+    // item on a session surface additionally paints at opacity
+    // 0 (foreignPaintGuard above): position alone is not the
+    // only line of defence.
     viewportStyle = {
       position: 'absolute',
       left: -2000,
@@ -1431,6 +1981,7 @@ export function PlaybackHost({
       width: stageW,
       height: stageH,
       overflow: 'hidden',
+      ...(foreignPaintGuard ? { opacity: 0 } : null),
     };
     stageStyle = {
       position: 'absolute',
@@ -1473,6 +2024,8 @@ export function PlaybackHost({
     // Hosted, parked: mounted far off-screen (the park-pause
     // effect keeps it silent there). YouTube items never reach
     // this branch — their parked style above keeps the stage size.
+    // Opacity 0 for a foreign item on a session surface, as with
+    // the YouTube viewport above (foreignPaintGuard).
     playerStyle = {
       position: 'absolute',
       left: -2000,
@@ -1480,6 +2033,7 @@ export function PlaybackHost({
       width: 356,
       height: 200,
       overflow: 'hidden',
+      ...(foreignPaintGuard ? { opacity: 0 } : null),
     };
   }
 
@@ -1565,6 +2119,8 @@ export function PlaybackHost({
                 setPlaying(p);
                 emitSessionPlayerPlaying(item.key, p);
               }}
+              onVolumeState={(s) => emitSessionVolumeState(item.key, s)}
+              onQualityState={(s) => emitSessionQualityState(item.key, s)}
               onTimeUpdate={(seconds) => {
                 sessionTimeRef.current = seconds;
                 emitSessionPlayerTime(item.key, seconds);
@@ -1670,6 +2226,8 @@ export function PlaybackHost({
                 playing={playing}
                 startedAt={item.sessionStartedAt ?? null}
                 durationSeconds={item.sessionDurationSeconds ?? null}
+                watchingCount={item.sessionWatchingCount ?? null}
+                playerKey={item.key}
                 timeRef={sessionTimeRef}
                 onTogglePlay={togglePlay}
                 onSeek={(seconds) => {

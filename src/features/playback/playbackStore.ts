@@ -150,6 +150,15 @@ export interface PlaybackItem {
    * SessionWatch may patch it in without an epoch bump.
    */
   sessionDurationSeconds?: number | null;
+  /**
+   * The session's REAL watching count (presence), patched in by
+   * SessionWatch exactly like sessionDurationSeconds — NOT
+   * mount-captured, no epoch bump (live-controls redesign v2,
+   * 29 Nov 2026): the host overlay's top-left eye chip reads it.
+   * Null = not known yet; the overlay then shows its LIVE badge
+   * alone and never invents a number.
+   */
+  sessionWatchingCount?: number | null;
   /** True when the session was NOW PLAYING at dock time. */
   sessionLive?: boolean;
   /**

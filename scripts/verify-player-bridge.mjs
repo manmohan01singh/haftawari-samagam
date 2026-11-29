@@ -124,6 +124,53 @@ bridge.onSessionPlayerPlaying(KEY, (p) => {
 });
 check('playing is NOT replayed after unregister', playingSeen2, null);
 
+// ── Volume / quality reports (live-controls redesign v2) ──────────
+// The overlay's volume cluster and settings sheet read the
+// embed's own read-back over the bridge: reports fan out per
+// key, a late subscriber is caught up with the last-known state
+// at once, and unregister forgets them (a dead epoch's volume
+// must not describe the remounted instance).
+const VK = 'video-volume';
+let volSeen = null;
+const offVol = bridge.onSessionVolumeState(VK, (s) => {
+  volSeen = s;
+});
+check('no volume replayed before any report', volSeen, null);
+bridge.emitSessionVolumeState(VK, { volume: 35, muted: false });
+check('volume report reaches the listener', volSeen && volSeen.volume, 35);
+let volLate = null;
+bridge.onSessionVolumeState(VK, (s) => {
+  volLate = s;
+});
+check('late volume subscriber caught up at once', volLate && volLate.muted, false);
+offVol();
+bridge.emitSessionVolumeState(VK, { volume: 0, muted: true });
+check('volume stops after unsubscribe', volSeen && volSeen.volume, 35);
+let volOther = null;
+bridge.onSessionVolumeState('other-key', (s) => {
+  volOther = s;
+});
+check('volume does not leak to other keys', volOther, null);
+let qualSeen = null;
+bridge.onSessionQualityState(VK, (s) => {
+  qualSeen = s;
+});
+check('no quality replayed before any report', qualSeen, null);
+bridge.emitSessionQualityState(VK, { current: 'hd720', levels: ['hd720', 'large'] });
+check('quality report reaches the listener', qualSeen && qualSeen.current, 'hd720');
+check('quality levels ride the same report', qualSeen && qualSeen.levels.join(','), 'hd720,large');
+bridge.unregisterSessionPlayer(VK);
+let volAfter = 'unset';
+bridge.onSessionVolumeState(VK, (s) => {
+  volAfter = s;
+});
+check('volume is NOT replayed after unregister', volAfter, 'unset');
+let qualAfter = 'unset';
+bridge.onSessionQualityState(VK, (s) => {
+  qualAfter = s;
+});
+check('quality is NOT replayed after unregister', qualAfter, 'unset');
+
 // ── Transition recovery ───────────────────────────────────────────
 // A dock/expand arms recovery only when the video was playing as
 // the transition began; a self-pause inside the window is answered
