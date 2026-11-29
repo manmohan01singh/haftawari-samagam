@@ -1,5 +1,10 @@
 import { requireSupabase } from '../../lib/supabase';
-import { fetchChannelById, validateVideoUrlOrId, type YouTubeChannelInfo } from '../../lib/youtube';
+import {
+  fetchChannelById,
+  parseYouTubeVideoId,
+  validateVideoUrlOrId,
+  type YouTubeChannelInfo,
+} from '../../lib/youtube';
 import type {
   AuditLog,
   Category,
@@ -225,6 +230,41 @@ export async function addVideoFromYouTube(input: string, actorId: string): Promi
     title: video.title,
   });
   return video;
+}
+
+/** Find a catalogue row by its YouTube id (any publish state), or null. */
+export async function findVideoByYouTubeId(youtubeVideoId: string): Promise<Video | null> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('videos')
+    .select('*')
+    .eq('youtube_video_id', youtubeVideoId)
+    .limit(1);
+  if (error) throw error;
+  return ((data ?? [])[0] as Video | undefined) ?? null;
+}
+
+/**
+ * Quick-create resolver for the simple session flow: turn a pasted
+ * YouTube link into a catalogue row. When the video is ALREADY in the
+ * library the existing row is reused — addVideoFromYouTube on its own
+ * refuses it as a duplicate (unique violation), which is correct for
+ * the Videos screen but wrong for "paste link → make a session".
+ */
+export async function resolveVideoForQuickCreate(
+  input: string,
+  actorId: string,
+): Promise<{ video: Video; reused: boolean }> {
+  const youtubeVideoId = parseYouTubeVideoId(input);
+  if (!youtubeVideoId) {
+    throw new Error(
+      'That does not look like a YouTube video link. Paste a youtube.com or youtu.be link (or the 11-character video ID) and try again — nothing was saved.',
+    );
+  }
+  const existing = await findVideoByYouTubeId(youtubeVideoId);
+  if (existing) return { video: existing, reused: true };
+  const video = await addVideoFromYouTube(input, actorId);
+  return { video, reused: false };
 }
 
 export async function setVideoPublishState(
