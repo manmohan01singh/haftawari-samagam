@@ -2,8 +2,12 @@
 // and r2-rotate (scheduled). "Swap" is done at the VIDEO level with
 // status flags, in this order (safety first):
 //   1. Re-verify safety at action time: the old asset's video is not
-//      referenced by any session with status upcoming/now_playing,
-//      and a READY replacement asset exists.
+//      referenced by any session whose EFFECTIVE status is
+//      upcoming/now_playing (asked via the video_has_active_session
+//      RPC, migration 0013 — the stored sessions.status column is
+//      never advanced past 'upcoming', so filtering on it directly
+//      blocked every once-scheduled video forever), and a READY
+//      replacement asset exists.
 //   2. DB swap: if the old video was published, the replacement's
 //      video becomes published (the DB publish-gate trigger will
 //      refuse if the replacement has no content authorization — the
@@ -44,12 +48,28 @@ interface AssetRow {
   replacement_of: string | null;
 }
 
+/**
+ * True when the video has any session whose EFFECTIVE status (the
+ * deriveStatus rule, evaluated server-side by the
+ * video_has_active_session RPC from migration 0013) is upcoming or
+ * now_playing. FAIL SAFE: any failure — the RPC missing because 0013
+ * is not applied yet, a REST error, a garbled answer — is treated as
+ * "in an active session", so rotation refuses to delete. This
+ * function must never fail open: a wrong `false` deletes a recording
+ * out from under a live broadcast, a wrong `true` merely delays a
+ * rotation.
+ */
 export async function isAssetInActiveSession(videoId: string): Promise<boolean> {
-  const rows = await serviceRest<Array<{ id: string }>>(
-    "GET",
-    `/rest/v1/sessions?video_id=eq.${videoId}&status=in.(upcoming,now_playing)&select=id&limit=1`,
-  );
-  return (rows?.length ?? 0) > 0;
+  try {
+    const active = await serviceRest<boolean>(
+      "POST",
+      "/rest/v1/rpc/video_has_active_session",
+      { p_video_id: videoId },
+    );
+    return active !== false;
+  } catch {
+    return true;
+  }
 }
 
 async function getVideo(videoId: string): Promise<VideoRow | null> {
@@ -95,7 +115,7 @@ export async function rotateAsset(
 ): Promise<RotateOutcome> {
   // 1. Safety re-checks (state may have changed since candidacy).
   if (await isAssetInActiveSession(candidate.video_id)) {
-    return { ok: false, reason: "video is referenced by an upcoming/now_playing session" };
+    return { ok: false, reason: "video is referenced by a session with effective status upcoming/now_playing" };
   }
   const replacement = await getAsset(candidate.replacement_asset_id);
   if (!replacement || replacement.status !== "ready") {

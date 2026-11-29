@@ -61,7 +61,12 @@ import {
   unsubscribe,
   type SessionWithVideo,
 } from '../../features/sessions/sessionService';
-import { deriveOffsetSeconds, deriveStatus } from '../../features/sessions/stateMachine';
+import {
+  deriveOffsetSeconds,
+  deriveStatus,
+  isControlPaused,
+  sessionControlOf,
+} from '../../features/sessions/stateMachine';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import {
   layout,
@@ -207,6 +212,17 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     transportRef.current = { seek: activeSeekTo };
   });
 
+  // Admin live control (Phase 6 §C, migration 0015): the control
+  // columns are consumed ONLY for hosted sessions — the YouTube
+  // embed path ignores them entirely, by design, so an embed
+  // session's derivation stays byte-for-byte what it was. Null
+  // until an admin first pauses/seeks (and on every row fetched
+  // before 0015 is applied).
+  const control = useMemo(
+    () => (isHosted && session ? sessionControlOf(session) : null),
+    [isHosted, session],
+  );
+
   const status = useMemo(() => {
     if (!session) return null;
     return deriveStatus({
@@ -215,8 +231,9 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       scheduledEndAt: session.scheduled_end_at,
       durationSeconds,
       nowMs,
+      control,
     });
-  }, [session, durationSeconds, nowMs]);
+  }, [session, durationSeconds, nowMs, control]);
 
   const offsetSeconds = useMemo(() => {
     if (!session) return 0;
@@ -224,8 +241,14 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       scheduledStartAt: session.scheduled_start_at,
       durationSeconds,
       nowMs,
+      control,
     });
-  }, [session, durationSeconds, nowMs]);
+  }, [session, durationSeconds, nowMs, control]);
+
+  // Paused is a derived flag BESIDE the status, never a status of
+  // its own: the session is still NOW PLAYING (its broadcast window
+  // is honestly extended by the pause), only the recording is held.
+  const sessionPaused = status === 'now_playing' && isControlPaused(control);
 
   const refreshJoinedCount = useCallback(async () => {
     try {
@@ -405,12 +428,49 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       scheduledStartAt: session?.scheduled_start_at ?? '',
       durationSeconds,
       nowMs: serverClock.nowMs(),
+      control,
     });
     activeSeekTo(target);
     playerTimeRef.current = target;
     // activeSeekTo is re-created per render and dispatches on isHosted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, session, durationSeconds, isHosted]);
+  }, [status, session, durationSeconds, isHosted, control]);
+
+  // ── Admin control changes are force-sync events (Phase 6 §C) ─────
+  // The session row arrives over the realtime subscription the
+  // screen already holds (sessions is in the realtime publication),
+  // so a pause / resume / seek lands here as a control change. It is
+  // applied IMMEDIATELY — one seek to the newly derived position —
+  // not left for the drift corrector's two-strike cycle: a +120 s
+  // admin seek must land now, and a pause must freeze every viewer
+  // at the same frame. The same path covers the late joiner: a
+  // session already paused when this screen mounted is paused here
+  // as soon as its player is ready, at the frozen offset the
+  // derivation already produced (startSeconds) — never at the
+  // un-paused wall-clock position.
+  const controlKey = control
+    ? `${control.pausedAt ?? ''}|${control.accumulatedPauseSeconds}|${control.seekOffsetSeconds}`
+    : '';
+  const prevControlKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isHosted || status !== 'now_playing') return;
+    const firstSighting = prevControlKeyRef.current === null;
+    const changed = !firstSighting && prevControlKeyRef.current !== controlKey;
+    prevControlKeyRef.current = controlKey;
+    if (isControlPaused(control)) {
+      if (playerReady) activePause();
+      if (changed) seekToSessionPosition(true);
+      return;
+    }
+    if (changed) {
+      seekToSessionPosition(true);
+      activePlay();
+    }
+    // activePause/activePlay/seekToSessionPosition dispatch on the
+    // mounted player (isHosted) — the codebase pattern for these
+    // transport closures.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlKey, control, status, isHosted, playerReady]);
 
   // ── Reconnect / foreground: re-sync clock (hook) + re-seek ──────────
   useEffect(() => {
@@ -449,16 +509,21 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           scheduledStartAt: session?.scheduled_start_at ?? '',
           durationSeconds,
           nowMs: serverClock.nowMs(),
+          control,
         }),
       );
     update();
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
-  }, [status, session, durationSeconds, isHosted]);
+  }, [status, session, durationSeconds, isHosted, control]);
 
   // ── Drift correction while playing ──────────────────────────────────
   useEffect(() => {
-    if (status !== 'now_playing' || !playerReady || behindLive) return;
+    // Suspended while an admin pause is open (Phase 6 §C): the group
+    // position is frozen by derivation, and "correcting" a viewer
+    // toward it would fight the hold — the force-sync effect above
+    // owns every transition into and out of the pause.
+    if (status !== 'now_playing' || !playerReady || behindLive || sessionPaused) return;
     const tolerance = isHosted ? HOSTED_DRIFT_TOLERANCE_SECONDS : DRIFT_TOLERANCE_SECONDS;
     const checkMs = isHosted ? HOSTED_DRIFT_CHECK_MS : 5000;
     // Seek only on SUSTAINED drift (deep-research finding, 28 Nov
@@ -474,6 +539,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         scheduledStartAt: session?.scheduled_start_at ?? '',
         durationSeconds,
         nowMs: serverClock.nowMs(),
+        control,
       });
       if (Math.abs(target - reported) > tolerance) {
         strikes += 1;
@@ -489,7 +555,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     return () => clearInterval(timer);
     // activeSeekTo dispatches on isHosted (in deps).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, playerReady, session, durationSeconds, isHosted, behindLive]);
+  }, [status, playerReady, session, durationSeconds, isHosted, behindLive, sessionPaused, control]);
 
   // ── Live-edge lock (YouTube embed, NOW PLAYING) ────────────────────
   // The hosted player caps its own scrubber at the live edge; the
@@ -746,7 +812,8 @@ export function SessionWatchScreen({ route, navigation }: Props) {
               uri={hostedUrl}
               title={title}
               startSeconds={isPlaying ? offsetSeconds : 0}
-              autoplay={isPlaying}
+              autoplay={isPlaying && !sessionPaused}
+              sessionPaused={sessionPaused}
               onReady={handlePlayerReady}
               onTimeUpdate={handleTimeUpdate}
               onDuration={(seconds) => void reportVideoDurationIfMissing(video.id, seconds)}
@@ -766,6 +833,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
                   scheduledStartAt: session?.scheduled_start_at ?? '',
                   durationSeconds,
                   nowMs: serverClock.nowMs(),
+                  control,
                 });
                 setBehindLive(target < edge - 2);
               }}

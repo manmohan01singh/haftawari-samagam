@@ -31,9 +31,63 @@ export function assertTransition(from: SessionStatus, to: SessionStatus): void {
 }
 
 /**
+ * Admin live control for a HOSTED session (Phase 6 §C, migration
+ * 0015): the three control columns of the session row, camel-cased.
+ * Written only by the `session_control` RPC server-side; clients only
+ * ever READ them (they arrive on the session row over realtime).
+ */
+export interface SessionControl {
+  /** Non-null ⇔ the broadcast is currently held at the frozen offset. */
+  pausedAt: string | null;
+  /** Total seconds of all CLOSED pauses. */
+  accumulatedPauseSeconds: number;
+  /** Cumulative admin seek shift in seconds (+ forward / − back). */
+  seekOffsetSeconds: number;
+}
+
+/**
+ * The control carried by a session row, or null when control has
+ * never touched it (all fields absent / null / zero — the state of
+ * every row before migration 0015, and of every session an admin has
+ * never paused or seeked). Returning null for the untouched case
+ * keeps every pre-0015 derivation bit-identical.
+ */
+export function sessionControlOf(session: {
+  paused_at?: string | null;
+  accumulated_pause_seconds?: number | null;
+  seek_offset_seconds?: number | null;
+}): SessionControl | null {
+  const pausedAt = session.paused_at ?? null;
+  const accumulatedPauseSeconds = session.accumulated_pause_seconds ?? 0;
+  const seekOffsetSeconds = session.seek_offset_seconds ?? 0;
+  if (pausedAt == null && accumulatedPauseSeconds === 0 && seekOffsetSeconds === 0) {
+    return null;
+  }
+  return { pausedAt, accumulatedPauseSeconds, seekOffsetSeconds };
+}
+
+/** Total milliseconds the broadcast has been held: closed pauses + the open one. */
+export function totalPauseMs(control: SessionControl, nowMs: number): number {
+  const openMs = control.pausedAt
+    ? Math.max(0, nowMs - Date.parse(control.pausedAt))
+    : 0;
+  return control.accumulatedPauseSeconds * 1000 + openMs;
+}
+
+/** True while an admin pause is open on this session. */
+export function isControlPaused(control: SessionControl | null | undefined): boolean {
+  return control != null && control.pausedAt != null;
+}
+
+/**
  * Effective status from the server clock. `nowMs` MUST come from a
  * server-synced clock (see sessionService.getServerNow) so all
  * participants derive the same status.
+ *
+ * SQL MIRROR (keep in sync, same commit): migration 0013's
+ * `effective_session_status` mirrors this rule WITHOUT control;
+ * migration 0015's pause-aware overload adds exactly the control
+ * terms below.
  */
 export function deriveStatus(args: {
   storedStatus: SessionStatus;
@@ -41,6 +95,11 @@ export function deriveStatus(args: {
   scheduledEndAt: string | null;
   durationSeconds: number | null;
   nowMs: number;
+  /**
+   * Admin live control — HOSTED sessions only; embed (YouTube-source)
+   * callers must never pass it, so their derivation is unchanged.
+   */
+  control?: SessionControl | null;
 }): SessionStatus {
   const { storedStatus, scheduledStartAt, scheduledEndAt, durationSeconds, nowMs } = args;
   if (storedStatus === 'cancelled' || storedStatus === 'completed') return storedStatus;
@@ -66,7 +125,17 @@ export function deriveStatus(args: {
     windowEndMs != null && recordingEndMs != null
       ? Math.min(windowEndMs, recordingEndMs)
       : (windowEndMs ?? recordingEndMs ?? startMs + HARD_CAP_MS);
-  if (nowMs >= endMs) return 'completed';
+  // Admin pause control (Phase 6 §C): every pause pushes the
+  // effective end later by exactly the time the broadcast was held,
+  // so a session paused across its nominal end does NOT flip to
+  // COMPLETED underneath the sangat — it completes that much real
+  // playback time after resume. While a pause is open, the shift
+  // grows at the same rate as nowMs, so the completed branch cannot
+  // fire mid-pause either: the status stays 'now_playing' and
+  // "paused" rides beside it as a derived flag (isControlPaused),
+  // never as a new status value.
+  const pauseShiftMs = args.control ? totalPauseMs(args.control, nowMs) : 0;
+  if (nowMs >= endMs + pauseShiftMs) return 'completed';
   return 'now_playing';
 }
 
@@ -75,9 +144,18 @@ export function deriveOffsetSeconds(args: {
   scheduledStartAt: string;
   durationSeconds: number | null;
   nowMs: number;
+  /**
+   * Admin live control — HOSTED sessions only (see deriveStatus).
+   * Pauses subtract held time from the wall clock (while a pause is
+   * open the result is constant — the frozen frame position), and
+   * the admin seek shift moves the group position for everyone.
+   */
+  control?: SessionControl | null;
 }): number {
   const startMs = Date.parse(args.scheduledStartAt);
-  const raw = Math.floor((args.nowMs - startMs) / 1000);
+  const pauseMs = args.control ? totalPauseMs(args.control, args.nowMs) : 0;
+  const seekShiftSeconds = args.control?.seekOffsetSeconds ?? 0;
+  const raw = Math.floor((args.nowMs - startMs - pauseMs) / 1000) + seekShiftSeconds;
   const atLeastZero = Math.max(0, raw);
   return args.durationSeconds != null
     ? Math.min(atLeastZero, args.durationSeconds)

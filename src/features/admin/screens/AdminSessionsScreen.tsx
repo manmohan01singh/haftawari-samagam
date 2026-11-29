@@ -4,15 +4,24 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { useServerClock } from '../../sessions/hooks/useServerClock';
-import { deriveStatus } from '../../sessions/stateMachine';
+import { deriveStatus, sessionControlOf } from '../../sessions/stateMachine';
 import { spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { SessionStatus, Video } from '../../../types/database';
 import {
   cancelSession,
+  controlSession,
   createSession,
+  createSessionTemplate,
+  deleteSessionTemplate,
+  isSessionControlUnavailable,
+  isTemplatesUnavailable,
   listPublishedVideos,
   listSessionsWithVideo,
+  listSessionTemplates,
+  listTemplateSessions,
+  setSessionTemplateActive,
   updateSessionTitle,
+  type SessionTemplateWithVideo,
   type SessionWithVideo,
 } from '../adminService';
 import { shareContent, shareFeedback } from '../../../lib/share';
@@ -81,6 +90,23 @@ function splitLocal(iso: string): { date: string; time: string } {
   };
 }
 
+/** Weekday labels in Postgres dow numbering (0 = Sunday … 6 = Saturday). */
+const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** '04:00:00' (as stored) → '04:00' for display. */
+function shortTime(localTime: string): string {
+  return localTime.slice(0, 5);
+}
+
+/** Human summary of a template's weekday set: null/empty = every day. */
+function weekdaySummary(weekdays: number[] | null): string {
+  if (!weekdays || weekdays.length === 0) return 'Every day';
+  return [...weekdays]
+    .sort((a, b) => a - b)
+    .map((d) => WEEKDAY_LABELS[d] ?? String(d))
+    .join(' · ');
+}
+
 function SessionsContent({ ctx }: { ctx: AdminContext }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -129,10 +155,48 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
     }
   }, []);
 
+  // ── Recurring templates (Phase 6 §B, migration 0013) ─────────────
+  // Loaded separately from the sessions list on purpose: until the
+  // user applies 0013 the session_templates table does not exist,
+  // and that must degrade to a plain "not enabled yet" panel — never
+  // break the one-off scheduling this screen exists for.
+  const [templates, setTemplates] = useState<SessionTemplateWithVideo[] | null>(null);
+  const [templatesUnavailable, setTemplatesUnavailable] = useState(false);
+  const [templateSessions, setTemplateSessions] = useState<SessionWithVideo[]>([]);
+  const [tplVideoId, setTplVideoId] = useState<string | null>(null);
+  const [tplTitle, setTplTitle] = useState('');
+  const [tplTime, setTplTime] = useState('04:00');
+  const [tplTimezone, setTplTimezone] = useState('Asia/Kolkata');
+  const [tplWeekdays, setTplWeekdays] = useState<number[]>([]);
+  const [tplWindow, setTplWindow] = useState('');
+  const [tplBusy, setTplBusy] = useState(false);
+  const [tplError, setTplError] = useState<string | null>(null);
+
+  const loadTemplates = useCallback(async () => {
+    try {
+      const [tpls, tplSessions] = await Promise.all([
+        listSessionTemplates(),
+        listTemplateSessions(),
+      ]);
+      setTemplates(tpls);
+      setTemplateSessions(tplSessions);
+      setTemplatesUnavailable(false);
+    } catch (err) {
+      if (isTemplatesUnavailable(err)) {
+        setTemplatesUnavailable(true);
+        setTemplates([]);
+        setTemplateSessions([]);
+      } else {
+        setError(friendlyError(err));
+      }
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       void load();
-    }, [load]),
+      void loadTemplates();
+    }, [load, loadTemplates]),
   );
 
   // Live validation + preview, computed from the fields as typed —
@@ -180,6 +244,10 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
         scheduledEndAt: s.scheduled_end_at,
         durationSeconds: s.video?.duration_seconds ?? null,
         nowMs,
+        // Admin live control counts here too (hosted sessions only):
+        // a session held in an admin pause is still NOW PLAYING, not
+        // completed, however far past its nominal end it is held.
+        control: s.video?.source === 'hosted' ? sessionControlOf(s) : null,
       });
       map.get(effective)?.push(s);
     }
@@ -241,6 +309,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
                 youtube_video_id: video.youtube_video_id,
                 thumbnail_url: video.thumbnail_url,
                 duration_seconds: video.duration_seconds,
+                source: video.source ?? 'youtube',
               }
             : null,
         },
@@ -323,6 +392,161 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
       setBusyId(null);
     }
   };
+
+  // ── Live control (Phase 6 §C, migration 0015) ────────────────────
+  // Pause / resume / seek for a HOSTED session that is playing now.
+  // The RPC does every check server-side (admin, live, clamps); this
+  // handler only calls it and reports honestly. Until 0015 is
+  // applied the RPC does not exist — that answer is a notice, not an
+  // error: the feature is simply not enabled yet.
+  const onControl = async (
+    session: SessionWithVideo,
+    action: 'pause' | 'resume' | 'seek',
+    deltaSeconds: number | null = null,
+  ) => {
+    setBusyId(session.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await controlSession(session.id, action, deltaSeconds, ctx.userId);
+      await load();
+      setNotice(
+        action === 'pause'
+          ? 'Session paused — every viewer is held at the same position.'
+          : action === 'resume'
+            ? 'Session resumed — playback continues from the held position for everyone.'
+            : `Session position shifted by ${deltaSeconds ?? 0} seconds for everyone.`,
+      );
+    } catch (err) {
+      if (isSessionControlUnavailable(err)) {
+        setNotice(
+          'Live control is not enabled yet — migration 0015_session_control.sql still needs to be applied in the Supabase SQL Editor.',
+        );
+      } else {
+        setError(friendlyError(err));
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  // ── Template handlers ────────────────────────────────────────────
+  const toggleTplWeekday = (dow: number) => {
+    setTplWeekdays((prev) =>
+      prev.includes(dow) ? prev.filter((d) => d !== dow) : [...prev, dow].sort((a, b) => a - b),
+    );
+  };
+
+  const onCreateTemplate = async () => {
+    if (tplBusy) return;
+    setTplError(null);
+    setNotice(null);
+    if (!tplVideoId) {
+      setTplError('Choose a published video first.');
+      return;
+    }
+    if (!/^\d{2}:\d{2}$/.test(tplTime.trim())) {
+      setTplError('Enter the daily time as HH:MM (24-hour).');
+      return;
+    }
+    const [hh, mm] = tplTime.trim().split(':').map(Number);
+    if (hh > 23 || mm > 59) {
+      setTplError('Enter the daily time as HH:MM (24-hour).');
+      return;
+    }
+    let windowMinutes: number | null = null;
+    if (tplWindow.trim()) {
+      const parsed = Number(tplWindow.trim());
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        setTplError('Window must be a whole number of minutes (or blank).');
+        return;
+      }
+      windowMinutes = parsed;
+    }
+    if (!tplTimezone.trim()) {
+      setTplError('Enter a timezone (IANA name, e.g. Asia/Kolkata).');
+      return;
+    }
+    setTplBusy(true);
+    try {
+      await createSessionTemplate(
+        {
+          videoId: tplVideoId,
+          title: tplTitle.trim() ? tplTitle.trim() : null,
+          localTime: tplTime.trim(),
+          timezone: tplTimezone.trim(),
+          weekdays: tplWeekdays.length > 0 ? tplWeekdays : null,
+          windowMinutes,
+        },
+        ctx.userId,
+      );
+      setTplTitle('');
+      setTplWindow('');
+      setTplVideoId(null);
+      await loadTemplates();
+      setNotice(
+        'Recurring session saved. Its upcoming sessions appear on the calendar automatically (the materialiser runs every 30 minutes once pg_cron is enabled).',
+      );
+    } catch (err) {
+      setTplError(friendlyError(err));
+    } finally {
+      setTplBusy(false);
+    }
+  };
+
+  const onToggleTemplate = async (template: SessionTemplateWithVideo) => {
+    setBusyId(template.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await setSessionTemplateActive(template, !template.active, ctx.userId);
+      await loadTemplates();
+      setNotice(
+        template.active
+          ? 'Recurring session deactivated — no new sessions will be created from it.'
+          : 'Recurring session activated.',
+      );
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const onDeleteTemplate = async (template: SessionTemplateWithVideo) => {
+    setBusyId(template.id);
+    setError(null);
+    setNotice(null);
+    try {
+      await deleteSessionTemplate(template, ctx.userId);
+      await loadTemplates();
+      setNotice(
+        'Recurring session deleted. Sessions it already created stay on the calendar (cancel them individually if needed).',
+      );
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  // Materialised sessions still ahead of us (derived, server clock) —
+  // what the sangat will actually get from the templates.
+  const upcomingTemplateSessions = useMemo(
+    () =>
+      templateSessions.filter((s) => {
+        const effective = deriveStatus({
+          storedStatus: s.status,
+          scheduledStartAt: s.scheduled_start_at,
+          scheduledEndAt: s.scheduled_end_at,
+          durationSeconds: s.video?.duration_seconds ?? null,
+          nowMs,
+          control: s.video?.source === 'hosted' ? sessionControlOf(s) : null,
+        });
+        return effective === 'upcoming' || effective === 'now_playing';
+      }),
+    [templateSessions, nowMs],
+  );
 
   return (
     <AdminScroll>
@@ -486,6 +710,215 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
         ) : null}
       </View>
 
+      {/* ── Recurring sessions (Phase 6 §B) ─────────────────────── */}
+      <View style={styles.form}>
+        <SectionTitle>Recurring sessions</SectionTitle>
+        {templatesUnavailable ? (
+          <Text style={styles.help}>
+            Recurring sessions are not enabled yet — migration 0013_scheduling.sql still needs
+            to be applied in the Supabase SQL Editor. One-off scheduling above works as before.
+          </Text>
+        ) : templates == null ? (
+          <LoadingView label="Loading recurring sessions…" />
+        ) : (
+          <>
+            <Text style={styles.help}>
+              A recurring session plays the same recording at the same local time on the
+              chosen days — the daily Amritvela pattern. Upcoming sessions are created
+              automatically; you never schedule each day by hand.
+            </Text>
+
+            <Text style={adminStyles.fieldLabel}>Published video</Text>
+            {publishedVideos.length === 0 ? (
+              <Text style={styles.help}>
+                No published videos yet — publish one on the Videos screen first.
+              </Text>
+            ) : (
+              <View style={styles.videoOptions}>
+                {publishedVideos.map((v) => {
+                  const selected = tplVideoId === v.id;
+                  return (
+                    <Pressable
+                      key={v.id}
+                      style={({ pressed }) => [
+                        styles.videoRow,
+                        selected && styles.videoRowSelected,
+                        pressed && styles.videoRowPressed,
+                      ]}
+                      onPress={() => setTplVideoId(v.id)}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected }}
+                      accessibilityLabel={v.title}
+                    >
+                      <MaterialIcons
+                        name={selected ? 'radio-button-checked' : 'radio-button-unchecked'}
+                        size={22}
+                        color={selected ? colors.text : colors.textSecondary}
+                      />
+                      <Text style={styles.videoRowTitle} numberOfLines={2}>
+                        {v.title}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+
+            <Text style={adminStyles.fieldLabel}>
+              Session title (optional — defaults to the video title)
+            </Text>
+            <TextInput
+              style={adminStyles.input}
+              value={tplTitle}
+              onChangeText={setTplTitle}
+              placeholder="Amritvela Samagam"
+              placeholderTextColor={colors.textSecondary}
+              accessibilityLabel="Recurring session title"
+            />
+
+            <View style={styles.dateRow}>
+              <View style={styles.dateField}>
+                <Text style={adminStyles.fieldLabel}>Time of day (HH:MM)</Text>
+                <TextInput
+                  style={adminStyles.input}
+                  value={tplTime}
+                  onChangeText={(v) => setTplTime(maskTime(v))}
+                  maxLength={5}
+                  placeholder="04:00"
+                  placeholderTextColor={colors.textSecondary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="numbers-and-punctuation"
+                />
+              </View>
+              <View style={styles.dateField}>
+                <Text style={adminStyles.fieldLabel}>Timezone</Text>
+                <TextInput
+                  style={adminStyles.input}
+                  value={tplTimezone}
+                  onChangeText={setTplTimezone}
+                  placeholder="Asia/Kolkata"
+                  placeholderTextColor={colors.textSecondary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  accessibilityLabel="Recurring session timezone"
+                />
+              </View>
+            </View>
+
+            <Text style={adminStyles.fieldLabel}>Days (none selected = every day)</Text>
+            <View style={styles.weekdayRow}>
+              {WEEKDAY_LABELS.map((label, dow) => {
+                const selected = tplWeekdays.includes(dow);
+                return (
+                  <Pressable
+                    key={label}
+                    style={({ pressed }) => [
+                      styles.weekdayChip,
+                      selected && styles.weekdayChipSelected,
+                      pressed && styles.videoRowPressed,
+                    ]}
+                    onPress={() => toggleTplWeekday(dow)}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: selected }}
+                    accessibilityLabel={label}
+                  >
+                    <Text
+                      style={[
+                        styles.weekdayChipText,
+                        selected && styles.weekdayChipTextSelected,
+                      ]}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Text style={adminStyles.fieldLabel}>
+              Window in minutes (optional — only used when the recording length is unknown)
+            </Text>
+            <TextInput
+              style={adminStyles.input}
+              value={tplWindow}
+              onChangeText={setTplWindow}
+              placeholder="e.g. 120"
+              placeholderTextColor={colors.textSecondary}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="number-pad"
+            />
+
+            {tplError ? <ErrorBanner message={tplError} /> : null}
+            <AdminButton
+              title={tplBusy ? 'Saving…' : 'Save recurring session'}
+              variant="primary"
+              disabled={tplBusy || !tplVideoId}
+              onPress={() => void onCreateTemplate()}
+            />
+            {!tplVideoId ? (
+              <Text style={styles.help}>Choose a published video above to enable saving.</Text>
+            ) : null}
+
+            {templates.length > 0 ? (
+              <>
+                <SectionTitle>Saved recurring sessions ({templates.length})</SectionTitle>
+                {templates.map((template) => (
+                  <View key={template.id} style={styles.card}>
+                    <Text style={styles.cardTitle} numberOfLines={2}>
+                      {template.title ?? template.video?.title ?? 'Untitled recurring session'}
+                    </Text>
+                    <Text style={styles.meta}>
+                      {`${shortTime(template.local_time)} · ${template.timezone} · ${weekdaySummary(template.weekdays)}`}
+                    </Text>
+                    {template.video ? (
+                      <Text style={styles.meta}>Recording: {template.video.title}</Text>
+                    ) : null}
+                    <View style={styles.actions}>
+                      <Chip
+                        label={template.active ? 'ACTIVE' : 'OFF'}
+                        tone={template.active ? 'dark' : 'outline'}
+                      />
+                      <AdminButton
+                        title={template.active ? 'Deactivate' : 'Activate'}
+                        disabled={busyId === template.id}
+                        onPress={() => void onToggleTemplate(template)}
+                      />
+                      <ConfirmButton
+                        title="Delete"
+                        confirmTitle="Tap again to delete"
+                        disabled={busyId === template.id}
+                        onConfirm={() => void onDeleteTemplate(template)}
+                      />
+                    </View>
+                  </View>
+                ))}
+              </>
+            ) : null}
+
+            {upcomingTemplateSessions.length > 0 ? (
+              <>
+                <SectionTitle>
+                  Upcoming from recurring sessions ({upcomingTemplateSessions.length})
+                </SectionTitle>
+                {upcomingTemplateSessions.map((s) => (
+                  <View key={s.id} style={styles.card}>
+                    <Text style={styles.cardTitle} numberOfLines={2}>
+                      {s.title ?? s.video?.title ?? 'Untitled session'}
+                    </Text>
+                    <Text style={styles.meta}>
+                      {`Starts ${formatDateTime(s.scheduled_start_at)}`}
+                      {s.occurrence_date ? ` · Occurrence ${s.occurrence_date}` : ''}
+                    </Text>
+                  </View>
+                ))}
+              </>
+            ) : null}
+          </>
+        )}
+      </View>
+
       {error ? <ErrorBanner message={error} onRetry={load} /> : null}
       {notice ? <Text style={styles.notice}>{notice}</Text> : null}
 
@@ -566,6 +999,41 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
                       />
                     </View>
                   )}
+                  {status === 'now_playing' && session.video?.source === 'hosted' ? (
+                    <>
+                      {session.paused_at ? (
+                        <View style={styles.actions}>
+                          <Chip label="PAUSED" tone="accent" />
+                        </View>
+                      ) : null}
+                      <View style={styles.actions}>
+                        {session.paused_at ? (
+                          <AdminButton
+                            title={busyId === session.id ? 'Working…' : 'Resume'}
+                            variant="primary"
+                            disabled={busyId === session.id}
+                            onPress={() => void onControl(session, 'resume')}
+                          />
+                        ) : (
+                          <AdminButton
+                            title={busyId === session.id ? 'Working…' : 'Pause'}
+                            disabled={busyId === session.id}
+                            onPress={() => void onControl(session, 'pause')}
+                          />
+                        )}
+                        <AdminButton
+                          title="Back 60s"
+                          disabled={busyId === session.id}
+                          onPress={() => void onControl(session, 'seek', -60)}
+                        />
+                        <AdminButton
+                          title="Forward 60s"
+                          disabled={busyId === session.id}
+                          onPress={() => void onControl(session, 'seek', 60)}
+                        />
+                      </View>
+                    </>
+                  ) : null}
                   {status === 'upcoming' || status === 'now_playing' ? (
                     <View style={styles.actions}>
                       <ConfirmButton
@@ -613,6 +1081,21 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   videoRowTitle: { ...typography.body, color: colors.text, flex: 1 },
   dateRow: { flexDirection: 'row', gap: spacing.md },
   dateField: { flex: 1 },
+  weekdayRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  weekdayChip: {
+    minHeight: 40,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weekdayChipSelected: { borderColor: colors.text, backgroundColor: colors.surfaceVariant },
+  weekdayChipText: { ...typography.body, color: colors.textSecondary },
+  weekdayChipTextSelected: { color: colors.text, fontWeight: '600' },
   previewBox: {
     backgroundColor: colors.surfaceVariant,
     borderRadius: 12,

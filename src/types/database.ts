@@ -144,6 +144,54 @@ export interface SamagamSession {
   created_by: string | null;
   created_at: string;
   updated_at: string;
+  /**
+   * Recurrence link (migration 0013): the session_templates row this
+   * session was materialised from, and the occurrence's local date in
+   * the template's timezone. Optional because rows fetched before
+   * 0013 is applied have no such keys at runtime; null for manual
+   * one-off sessions.
+   */
+  template_id?: string | null;
+  occurrence_date?: string | null;
+  /**
+   * Admin live control (migration 0015, hosted sessions only):
+   * `paused_at` non-null ⇔ the broadcast is held at the frozen
+   * offset; `accumulated_pause_seconds` totals all closed pauses;
+   * `seek_offset_seconds` is the cumulative admin seek shift.
+   * Optional because rows fetched before 0015 is applied have no
+   * such keys at runtime — treat a missing key as null / 0.
+   */
+  paused_at?: string | null;
+  accumulated_pause_seconds?: number;
+  seek_offset_seconds?: number;
+}
+
+/**
+ * A recurring-broadcast definition (migration 0013): the materialiser
+ * turns each active template into one `sessions` row per occurrence
+ * date. Admin-only table — sangat members never read these; they read
+ * the materialised sessions.
+ */
+export interface SessionTemplate {
+  id: string;
+  video_id: string;
+  /** Null → materialised sessions take the video's title. */
+  title: string | null;
+  /** Wall-clock start time in `timezone`, 'HH:MM:SS' as stored. */
+  local_time: string;
+  /** IANA timezone name; 'Asia/Kolkata' unless the admin changes it. */
+  timezone: string;
+  /**
+   * Postgres dow numbering (0 = Sunday … 6 = Saturday).
+   * Null or empty = every day.
+   */
+  weekdays: number[] | null;
+  /** Fallback window when the video's duration is unknown. */
+  window_minutes: number | null;
+  active: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface SessionParticipant {
