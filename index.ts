@@ -1,3 +1,6 @@
+// Old-browser shims FIRST (smart-TV fault, 30 Nov 2026): they must be
+// installed before App, navigation and the supabase client load.
+import './src/lib/compat';
 import { registerRootComponent } from 'expo';
 
 import App from './App';
