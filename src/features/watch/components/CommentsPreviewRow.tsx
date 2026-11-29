@@ -67,6 +67,7 @@ export function CommentsPreviewRow({
       accessibilityLabel={live ? 'Open live chat' : 'Open comments'}
     >
       <View style={styles.headerRow}>
+        {live ? <MaterialIcons name="chat" size={18} color={colors.text} /> : null}
         <Text style={styles.headerLabel}>{live ? 'Live Chat' : 'Sangat comments'}</Text>
         {status === 'ready' && count != null ? (
           <Text style={styles.headerCount}>{formatCount(count)}</Text>
