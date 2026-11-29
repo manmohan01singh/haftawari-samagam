@@ -374,6 +374,30 @@ export async function updateVideoTitle(
   return { ...video, title: next };
 }
 
+/**
+ * Write a recording's description by hand (user, 29 Nov 2026 — the
+ * simple flow edits everything in one place). This is OUR catalogue
+ * text shown under the player; YouTube's own description is
+ * untouched. An empty string clears it back to blank.
+ */
+export async function setVideoDescription(
+  video: Video,
+  description: string,
+  actorId: string,
+): Promise<Video> {
+  const supabase = requireSupabase();
+  const { error } = await supabase
+    .from('videos')
+    .update({ description, updated_at: new Date().toISOString() })
+    .eq('id', video.id);
+  if (error) throw error;
+  await writeAuditLog(actorId, 'video.update_description', 'video', video.id, {
+    youtube_video_id: video.youtube_video_id,
+    description_length: description.length,
+  });
+  return { ...video, description };
+}
+
 export async function setVideoThumbnail(
   videoId: string,
   thumbnailDataUri: string,
