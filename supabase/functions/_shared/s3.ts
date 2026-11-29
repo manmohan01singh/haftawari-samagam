@@ -121,6 +121,7 @@ export async function s3Fetch(
   key: string | null,
   query: Record<string, string> = {},
   body?: string,
+  extraHeaders: Record<string, string> = {},
 ): Promise<Response> {
   const { amzDate, dateStamp } = amzDates();
   const credentialScope = `${dateStamp}/auto/s3/aws4_request`;
@@ -136,6 +137,21 @@ export async function s3Fetch(
     "x-amz-content-sha256": payloadHash,
     "x-amz-date": amzDate,
   };
+  // Optional caller headers (keys lower-cased to match the header
+  // names fetch will actually send). They join the signed set, so
+  // what is signed is exactly what is sent. Existing callers pass
+  // none and are byte-for-byte unaffected. One guard: when a body
+  // is present the fetch below sends Content-Type: application/xml
+  // (the XML-posting callers' long-standing behaviour), so a caller
+  // Content-Type is dropped from BOTH sets in that case.
+  const effectiveExtra = Object.fromEntries(
+    Object.entries(extraHeaders).filter(
+      ([k]) => !(body && k.toLowerCase() === "content-type"),
+    ),
+  );
+  for (const [k, v] of Object.entries(effectiveExtra)) {
+    headers[k.toLowerCase()] = v;
+  }
   const signedHeaders = Object.keys(headers).sort().join(";");
   const canonicalHeaders =
     Object.keys(headers).sort().map((k) => `${k}:${headers[k]}\n`).join("");
@@ -163,6 +179,10 @@ export async function s3Fetch(
       "x-amz-content-sha256": payloadHash,
       "x-amz-date": amzDate,
       ...(body ? { "Content-Type": "application/xml" } : {}),
+      // Caller headers ride along verbatim (e.g. the media
+      // Content-Type on create-multipart) — the same effective set
+      // that was signed above.
+      ...effectiveExtra,
     },
     body,
   });
@@ -180,12 +200,15 @@ export async function createMultipart(
   key: string,
   contentType: string,
 ): Promise<string> {
-  // Content-Type for multipart creation travels as a query-free header
-  // in real S3; R2 accepts the uploads POST without it and records the
-  // type at Complete time from the object PUT defaults. We pass the
-  // intended type through presign-put for single-shot uploads instead.
-  void contentType;
-  const res = await s3Fetch(cfg, "POST", key, { uploads: "" });
+  // Phase 5 design §4.4: the declared media type now travels as a
+  // signed Content-Type header on the create call, so the composed
+  // object stores its real type instead of relying on sniffing at
+  // playback time. (Previously the type was discarded here and
+  // multipart objects could carry no stored Content-Type at all;
+  // verify-object already tolerates either case.)
+  const res = await s3Fetch(cfg, "POST", key, { uploads: "" }, undefined, contentType
+    ? { "Content-Type": contentType }
+    : {});
   const text = await res.text();
   if (!res.ok) throw new Error(`R2 create-multipart failed (${res.status}): ${text.slice(0, 200)}`);
   const uploadId = xmlTag(text, "UploadId");
@@ -221,6 +244,97 @@ export async function abortMultipart(cfg: R2Config, key: string, uploadId: strin
   }
 }
 
+/** R2 answered NoSuchUpload: the multipart upload is gone (aborted,
+ *  or reaped by the bucket lifecycle rule). The resumable-upload
+ *  flow treats this as a distinct, expected signal — "start fresh"
+ *  — never as a generic R2 failure. */
+export class R2NoSuchUploadError extends Error {
+  constructor(key: string, uploadId: string) {
+    super(`R2 multipart upload not found for ${key} (${uploadId})`);
+    this.name = "R2NoSuchUploadError";
+  }
+}
+
+export interface R2PartInfo {
+  partNumber: number;
+  etag: string;
+  size: number;
+}
+
+/**
+ * ListParts — the server truth for resumable uploads (Phase 5
+ * design §1.2): which parts R2 actually holds for an upload, with
+ * their ETags and sizes. Single page by construction: R2 returns
+ * up to 1000 parts per page and this system can never exceed 512
+ * (8 GiB cap ÷ 16 MiB parts), so a truncated answer would mean
+ * something is deeply wrong — it throws rather than returning a
+ * silently partial truth the client might complete against.
+ */
+export async function listParts(
+  cfg: R2Config,
+  key: string,
+  uploadId: string,
+): Promise<R2PartInfo[]> {
+  const res = await s3Fetch(cfg, "GET", key, { uploadId });
+  const text = await res.text();
+  if (!res.ok) {
+    if (text.includes("NoSuchUpload")) throw new R2NoSuchUploadError(key, uploadId);
+    throw new Error(`R2 list-parts failed (${res.status}): ${text.slice(0, 200)}`);
+  }
+  if (/<IsTruncated>\s*true\s*<\/IsTruncated>/.test(text)) {
+    throw new Error("R2 list-parts answer was truncated (unexpected above 512 parts)");
+  }
+  const parts: R2PartInfo[] = [];
+  for (const m of text.matchAll(/<Part>([\s\S]*?)<\/Part>/g)) {
+    const block = m[1];
+    const partNumber = Number(xmlTag(block, "PartNumber"));
+    const etag = xmlTag(block, "ETag");
+    const size = Number(xmlTag(block, "Size"));
+    if (Number.isInteger(partNumber) && etag && Number.isFinite(size)) {
+      parts.push({ partNumber, etag, size });
+    }
+  }
+  return parts.sort((a, b) => a.partNumber - b.partNumber);
+}
+
+export interface R2UploadInfo {
+  key: string;
+  uploadId: string;
+  initiatedAt: string | null;
+}
+
+/**
+ * ListMultipartUploads under a prefix — orphan discovery for the
+ * resumable-upload attach path (design §1.3): when the client's
+ * local session record was evicted but the server-side upload is
+ * still alive, this finds it by its deterministic key. Keys under
+ * `hosted/` are client-sanitised to [A-Za-z0-9._-/], so no
+ * encoding-type decoding is needed on the way back.
+ */
+export async function listMultipartUploads(
+  cfg: R2Config,
+  prefix: string,
+): Promise<R2UploadInfo[]> {
+  const res = await s3Fetch(cfg, "GET", null, { uploads: "", prefix });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`R2 list-uploads failed (${res.status}): ${text.slice(0, 200)}`);
+  }
+  if (/<IsTruncated>\s*true\s*<\/IsTruncated>/.test(text)) {
+    throw new Error("R2 list-uploads answer was truncated (unexpected for one video prefix)");
+  }
+  const uploads: R2UploadInfo[] = [];
+  for (const m of text.matchAll(/<Upload>([\s\S]*?)<\/Upload>/g)) {
+    const block = m[1];
+    const key = xmlTag(block, "Key");
+    const uploadId = xmlTag(block, "UploadId");
+    if (key && uploadId) {
+      uploads.push({ key, uploadId, initiatedAt: xmlTag(block, "Initiated") });
+    }
+  }
+  return uploads;
+}
+
 // ── Object operations ────────────────────────────────────────────────
 
 export async function deleteObject(cfg: R2Config, key: string): Promise<void> {
@@ -233,6 +347,11 @@ export async function deleteObject(cfg: R2Config, key: string): Promise<void> {
 export interface HeadObjectResult {
   sizeBytes: number;
   contentType: string | null;
+  /** The object's ETag exactly as R2 reports it (null if absent).
+   *  Surfaced for the future verify-object v2 composite-ETag check
+   *  (Phase 5 design §4.3 — gated on the live T5 proof, not yet
+   *  consumed by any caller). */
+  etag: string | null;
 }
 
 /**
@@ -253,7 +372,11 @@ export async function headObject(
   if (!Number.isFinite(sizeBytes) || sizeBytes < 0) {
     throw new Error(`R2 head for ${key} returned no usable Content-Length`);
   }
-  return { sizeBytes, contentType: res.headers.get("content-type") };
+  return {
+    sizeBytes,
+    contentType: res.headers.get("content-type"),
+    etag: res.headers.get("etag"),
+  };
 }
 
 /** List up to `maxKeys` object keys under a prefix (single page). */

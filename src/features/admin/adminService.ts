@@ -995,6 +995,32 @@ export interface HostedObjectVerification {
 }
 
 /**
+ * Best-effort write of the client's whole-file SHA-256 onto the
+ * asset row (Phase 5 design §4.2; column added by migration 0014).
+ *
+ * Deliberately forgiving, and honest about why: until migration
+ * 0014 is applied the column does not exist and PostgREST answers
+ * an error — that must not fail an upload that otherwise succeeded,
+ * because the same hash already travelled with the r2-upload
+ * `complete` call into the audit log. Once the migration is in,
+ * the write lands and the hash sits on the row as the asset's
+ * integrity record (client-claimed until verified, like the
+ * client-claimed size/type the verify step then replaces with
+ * server-measured values).
+ */
+export async function recordHostedAssetSha256(assetId: string, sha256: string): Promise<void> {
+  try {
+    const supabase = requireSupabase();
+    await supabase
+      .from('hosted_assets')
+      .update({ sha256, updated_at: new Date().toISOString() })
+      .eq('id', assetId);
+  } catch {
+    // see the comment above — best-effort by design
+  }
+}
+
+/**
  * Ask the r2-upload Edge Function to HEAD the object in R2 and report
  * its SERVER-measured size/type. Client-claimed size/type (whatever
  * the browser said at upload time) are never trusted — this is the

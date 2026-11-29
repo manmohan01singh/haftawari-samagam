@@ -5,7 +5,17 @@
 //   presign-put      {key, content_type, size_bytes?} -> {url, expires_in}
 //   create-multipart {key, content_type, size_bytes?} -> {upload_id}
 //   sign-part        {key, upload_id, part_number}   -> {url, expires_in}
-//   complete         {key, upload_id, parts[]}       -> {ok:true}
+//   sign-parts       {key, upload_id, part_numbers[]} -> {urls[]}   (Phase 5:
+//                     batch-sign the client's look-ahead window in one call)
+//   list-parts       {key, upload_id} -> {parts[], upload_id}       (Phase 5:
+//                     R2's ListParts — the resume truth source;
+//                     404 UPLOAD_NOT_FOUND when the upload is gone)
+//   list-uploads     {prefix} -> {uploads[]}                        (Phase 5:
+//                     in-progress multipart uploads under a prefix, for
+//                     orphan discovery / attach; takes a PREFIX, not a key)
+//   complete         {key, upload_id, parts[], sha256?} -> {ok:true}
+//                     (Phase 5: an optional client-computed whole-file
+//                     SHA-256 is recorded in the audit entry)
 //   abort            {key, upload_id}                -> {ok:true}
 //   verify-object    {key}  -> HEAD the object in R2 and report its
 //                     SERVER-measured size/type (404 when absent),
@@ -38,7 +48,10 @@ import {
   createMultipart,
   getR2Config,
   headObject,
+  listMultipartUploads,
+  listParts,
   presignUrl,
+  R2NoSuchUploadError,
 } from "../_shared/s3.ts";
 
 const PUT_EXPIRES = 3600; // 60 min for a single-shot PUT
@@ -52,6 +65,22 @@ const ALLOWED_CONTENT_TYPES = new Set(["video/mp4", "video/webm", "video/quickti
 
 function validKey(key: unknown): key is string {
   return typeof key === "string" && key.startsWith("hosted/") && !key.includes("..") && key.length <= 512;
+}
+
+/** Same guard as validKey, for the one action that names a prefix
+ *  (list-uploads) instead of an object key. */
+function validPrefix(prefix: unknown): prefix is string {
+  return (
+    typeof prefix === "string" &&
+    prefix.startsWith("hosted/") &&
+    !prefix.includes("..") &&
+    prefix.length <= 512
+  );
+}
+
+/** A part number as the sign actions accept it: integer 1..10000. */
+function validPartNumber(n: unknown): n is number {
+  return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 10000;
 }
 
 /** Normalize a declared content type ('Video/MP4; codecs=…' -> 'video/mp4'); '' when absent. */
@@ -128,6 +157,26 @@ Deno.serve(async (req: Request) => {
     return json(400, { error: "INVALID_JSON" });
   }
   const action = body.action;
+  // list-uploads is the one action that names a PREFIX, not an
+  // object key, so it is answered here, before the key guard every
+  // other action passes through (unchanged below).
+  if (action === "list-uploads") {
+    if (!validPrefix(body.prefix)) {
+      return json(400, { error: "INVALID_PREFIX", detail: "prefix must start with hosted/" });
+    }
+    try {
+      const uploads = await listMultipartUploads(cfg, body.prefix);
+      return json(200, {
+        uploads: uploads.map((u) => ({
+          key: u.key,
+          upload_id: u.uploadId,
+          initiated_at: u.initiatedAt,
+        })),
+      });
+    } catch (e) {
+      return json(502, { error: "R2_ERROR", detail: e instanceof Error ? e.message : String(e) });
+    }
+  }
   const key = body.key;
   if (!validKey(key)) return json(400, { error: "INVALID_KEY", detail: "key must start with hosted/" });
 
@@ -146,6 +195,18 @@ Deno.serve(async (req: Request) => {
         return json(200, { upload_id: uploadId });
       }
       case "verify-object": {
+        // TODO(Phase 5 §4.3 — GATED, deliberately not implemented):
+        // verify-object v2 would accept the client's parts manifest
+        // here, recompute the S3 multipart composite ETag
+        // (md5 of the concatenated binary part MD5s, + "-" + part
+        // count) and compare it against the HEAD ETag (headObject
+        // already surfaces it). That check may only gate 'ready'
+        // AFTER the design's live test T5 proves R2 actually
+        // composes ETags by the S3 formula on a real 2-part upload.
+        // Until that proof exists, verification stays exactly the
+        // size/type/magic checks below — do not add the composite
+        // comparison on assumption.
+        //
         // Hard, server-measured check: the object must actually exist
         // in R2, be within the size cap, and carry an allowed type.
         const head = await headObject(cfg, key);
@@ -199,18 +260,80 @@ Deno.serve(async (req: Request) => {
         });
         return json(200, { url, expires_in: PART_EXPIRES });
       }
+      case "sign-parts": {
+        // Batch-sign the client's look-ahead window (Phase 5 design
+        // §2.1): one invocation signs up to 50 part URLs, replacing
+        // one signer round trip per part (~192 for a 3 GiB file).
+        const uploadId = String(body.upload_id ?? "");
+        const partNumbers = body.part_numbers;
+        if (
+          !uploadId ||
+          !Array.isArray(partNumbers) ||
+          partNumbers.length === 0 ||
+          partNumbers.length > 50 ||
+          !partNumbers.every(validPartNumber)
+        ) {
+          return json(400, { error: "INVALID_PART" });
+        }
+        const urls = [];
+        for (const partNumber of partNumbers) {
+          urls.push({
+            part_number: partNumber,
+            url: await presignUrl(cfg, "PUT", key, PART_EXPIRES, {
+              partNumber: String(partNumber),
+              uploadId,
+            }),
+            expires_in: PART_EXPIRES,
+          });
+        }
+        return json(200, { urls });
+      }
+      case "list-parts": {
+        // R2 ListParts — the resume truth source (Phase 5 design
+        // §1.2). A gone upload is a DISTINCT answer (404
+        // UPLOAD_NOT_FOUND): it is the resume flow's "start fresh"
+        // signal and must never collapse into a generic 502.
+        const uploadId = String(body.upload_id ?? "");
+        if (!uploadId) return json(400, { error: "INVALID_UPLOAD_ID" });
+        try {
+          const parts = await listParts(cfg, key, uploadId);
+          return json(200, {
+            parts: parts.map((p) => ({
+              part_number: p.partNumber,
+              etag: p.etag,
+              size: p.size,
+            })),
+            upload_id: uploadId,
+          });
+        } catch (e) {
+          if (e instanceof R2NoSuchUploadError) {
+            return json(404, { error: "UPLOAD_NOT_FOUND" });
+          }
+          throw e;
+        }
+      }
       case "complete": {
         const uploadId = String(body.upload_id ?? "");
         const parts = body.parts as { partNumber: number; etag: string }[] | undefined;
         if (!uploadId || !Array.isArray(parts) || parts.length === 0) {
           return json(400, { error: "INVALID_PARTS" });
         }
+        // Optional whole-file SHA-256 from the client's pre-pass
+        // (Phase 5 design §4.2): client-claimed, recorded in the
+        // audit entry as evidence alongside the parts count. A
+        // malformed value is ignored, never a failure — the hard
+        // checks remain verify-object's, as before.
+        const sha256 =
+          typeof body.sha256 === "string" && /^[0-9a-f]{64}$/.test(body.sha256)
+            ? body.sha256
+            : null;
         await completeMultipart(cfg, key, uploadId, parts);
         await auditQuietly(caller.userId, "hosted.upload_completed", {
           action: "complete",
           key,
           upload_id: uploadId,
           parts: parts.length,
+          ...(sha256 ? { sha256 } : {}),
         });
         return json(200, { ok: true });
       }

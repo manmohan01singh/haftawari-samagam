@@ -87,6 +87,10 @@ export interface HostedAsset {
   original_filename: string | null;
   content_type: string | null;
   size_bytes: number | null;
+  /** Whole-file SHA-256 from the upload pre-pass (migration 0014).
+   *  Client-claimed until verified; null for older uploads and
+   *  whenever the column write has not landed yet. */
+  sha256: string | null;
   duration_seconds: number | null;
   status: HostedAssetStatus;
   publish_at: string | null;

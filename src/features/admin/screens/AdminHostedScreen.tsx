@@ -1,5 +1,5 @@
 import { useFocusEffect } from '@react-navigation/native';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
@@ -9,6 +9,7 @@ import {
   createSession,
   invokeR2Admin,
   listHostedVideoBundles,
+  recordHostedAssetSha256,
   saveContentAuthorization,
   setVideoDuration,
   setVideoPublishState,
@@ -38,7 +39,18 @@ import {
   publishStateChip,
 } from '../components/AdminUi';
 import { uploadOriginalToR2 } from '../../hosted/hostedUpload';
+import { useHostedUpload } from '../../hosted/useHostedUpload';
 import { HostedNotConfiguredError } from '../../hosted/hostedService';
+
+/** "started 2 h ago" for the resumable-upload banner. */
+function formatAge(createdAt: number): string {
+  const mins = Math.max(0, Math.round((Date.now() - createdAt) / 60_000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs} h ago`;
+  return `${Math.round(hrs / 24)} d ago`;
+}
 
 /** Show gate/rotation errors verbatim — their wording IS the explanation. */
 function displayError(err: unknown): string {
@@ -291,31 +303,34 @@ function ManagePanel({
     }
   };
 
-  const onFilePicked = async (file: File) => {
-    const safeName = file.name.replace(/[^A-Za-z0-9._-]+/g, '_');
-    const key = `hosted/${video.id}/${safeName}`;
-    setBusy(true);
+  // ── Web upload: the Phase 5 resumable engine, driven through
+  // useHostedUpload (state machine + banner in the render below).
+  // The picked file's meta is stashed here because the completion
+  // callback arrives later, from inside the engine.
+  const pendingUploadRef = useRef<{
+    fileName: string;
+    contentType: string | null;
+    sizeBytes: number;
+    probedSeconds: number | null;
+  } | null>(null);
+
+  const handleUploaded = async (result: { key: string; sha256: string | null }) => {
+    const pending = pendingUploadRef.current;
+    pendingUploadRef.current = null;
     onError(null);
-    onNotice(null);
-    setUploadPct(0);
     try {
-      const objectUrl = URL.createObjectURL(file);
-      const probed = await probeVideoDuration(objectUrl).catch(() => null);
-      URL.revokeObjectURL(objectUrl);
-      await uploadOriginalToR2(file, key, (p) =>
-        setUploadPct(Math.floor((p.loadedBytes / Math.max(1, p.totalBytes)) * 100)),
-      );
-      await upsertHostedAsset(
+      const assetRow = await upsertHostedAsset(
         video.id,
         {
-          r2ObjectKey: key,
-          originalFilename: file.name,
-          contentType: file.type || null,
-          sizeBytes: file.size,
+          r2ObjectKey: result.key,
+          originalFilename: pending?.fileName ?? result.key.split('/').pop() ?? null,
+          contentType: pending?.contentType ?? null,
+          sizeBytes: pending?.sizeBytes ?? null,
         },
         ctx.userId,
       );
-      await persistProbedDuration(probed);
+      if (result.sha256) await recordHostedAssetSha256(assetRow.id, result.sha256);
+      await persistProbedDuration(pending?.probedSeconds ?? null);
       onNotice('Original uploaded. Now tap "Verify & make ready" below.');
       await onChanged();
     } catch (err) {
@@ -324,10 +339,48 @@ function ManagePanel({
           ? 'Hosting is not configured yet (R2_NOT_CONFIGURED) — finish the Cloudflare R2 setup before uploading.'
           : displayError(err),
       );
-    } finally {
-      setUploadPct(null);
-      setBusy(false);
     }
+  };
+
+  const upload = useHostedUpload(video.id, {
+    onUploaded: (result) => {
+      void handleUploaded(result);
+    },
+    onCancelled: (cleanupUnconfirmed) =>
+      onNotice(
+        cleanupUnconfirmed
+          ? 'Upload cancelled. The server cleanup could not be confirmed — any leftover parts are removed automatically within 7 days.'
+          : 'Upload cancelled — nothing was kept.',
+      ),
+    onDiscarded: (cleanupUnconfirmed) =>
+      onNotice(
+        cleanupUnconfirmed
+          ? 'Unfinished upload discarded. The server cleanup could not be confirmed — any leftover parts are removed automatically within 7 days.'
+          : 'Unfinished upload discarded.',
+      ),
+  });
+  const uploadActive = upload.state.kind === 'hashing' || upload.state.kind === 'uploading';
+  // The pre-Phase-5 flow held `busy` for the whole upload; keep the
+  // rest of the pane equally inert while the engine runs.
+  const panelBusy = busy || uploadActive;
+
+  const onWebFilePicked = async (file: File, mode: 'fresh' | 'resume') => {
+    onError(null);
+    onNotice(null);
+    // Probe the duration BEFORE the upload starts, as the old flow
+    // did — the session engine needs it and the server cannot
+    // measure it.
+    const objectUrl = URL.createObjectURL(file);
+    const probed = await probeVideoDuration(objectUrl).catch(() => null);
+    URL.revokeObjectURL(objectUrl);
+    pendingUploadRef.current = {
+      fileName: file.name,
+      contentType: file.type || null,
+      sizeBytes: file.size,
+      probedSeconds: probed,
+    };
+    if (mode === 'resume') upload.resume(file);
+    else upload.start(file);
   };
 
   // Native (phone) upload — the admin's primary path (user request,
@@ -385,7 +438,7 @@ function ManagePanel({
     }
   };
 
-  const pickFileWeb = () => {
+  const pickFileWeb = (mode: 'fresh' | 'resume') => {
     const doc = (globalThis as { document?: Document }).document;
     if (!doc) return;
     const input = doc.createElement('input');
@@ -393,7 +446,7 @@ function ManagePanel({
     input.accept = 'video/*';
     input.onchange = () => {
       const f = input.files?.[0];
-      if (f) void onFilePicked(f);
+      if (f) void onWebFilePicked(f, mode);
     };
     input.click();
   };
@@ -496,6 +549,16 @@ function ManagePanel({
       await invokeR2Admin('replace', asset.id);
     }, 'Replacement is now the active copy; the old files were deleted from R2.');
 
+  // The resumable banner covers both a paused upload and a failed
+  // one that kept its parts (a failed small-file upload has no
+  // summary and just re-offers the picker).
+  const bannerSummary =
+    upload.state.kind === 'paused'
+      ? upload.state.summary
+      : upload.state.kind === 'failed'
+        ? upload.state.summary
+        : null;
+
   return (
     <View style={styles.panel}>
       <SectionTitle>Manage: {video.title}</SectionTitle>
@@ -519,14 +582,14 @@ function ManagePanel({
                 : '☐ I have the rights holder\u2019s permission for this recording'
             }
             variant={permissionConfirmed ? 'primary' : 'secondary'}
-            disabled={busy}
+            disabled={panelBusy}
             onPress={() => setPermissionConfirmed((v) => !v)}
           />
           <TextInput style={adminStyles.input} value={permissionNote} onChangeText={setPermissionNote} placeholder="Note (optional — who gave permission, when)" placeholderTextColor={colors.textSecondary}  accessibilityLabel="Note (optional — who gave permission, when)" />
           <AdminButton
             title={savingAuthz ? 'Saving…' : 'Save permission'}
             variant="primary"
-            disabled={savingAuthz || busy || !permissionConfirmed}
+            disabled={savingAuthz || panelBusy || !permissionConfirmed}
             onPress={() => {
               setSavingAuthz(true);
               void onSaveAuthorization().finally(() => setSavingAuthz(false));
@@ -547,12 +610,99 @@ function ManagePanel({
         <Text style={styles.meta}>No file uploaded yet.</Text>
       )}
       {Platform.OS === 'web' ? (
-        <AdminButton
-          title={uploadPct != null ? `Uploading… ${uploadPct}%` : asset ? 'Upload a new original' : 'Choose original file & upload'}
-          variant="primary"
-          disabled={busy || uploadPct != null}
-          onPress={pickFileWeb}
-        />
+        <>
+          {upload.state.kind === 'hashing' ? (
+            <>
+              <Text style={styles.meta}>
+                Checking the file (integrity hash)…{' '}
+                {Math.floor(
+                  (upload.state.hashedBytes / Math.max(1, upload.state.totalBytes)) * 100,
+                )}
+                %
+              </Text>
+              <View style={styles.actions}>
+                <AdminButton title="Cancel" disabled={busy} onPress={upload.cancel} />
+              </View>
+            </>
+          ) : null}
+          {upload.state.kind === 'uploading' ? (
+            <>
+              <Text style={styles.meta}>
+                Uploading…{' '}
+                {Math.floor(
+                  (upload.state.progress.loadedBytes /
+                    Math.max(1, upload.state.progress.totalBytes)) *
+                    100,
+                )}
+                %
+                {upload.state.resumable
+                  ? ` · Part ${upload.state.partsDone} of ${upload.state.partsTotal}`
+                  : ''}
+              </Text>
+              {upload.state.resumable ? (
+                <View style={styles.actions}>
+                  <AdminButton title="Pause" disabled={busy} onPress={upload.pause} />
+                  <AdminButton title="Cancel upload" disabled={busy} onPress={upload.cancel} />
+                </View>
+              ) : null}
+            </>
+          ) : null}
+          {bannerSummary ? (
+            <View style={styles.uploadBanner}>
+              <Text style={styles.bannerTitle}>
+                {upload.state.kind === 'failed' ? 'Upload did not finish' : 'Unfinished upload'}
+              </Text>
+              {upload.state.kind === 'failed' ? (
+                <Text style={styles.help}>{upload.state.message}</Text>
+              ) : null}
+              <Text style={styles.meta}>
+                {bannerSummary.fileName ?? bannerSummary.key}
+                {bannerSummary.totalBytes != null
+                  ? ` · ${(bannerSummary.totalBytes / 1_000_000).toFixed(1)} MB`
+                  : ''}
+                {bannerSummary.partsDone != null && bannerSummary.partsTotal != null
+                  ? ` · ${bannerSummary.partsDone} of ${bannerSummary.partsTotal} parts already uploaded`
+                  : ''}
+                {bannerSummary.createdAt != null
+                  ? ` · started ${formatAge(bannerSummary.createdAt)}`
+                  : ''}
+              </Text>
+              {bannerSummary.stale ? (
+                <Text style={styles.help}>
+                  This upload is over a week old — the server may already have removed its
+                  parts. Resume will check, and start fresh if they are gone.
+                </Text>
+              ) : null}
+              <Text style={styles.help}>
+                To continue, pick the exact same file again. After a reload the browser cannot
+                reopen the file by itself — re-selecting it is what lets the upload pick up
+                where it left off. Parts already uploaded are not sent again.
+              </Text>
+              <View style={styles.actions}>
+                <AdminButton
+                  title="Resume — pick the same file"
+                  variant="primary"
+                  disabled={busy}
+                  onPress={() => pickFileWeb('resume')}
+                />
+                <AdminButton title="Discard upload" disabled={busy} onPress={upload.discard} />
+              </View>
+            </View>
+          ) : null}
+          {upload.state.kind === 'failed' && !upload.state.summary ? (
+            <Text style={styles.help}>{upload.state.message}</Text>
+          ) : null}
+          {upload.state.kind === 'idle' ||
+          upload.state.kind === 'uploaded' ||
+          (upload.state.kind === 'failed' && !upload.state.summary) ? (
+            <AdminButton
+              title={asset ? 'Upload a new original' : 'Choose original file & upload'}
+              variant="primary"
+              disabled={busy}
+              onPress={() => pickFileWeb('fresh')}
+            />
+          ) : null}
+        </>
       ) : (
         <AdminButton
           title={uploadPct != null ? `Uploading… ${uploadPct}%` : asset ? 'Upload a new original' : 'Choose video file from this phone & upload'}
@@ -578,7 +728,7 @@ function ManagePanel({
       <View style={styles.actions}>
         <AdminButton
           title={video.thumbnail_url ? 'Change thumbnail' : 'Upload thumbnail'}
-          disabled={busy}
+          disabled={panelBusy}
           onPress={() => void pickThumbnail()}
         />
       </View>
@@ -594,7 +744,7 @@ function ManagePanel({
         <AdminButton
           title={asset?.status === 'ready' ? 'Ready ✓ (verify again)' : 'Verify & make ready'}
           variant="primary"
-          disabled={busy || !asset}
+          disabled={panelBusy || !asset}
           onPress={onVerifyAndReady}
         />
       </View>
@@ -611,7 +761,7 @@ function ManagePanel({
         {video.publish_state === 'published' ? (
           <AdminButton
             title="Unpublish"
-            disabled={busy}
+            disabled={panelBusy}
             onPress={() =>
               run(async () => {
                 await setVideoPublishState(video, 'unpublished', ctx.userId);
@@ -622,7 +772,7 @@ function ManagePanel({
           <AdminButton
             title="Publish"
             variant="primary"
-            disabled={busy || !hasAuthorization}
+            disabled={panelBusy || !hasAuthorization}
             onPress={() =>
               run(async () => {
                 await setVideoPublishState(video, 'published', ctx.userId);
@@ -644,7 +794,7 @@ function ManagePanel({
           <TextInput style={adminStyles.input} value={sessionDate} onChangeText={setSessionDate} placeholder="Date (YYYY-MM-DD)" placeholderTextColor={colors.textSecondary} autoCapitalize="none"  accessibilityLabel="Date (YYYY-MM-DD)" />
           <TextInput style={adminStyles.input} value={sessionTime} onChangeText={setSessionTime} placeholder="Start time (HH:MM, 24-hour)" placeholderTextColor={colors.textSecondary} autoCapitalize="none"  accessibilityLabel="Start time (HH:MM, 24-hour)" />
           <TextInput style={adminStyles.input} value={sessionDurationMin} onChangeText={setSessionDurationMin} placeholder="Duration in minutes (optional — e.g. 135)" placeholderTextColor={colors.textSecondary} keyboardType="numeric"  accessibilityLabel="Duration in minutes (optional — e.g. 135)" />
-          <AdminButton title="Schedule Samagam session" variant="primary" disabled={busy} onPress={onScheduleSession} />
+          <AdminButton title="Schedule Samagam session" variant="primary" disabled={panelBusy} onPress={onScheduleSession} />
         </>
       ) : (
         <Text style={styles.help}>Publish first (step 4) — then you can schedule the Samagam from here.</Text>
@@ -653,11 +803,11 @@ function ManagePanel({
       {/* ── R2 danger zone ── */}
       <Text style={styles.subhead}>6 · Storage actions (R2)</Text>
       <View style={styles.actions}>
-        <AdminButton title="Rotate to ready replacement" disabled={busy || !asset} onPress={onReplaceAsset} />
+        <AdminButton title="Rotate to ready replacement" disabled={panelBusy || !asset} onPress={onReplaceAsset} />
         <ConfirmButton
           title="Delete asset from R2"
           confirmTitle="Tap again to delete from R2"
-          disabled={busy || !asset}
+          disabled={panelBusy || !asset}
           onConfirm={() => void onDeleteAsset(false)}
         />
       </View>
@@ -669,7 +819,7 @@ function ManagePanel({
           <ConfirmButton
             title="Delete the only copy anyway"
             confirmTitle="Tap again — really delete the only copy"
-            disabled={busy}
+            disabled={panelBusy}
             onConfirm={() => void onDeleteAsset(true)}
           />
         </View>
@@ -720,6 +870,15 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surface,
     },
     subhead: { ...typography.chip, color: colors.text, marginTop: spacing.sm },
+    uploadBanner: {
+      gap: spacing.sm,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.card,
+      padding: spacing.md,
+      backgroundColor: colors.background,
+    },
+    bannerTitle: { ...typography.cardTitle, color: colors.text },
     thumbPreview: { width: 160, aspectRatio: 16 / 9, borderRadius: radii.card },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'center' },
     pickerOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
