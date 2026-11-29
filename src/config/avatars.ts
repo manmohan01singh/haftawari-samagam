@@ -9,10 +9,14 @@
  *
  * The images are the user's selected renders with the background
  * removed (transparent PNGs, downscaled to 288px wide), kept under
- * assets/avatars/. The Navy Bana canvas carries ~12% transparent
+ * assets/avatars/. The Navy Bana canvas carries transparent
  * padding (29 Nov 2026): the user found her too zoomed in the DP
- * circle ("thoda unzoom, thoda hi bss"), so her asset is framed a
- * little wider — the render itself is untouched, and the man's
+ * circle, and the first ~12% padding (SW v40) still read as too
+ * zoomed on his phone, so the canvas was widened again the same
+ * day (SW v47): 369×539 with the 288×404 render centred — she now
+ * displays at ~78% of the original render scale (~22% more
+ * breathing room, verified with a simulated disc crop before
+ * shipping). The render pixels are untouched, and the man's
  * asset is exactly as selected.
  */
 import type { ImageSource } from 'expo-image';
