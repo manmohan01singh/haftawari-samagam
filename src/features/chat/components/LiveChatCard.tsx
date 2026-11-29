@@ -169,7 +169,7 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
       const stored = await postVideoChatMessage(youtubeVideoId, user.id, body);
       setTemps((prev) => prev.filter((t) => t.id !== tempId));
       setMessages((prev) =>
-        prev.some((m) => m.id === stored.id) ? prev : [...prev, stored],
+        prev.some((m) => m.id === stored.id) ? prev : [...prev, stored].slice(-100),
       );
     } catch {
       setTemps((prev) =>

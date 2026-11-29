@@ -90,6 +90,14 @@ export interface UseSessionChatResult {
 }
 
 const DEFAULT_PAGE_SIZE = 50;
+/**
+ * In-memory history window (scale pass, 29 Nov 2026): the newest
+ * 400 messages are kept loaded during a live; older ones page back
+ * in via loadMore (see the trim in mergeMessage). 400 ≈ 8 pages —
+ * far beyond what a viewer scrolls mid-samagam, small enough that
+ * a multi-hour chat can never grow the list without bound.
+ */
+const HISTORY_WINDOW = 400;
 
 function sortMessages(list: ChatMessage[]): ChatMessage[] {
   return list.slice().sort((a, b) => {
@@ -255,7 +263,21 @@ export function useSessionChat(
         next[index] = incoming;
         return { ...prev, messages: next };
       }
-      return { ...prev, messages: sortMessages([...prev.messages, incoming]) };
+      const merged = sortMessages([...prev.messages, incoming]);
+      // SCALE WINDOW (29 Nov 2026): a long live must not grow this
+      // list without bound — keep the newest HISTORY_WINDOW
+      // messages. The trim is paging-safe: loadMore walks backwards
+      // from the oldest LOADED message, so the dropped rows are
+      // exactly what "load older" re-fetches first, and hasMore is
+      // forced true whenever anything was dropped (they exist).
+      if (merged.length > HISTORY_WINDOW) {
+        return {
+          ...prev,
+          messages: merged.slice(merged.length - HISTORY_WINDOW),
+          hasMore: true,
+        };
+      }
+      return { ...prev, messages: merged };
     });
   }, []);
 

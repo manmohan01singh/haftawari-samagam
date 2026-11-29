@@ -40,6 +40,15 @@ interface LikeData {
 const UNAVAILABLE_SENTINEL = new Error('engagement backend unavailable');
 
 /**
+ * In-memory comments window (scale pass, 29 Nov 2026): at most the
+ * newest 300 comments are held while watching; older ones page
+ * back in via the tail cursor (see useVideoEngagement). 300 = ten
+ * fetch pages — far beyond mid-watch scrolling, small enough that
+ * a busy video's live comment stream cannot grow memory unbounded.
+ */
+const COMMENTS_WINDOW = 300;
+
+/**
  * Last-known like state per load key, MODULE-level (fix round 5,
  * fault 53): Shorts mount the engagement hook only while a short
  * is active, so every swipe back remounted it into 'loading' and
@@ -102,6 +111,13 @@ export function useVideoEngagement(
   // realtime-inserted comments resolve their author from here, and
   // an unknown author triggers one authors-RPC refresh.
   const authorsRef = useRef<Record<string, CommentAuthorInfo>>({});
+  // Paging frontier for "load older" (scale pass, 29 Nov 2026):
+  // the (created_at, id) cursor of the oldest comment the server
+  // has handed us. Tracked in a ref — not read off the rendered
+  // list — because the rendered list is window-trimmed (below) and
+  // its last element is no longer the frontier once realtime
+  // inserts have pushed the frontier rows out of the window.
+  const tailCursorRef = useRef<{ createdAt: string; id: string } | null>(null);
   const loadKeyRef = useRef(loadKey);
   useEffect(() => {
     loadKeyRef.current = loadKey;
@@ -144,6 +160,10 @@ export function useVideoEngagement(
         ownUserId: userId,
         ownName: userName,
       });
+      const frontier = page.comments[page.comments.length - 1];
+      tailCursorRef.current = frontier
+        ? { createdAt: frontier.created_at, id: frontier.id }
+        : null;
       for (const comment of page.comments) {
         authorsRef.current[comment.user_id] = comment.author;
       }
@@ -243,11 +263,19 @@ export function useVideoEngagement(
           avatarId: null,
           avatarUrl: null,
         };
+        // SCALE WINDOW: keep the newest COMMENTS_WINDOW comments in
+        // memory during a long watch. The list is newest-first, so
+        // the tail is trimmed; the dropped rows are exactly what
+        // "load older" re-fetches from tailCursorRef, and hasMore
+        // is forced true when anything was dropped.
+        const merged = [{ ...row, author }, ...prev.data.comments];
+        const trimmed = merged.length > COMMENTS_WINDOW;
         return {
           key,
           data: {
             ...prev.data,
-            comments: [{ ...row, author }, ...prev.data.comments],
+            comments: trimmed ? merged.slice(0, COMMENTS_WINDOW) : merged,
+            hasMore: trimmed ? true : prev.data.hasMore,
             count: prev.data.count == null ? prev.data.count : prev.data.count + 1,
           },
         };
@@ -300,12 +328,20 @@ export function useVideoEngagement(
     }
     setLoadingMore(true);
     try {
+      // Page from the tracked frontier, not the rendered list's
+      // tail: after a window trim the rendered tail is NEWER than
+      // the frontier, and paging from it would skip comments.
+      const tail = commentsData.comments[commentsData.comments.length - 1];
       const page = await fetchVideoComments(engagementKey, {
-        beforeCreatedAt: commentsData.comments[commentsData.comments.length - 1].created_at,
-        beforeId: commentsData.comments[commentsData.comments.length - 1].id,
+        beforeCreatedAt: tailCursorRef.current?.createdAt ?? tail.created_at,
+        beforeId: tailCursorRef.current?.id ?? tail.id,
         ownUserId: userId,
         ownName: userName,
       });
+      const frontier = page.comments[page.comments.length - 1];
+      if (frontier) {
+        tailCursorRef.current = { createdAt: frontier.created_at, id: frontier.id };
+      }
       for (const comment of page.comments) {
         authorsRef.current[comment.user_id] = comment.author;
       }
