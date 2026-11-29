@@ -117,6 +117,24 @@ export const BUILT_IN_AVATARS: BuiltInAvatar[] = [
     gender: 'male',
     image: require('../../assets/avatars/lavender-khanda.png'),
   },
+  {
+    id: 'cream-sage-scarf',
+    name: 'Cream Sage Scarf',
+    gender: 'male',
+    image: require('../../assets/avatars/cream-sage-scarf.png'),
+  },
+  {
+    id: 'navy-light-blue',
+    name: 'Navy Light Blue',
+    gender: 'male',
+    image: require('../../assets/avatars/navy-light-blue.png'),
+  },
+  {
+    id: 'lavender-dumala',
+    name: 'Lavender Dumala',
+    gender: 'male',
+    image: require('../../assets/avatars/lavender-dumala.png'),
+  },
 ];
 
 export function avatarById(id: string | null | undefined): BuiltInAvatar | null {
