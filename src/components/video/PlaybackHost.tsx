@@ -2,14 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, type RefObjec
 import {
   Animated,
   PanResponder,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
   useWindowDimensions,
   View,
+  type GestureResponderEvent,
   type ViewStyle,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import type { NavigationContainerRef } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -23,9 +26,12 @@ import {
   emitSessionPlayerPlaying,
   emitSessionPlayerReady,
   emitSessionPlayerTime,
+  emitSessionResyncRequest,
+  emitSessionUserSeek,
   registerSessionPlayer,
   unregisterSessionPlayer,
 } from '../../features/playback/playerBridge';
+import { formatClock } from '../../features/library/format';
 import { persistDockPosition, usePlaybackStore } from '../../features/playback/playbackStore';
 import { planOverlayHide } from '../../features/playback/overlayAutoHide';
 import {
@@ -103,42 +109,97 @@ import type { RootStackParamList } from '../../navigation/types';
 const BAR_HIDDEN_ROUTES = new Set(['SessionWatch', 'Admin', 'SignIn', 'SignUp', 'Shorts']);
 
 /**
- * On-player tap affordance for a NOW PLAYING session (user order,
- * 29 Nov 2026; slimmed the same evening — the "black ptti" fix).
- * The session embed runs chromeless (controls=0: no native seek
- * bar, no total duration — a pre-recorded Samagam played live
- * must read as a broadcast). The PERSISTENT transport — play/
- * pause, the ELAPSED time only, the slim red progress line, the
- * LIVE pill that re-syncs to the live edge, fullscreen — lives
- * BELOW the player in the watch page's flow (EmbedLiveBar in
- * SessionWatchScreen), styled by the active theme. What remains
- * over the picture is ONLY this: a fully transparent tap layer
- * whose tap shows/hides a single centre play/pause button. No
- * solid bar rides over the picture and no control exists in both
- * places (the first version's translucent-black bottom row over
- * the picture duplicated the bar below it — same elapsed, same
- * LIVE pill, same fullscreen — and the user sent it back).
- * While playing, the button fades once 3 s of playing time have
- * accumulated (planOverlayHide — a deadline, not a restarted
- * timer, so embed state flapping cannot keep it up); while
- * paused it stays, as the way back in. Rendered ONLY on the
- * expanded session surface — the mini dock keeps its own chrome
- * and never sees this.
+ * The live transport for a NOW PLAYING session, YouTube-live
+ * style: an OVERLAY over the picture (live-controls redesign,
+ * 29 Nov 2026 — the user rated the below-player strip 2/10,
+ * "bahut hi mada lag reha hai", and ordered the controls into
+ * the player). The session embed runs chromeless (controls=0:
+ * no native seek bar, no total duration — a pre-recorded
+ * Samagam played live must read as a broadcast), so this
+ * overlay is the ONE control set; nothing sits below the
+ * player for a live session any more (the EmbedLiveBar strip
+ * that lived there is gone, and with it the duplication the
+ * earlier "black ptti" round had to slim away).
+ *
+ * What it draws:
+ * - A fully transparent tap layer: tap toggles the controls.
+ * - The centre play/pause button (as before).
+ * - A bottom control row on a transparent-to-dark gradient
+ *   scrim, white on the picture in BOTH themes (the overlay
+ *   lives on the picture, so no theme-coloured strip exists):
+ *   play/pause, the ELAPSED time only (plus "· X behind" when
+ *   the viewer is behind), the LIVE pill (tappable to resync
+ *   to the live edge while behind), fullscreen (web).
+ * - The slim red live-progress line, flush with the picture's
+ *   VERY bottom edge. It stays up even when the controls hide
+ *   (YouTube keeps its live line) — it is the only thing that
+ *   stays. Its hit area is an invisible strip above the line,
+ *   rendered only while the controls are up; the scrub is
+ *   capped at the live edge, exactly as the old bar's was, and
+ *   a committed scrub is reported back to SessionWatch over
+ *   the bridge (emitSessionUserSeek) so the screen's
+ *   intentionally-behind bookkeeping stays in charge.
+ *
+ * Show/hide is ONE state for centre button, scrim row and
+ * scrub strip alike: while playing, everything fades once 3 s
+ * of playing time have accumulated (planOverlayHide — a
+ * deadline, not a restarted timer, so embed state flapping
+ * cannot keep it up); while paused it all stays, as the way
+ * back in. An active scrub holds the controls up — hiding
+ * mid-drag would strand the gesture; the deadline survives in
+ * its ref and re-plans when the scrub ends.
+ *
+ * The ticking state (reported position 500 ms, live edge 1 s,
+ * in-progress scrub) lives HERE, so those ticks re-render this
+ * overlay only — the same isolation the old bar had. Rendered
+ * ONLY on the expanded session surface — the mini dock keeps
+ * its own chrome and never sees this.
  */
+// Mirrors EMBED_BEHIND_THRESHOLD_SECONDS in SessionWatchScreen:
+// the gap from the live edge past which the viewer counts as
+// behind (the screen's edge lock latches the same threshold off
+// the same position reports).
+const LIVE_BEHIND_THRESHOLD_SECONDS = 3;
+// The live red — the NOW PLAYING accent in every theme. The
+// overlay lives on the picture, so it does not follow the theme.
+const LIVE_RED = '#FF0000';
+
 function SessionLiveOverlay({
   playing,
+  startedAt,
+  durationSeconds,
+  timeRef,
   onTogglePlay,
+  onSeek,
+  onGoLive,
+  onFullscreen,
 }: {
   playing: boolean;
+  startedAt: string | null;
+  durationSeconds: number | null;
+  timeRef: RefObject<number | null>;
   onTogglePlay: () => void;
+  onSeek: (seconds: number) => void;
+  onGoLive: () => void;
+  onFullscreen: () => void;
 }) {
   const [visible, setVisible] = useState(true);
   // The auto-hide deadline for the current showing, planned by
   // planOverlayHide (pure, unit-verified): set once per showing,
   // preserved across playing-state flaps, cleared on hide.
   const hideDeadlineRef = useRef<number | null>(null);
+  const [livePos, setLivePos] = useState(0);
+  const [liveEdge, setLiveEdge] = useState(0);
+  const [scrubPos, setScrubPos] = useState<number | null>(null);
+  const trackWidth = useRef(0);
+  const scrubTargetRef = useRef<number | null>(null);
+  const scrubbing = scrubPos != null;
 
   useEffect(() => {
+    // An active scrub holds the controls up (see the header
+    // note): no timer is armed mid-drag, and the stored
+    // deadline re-plans when the scrub ends.
+    if (scrubbing) return;
     const plan = planOverlayHide({
       visible,
       playing,
@@ -152,7 +213,65 @@ function SessionLiveOverlay({
       setVisible(false);
     }, plan.delayMs);
     return () => clearTimeout(timer);
-  }, [visible, playing]);
+  }, [visible, playing, scrubbing]);
+
+  useEffect(() => {
+    const update = () => {
+      if (typeof timeRef.current === 'number') {
+        setLivePos(timeRef.current);
+      }
+    };
+    update();
+    const timer = setInterval(update, 500);
+    return () => clearInterval(timer);
+  }, [timeRef]);
+
+  useEffect(() => {
+    if (!startedAt) return;
+    const update = () =>
+      setLiveEdge(
+        deriveOffsetSeconds({
+          scheduledStartAt: startedAt,
+          durationSeconds,
+          nowMs: serverClock.nowMs(),
+        }),
+      );
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [startedAt, durationSeconds]);
+
+  const seekFromTrackX = (locationX: number) => {
+    const width = trackWidth.current;
+    if (width <= 0 || liveEdge <= 0) return;
+    const fraction = Math.max(0, Math.min(1, locationX / width));
+    scrubTargetRef.current = fraction * liveEdge;
+    setScrubPos(scrubTargetRef.current);
+  };
+  const commitScrub = () => {
+    const target = scrubTargetRef.current;
+    scrubTargetRef.current = null;
+    setScrubPos(null);
+    if (target == null || !startedAt) return;
+    const edge = deriveOffsetSeconds({
+      scheduledStartAt: startedAt,
+      durationSeconds,
+      nowMs: serverClock.nowMs(),
+    });
+    const clamped = Math.max(0, Math.min(target, edge));
+    onSeek(clamped);
+    setLivePos(clamped);
+  };
+  const cancelScrub = () => {
+    scrubTargetRef.current = null;
+    setScrubPos(null);
+  };
+
+  const shownPos = scrubPos ?? livePos;
+  const behindSeconds = Math.max(0, Math.floor(liveEdge - shownPos));
+  const behind = liveEdge - shownPos > LIVE_BEHIND_THRESHOLD_SECONDS;
+  const fillPct =
+    liveEdge > 0 ? Math.max(0, Math.min(100, (shownPos / liveEdge) * 100)) : 0;
 
   return (
     <>
@@ -162,21 +281,124 @@ function SessionLiveOverlay({
         accessibilityRole="button"
         accessibilityLabel={visible ? 'Hide live controls' : 'Show live controls'}
       />
+      {/* The live progress line: ALWAYS up, flush with the
+          picture's bottom edge — the one thing that stays when
+          the controls hide. Track ends at the live edge; the
+          recording's total length appears nowhere. */}
+      <View pointerEvents="none" style={stylesLiveOverlay.lineWrap}>
+        <View style={stylesLiveOverlay.lineTrack} />
+        <View style={[stylesLiveOverlay.lineFill, { width: `${fillPct}%` }]} />
+      </View>
       {visible ? (
-        <View pointerEvents="box-none" style={stylesLiveOverlay.centreWrap}>
-          <Pressable
-            style={stylesLiveOverlay.centreButton}
-            onPress={onTogglePlay}
-            accessibilityRole="button"
-            accessibilityLabel={playing ? 'Pause' : 'Play'}
-          >
-            <MaterialIcons
-              name={playing ? 'pause' : 'play-arrow'}
-              size={40}
-              color="#FFFFFF"
+        <>
+          <View pointerEvents="box-none" style={stylesLiveOverlay.centreWrap}>
+            <Pressable
+              style={stylesLiveOverlay.centreButton}
+              onPress={onTogglePlay}
+              accessibilityRole="button"
+              accessibilityLabel={playing ? 'Pause' : 'Play'}
+            >
+              <MaterialIcons
+                name={playing ? 'pause' : 'play-arrow'}
+                size={40}
+                color="#FFFFFF"
+              />
+            </Pressable>
+          </View>
+          <View pointerEvents="box-none" style={stylesLiveOverlay.bottomBlock}>
+            <Svg
+              style={stylesLiveOverlay.scrim}
+              width="100%"
+              height={112}
+              viewBox="0 0 100 112"
+              preserveAspectRatio="none"
+              pointerEvents="none"
+            >
+              <Defs>
+                <LinearGradient id="liveScrim" x1="0" y1="0" x2="0" y2="1">
+                  <Stop offset="0" stopColor="#000000" stopOpacity="0" />
+                  <Stop offset="1" stopColor="#000000" stopOpacity="0.55" />
+                </LinearGradient>
+              </Defs>
+              <Rect x="0" y="0" width="100" height="112" fill="url(#liveScrim)" />
+            </Svg>
+            <View style={stylesLiveOverlay.row}>
+              <Pressable
+                onPress={onTogglePlay}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={playing ? 'Pause' : 'Play'}
+                style={stylesLiveOverlay.rowButton}
+              >
+                <MaterialIcons
+                  name={playing ? 'pause' : 'play-arrow'}
+                  size={28}
+                  color="#FFFFFF"
+                />
+              </Pressable>
+              <Text style={stylesLiveOverlay.time}>
+                {formatClock(Math.max(0, Math.floor(shownPos)))}
+                {behind ? ` · ${formatClock(behindSeconds)} behind` : ''}
+              </Text>
+              <View style={stylesLiveOverlay.rowSpacer} />
+              <Pressable
+                onPress={() => {
+                  if (!behind) return;
+                  onGoLive();
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={behind ? 'Go to live' : 'Live'}
+                style={[
+                  stylesLiveOverlay.livePill,
+                  behind
+                    ? stylesLiveOverlay.livePillBehind
+                    : stylesLiveOverlay.livePillAtEdge,
+                ]}
+              >
+                <View
+                  style={[
+                    stylesLiveOverlay.liveDot,
+                    behind && stylesLiveOverlay.liveDotBehind,
+                  ]}
+                />
+                <Text style={stylesLiveOverlay.livePillText}>LIVE</Text>
+              </Pressable>
+              {Platform.OS === 'web' ? (
+                <Pressable
+                  onPress={onFullscreen}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Fullscreen"
+                  style={stylesLiveOverlay.rowButton}
+                >
+                  <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
+                </Pressable>
+              ) : null}
+            </View>
+            {/* The scrub hit area: an invisible strip above the
+                line (the visible line itself is 3px — far under
+                a touch target). Present only while the controls
+                are up; with them hidden, a tap anywhere simply
+                brings the controls back. */}
+            <View
+              style={stylesLiveOverlay.scrubZone}
+              onLayout={(e) => {
+                trackWidth.current = e.nativeEvent.layout.width;
+              }}
+              onStartShouldSetResponder={() => liveEdge > 0}
+              onMoveShouldSetResponder={() => liveEdge > 0}
+              onResponderGrant={(e: GestureResponderEvent) =>
+                seekFromTrackX(e.nativeEvent.locationX)
+              }
+              onResponderMove={(e: GestureResponderEvent) =>
+                seekFromTrackX(e.nativeEvent.locationX)
+              }
+              onResponderRelease={commitScrub}
+              onResponderTerminate={cancelScrub}
             />
-          </Pressable>
-        </View>
+          </View>
+        </>
       ) : null}
     </>
   );
@@ -200,6 +422,77 @@ const stylesLiveOverlay = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // The always-up live line, flush with the picture's bottom
+  // edge: a faint full-width track (its end IS the live edge)
+  // and the red fill up to the viewer's position. No thumb —
+  // the visible set stays YouTube-live minimal.
+  lineWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 3,
+  },
+  lineTrack: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 3,
+    backgroundColor: 'rgba(255,255,255,0.30)',
+  },
+  lineFill: {
+    position: 'absolute',
+    left: 0,
+    bottom: 0,
+    height: 3,
+    backgroundColor: LIVE_RED,
+  },
+  // The controls block over the picture's bottom edge: gradient
+  // scrim, the control row, then the invisible scrub strip
+  // whose bottom edge is the picture's bottom edge (the line
+  // paints through it from lineWrap above).
+  bottomBlock: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  scrim: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 8,
+    height: 48,
+  },
+  rowButton: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  time: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
+  rowSpacer: { flex: 1 },
+  livePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  livePillAtEdge: { backgroundColor: 'rgba(0,0,0,0.45)' },
+  livePillBehind: { backgroundColor: LIVE_RED },
+  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: LIVE_RED },
+  liveDotBehind: { backgroundColor: '#FFFFFF' },
+  livePillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
+  scrubZone: { height: 26 },
 });
 
 export function PlaybackHost({
@@ -1271,17 +1564,32 @@ export function PlaybackHost({
               />
             ) : null}
             {fullVisible && sessionRouteOwns && item.sessionLive && item.youtubeVideoId ? (
-              // The on-player tap affordance (see SessionLiveOverlay):
-              // ONLY on the expanded session surface — fullVisible is
+              // The live transport (see SessionLiveOverlay): ONLY
+              // on the expanded session surface — fullVisible is
               // false in the dock and while parked/bridging, so the
               // mini keeps its own chrome and nothing overlays a
               // hidden player. The embed underneath is chromeless
-              // (controls=0) and the persistent transport lives below
-              // the player (EmbedLiveBar), so all this adds over the
-              // picture is the centre play/pause button.
+              // (controls=0); the overlay over the picture is the
+              // ONE control set — nothing sits below the player
+              // for a live session. A committed scrub seeks the
+              // embed here AND reports over the bridge, so
+              // SessionWatch's behind bookkeeping (which gates
+              // its drift correction) stays in charge; the LIVE
+              // pill's resync likewise routes through the screen's
+              // forced-sync path.
               <SessionLiveOverlay
                 playing={playing}
+                startedAt={item.sessionStartedAt ?? null}
+                durationSeconds={item.sessionDurationSeconds ?? null}
+                timeRef={sessionTimeRef}
                 onTogglePlay={togglePlay}
+                onSeek={(seconds) => {
+                  sessionEmbedRef.current?.seekTo(seconds);
+                  sessionTimeRef.current = seconds;
+                  emitSessionUserSeek(item.key, seconds);
+                }}
+                onGoLive={() => emitSessionResyncRequest(item.key)}
+                onFullscreen={() => sessionEmbedRef.current?.goFullscreen?.()}
               />
             ) : null}
           </Animated.View>

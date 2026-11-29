@@ -42,6 +42,8 @@ interface BridgeEntry {
   timeListeners: Set<(seconds: number) => void>;
   readyListeners: Set<() => void>;
   playingListeners: Set<(playing: boolean) => void>;
+  userSeekListeners: Set<(seconds: number) => void>;
+  resyncListeners: Set<() => void>;
 }
 
 const entries = new Map<string, BridgeEntry>();
@@ -56,6 +58,8 @@ function entryFor(key: string): BridgeEntry {
       timeListeners: new Set(),
       readyListeners: new Set(),
       playingListeners: new Set(),
+      userSeekListeners: new Set(),
+      resyncListeners: new Set(),
     };
     entries.set(key, entry);
   }
@@ -139,5 +143,55 @@ export function onSessionPlayerPlaying(
   if (entry.playing != null) fn(entry.playing);
   return () => {
     entry.playingListeners.delete(fn);
+  };
+}
+
+/**
+ * Live-controls redesign (29 Nov 2026): the live transport —
+ * including the edge-capped scrub — moved INTO PlaybackHost's
+ * on-picture overlay, but the session LOGIC it feeds (the
+ * intentionally-behind flag that gates drift correction, the
+ * position ref the edge lock reads, the forced resync with its
+ * remount-if-far path) still lives in SessionWatch. These two
+ * events are the wire back: a committed overlay scrub, and the
+ * LIVE pill's resync request. Both are fire-and-forget; with no
+ * screen subscribed (a docked session has no overlay anyway)
+ * they are no-ops.
+ */
+
+/** PlaybackHost overlay: the viewer committed a scrub to this
+ *  position (already clamped to the live edge by the overlay). */
+export function emitSessionUserSeek(key: string, seconds: number): void {
+  const entry = entries.get(key);
+  if (!entry) return;
+  for (const fn of entry.userSeekListeners) fn(seconds);
+}
+
+/** SessionWatch: hear committed overlay scrubs. */
+export function onSessionUserSeek(
+  key: string,
+  fn: (seconds: number) => void,
+): () => void {
+  const entry = entryFor(key);
+  entry.userSeekListeners.add(fn);
+  return () => {
+    entry.userSeekListeners.delete(fn);
+  };
+}
+
+/** PlaybackHost overlay: the viewer tapped the LIVE pill while
+ *  behind — resync to the live edge. */
+export function emitSessionResyncRequest(key: string): void {
+  const entry = entries.get(key);
+  if (!entry) return;
+  for (const fn of entry.resyncListeners) fn();
+}
+
+/** SessionWatch: hear LIVE-pill resync requests. */
+export function onSessionResyncRequest(key: string, fn: () => void): () => void {
+  const entry = entryFor(key);
+  entry.resyncListeners.add(fn);
+  return () => {
+    entry.resyncListeners.delete(fn);
   };
 }

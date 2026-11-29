@@ -141,6 +141,15 @@ export interface PlaybackItem {
   sessionId?: string | null;
   /** The session's scheduled start (ISO) — the edge derives from it. */
   sessionStartedAt?: string | null;
+  /**
+   * The recording's real duration (seconds), when known — the
+   * live edge's cap (live-controls redesign, 29 Nov 2026):
+   * PlaybackHost's on-picture live overlay derives the edge from
+   * sessionStartedAt + this, exactly as the below-player bar it
+   * replaced did. NOT mount-captured by the embed, so
+   * SessionWatch may patch it in without an epoch bump.
+   */
+  sessionDurationSeconds?: number | null;
   /** True when the session was NOW PLAYING at dock time. */
   sessionLive?: boolean;
   /**
