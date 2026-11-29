@@ -73,12 +73,16 @@ export async function postVideoChatMessage(
   youtubeVideoId: string,
   userId: string,
   body: string,
-): Promise<void> {
+): Promise<VideoChatMessage> {
   const client = requireSupabase();
-  const { error } = await client
+  const { data, error } = await client
     .from('video_chat_messages')
-    .insert({ youtube_video_id: youtubeVideoId, user_id: userId, body });
+    .insert({ youtube_video_id: youtubeVideoId, user_id: userId, body })
+    .select('id, user_id, body, created_at')
+    .single();
   if (error) throw new Error(error.message);
+  const [withAuthor] = await withAuthors([data as RawRow]);
+  return withAuthor;
 }
 
 /**

@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { spacing, useTheme, type ThemeColors } from '../../../theme';
+import { formatChatTime } from '../../../lib/format';
 import type { ChatMessageWithAuthor } from '../types';
 import { ChatAvatar } from './ChatAvatar';
 
@@ -13,6 +14,8 @@ interface ChatMessageRowProps {
    * the coloured initial — never a fabricated photo.
    */
   ownAvatarUrl?: string | null;
+  /** Retry a failed optimistic send (own rows only). */
+  onRetry?: (messageId: string) => void;
 }
 
 /** Honest fallback when a member's name is not knowable to the caller. */
@@ -28,22 +31,44 @@ export const UNKNOWN_AUTHOR_LABEL = 'Sangat member';
 export const ChatMessageRow = React.memo(function ChatMessageRow({
   message,
   ownAvatarUrl,
+  onRetry,
 }: ChatMessageRowProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const name = message.author.displayName?.trim() ? message.author.displayName : UNKNOWN_AUTHOR_LABEL;
+  const time = formatChatTime(message.created_at);
+  const pending = message.delivery === 'pending';
+  const failed = message.delivery === 'failed';
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, pending ? styles.rowPending : null]}>
       <ChatAvatar
         userId={message.user_id}
         displayName={message.author.displayName}
         avatarUrl={ownAvatarUrl ?? null}
       />
-      <Text style={styles.textBlock}>
-        <Text style={styles.name}>{name}</Text>
-        <Text style={styles.gap}>{'  '}</Text>
-        <Text style={styles.body}>{message.body}</Text>
-      </Text>
+      <View style={styles.textWrap}>
+        <Text style={styles.textBlock}>
+          <Text style={styles.name}>{name}</Text>
+          {time ? (
+            <>
+              <Text style={styles.gap}>{'  '}</Text>
+              <Text style={styles.time}>{time}</Text>
+            </>
+          ) : null}
+          <Text style={styles.gap}>{'  '}</Text>
+          <Text style={styles.body}>{message.body}</Text>
+        </Text>
+        {failed ? (
+          <Pressable
+            onPress={() => onRetry?.(message.id)}
+            accessibilityRole="button"
+            accessibilityLabel="Retry sending this message"
+            hitSlop={6}
+          >
+            <Text style={styles.failedText}>Not sent — tap to retry</Text>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 });
@@ -55,11 +80,26 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: 5.5, // ≈11px rhythm between rows
   },
-  textBlock: {
+  rowPending: { opacity: 0.6 },
+  textWrap: {
     flex: 1,
     marginLeft: spacing.md,
+  },
+  textBlock: {
     fontSize: 14,
     lineHeight: 20,
+  },
+  time: {
+    fontSize: 12,
+    lineHeight: 20,
+    color: colors.textSecondary,
+  },
+  failedText: {
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.accent,
+    fontWeight: '600',
+    marginTop: 2,
   },
   name: {
     fontSize: 14,

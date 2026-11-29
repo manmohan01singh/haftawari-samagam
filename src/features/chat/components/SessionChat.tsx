@@ -188,29 +188,64 @@ export function SessionChat({
   // Inverted list: newest message first in data, rendered at the bottom.
   const invertedMessages = useMemo(() => chat.messages.slice().reverse(), [chat.messages]);
 
+  const chatUser = chat.user;
+  const retrySend = chat.retrySend;
   const renderItem = useCallback(
     ({ item }: { item: ChatMessageWithAuthor }) => (
       <ChatMessageRow
         message={item}
         ownAvatarUrl={
-          chat.user && item.user_id === chat.user.id ? (chat.user.avatarUrl ?? null) : null
+          chatUser && item.user_id === chatUser.id ? (chatUser.avatarUrl ?? null) : null
         }
+        onRetry={(id) => void retrySend(id)}
       />
     ),
-    [chat.user],
+    [chatUser, retrySend],
   );
   const keyExtractor = useCallback((item: ChatMessageWithAuthor) => item.id, []);
 
-  const handleSend = useCallback(async () => {
-    if (!draft.trim() || chat.sending) return;
-    const sent = await chat.send(draft);
-    if (sent) {
-      setDraft('');
-      // Keep the keyboard open and focus in the field so the sangat can
-      // send a follow-up without tapping back in (esp. mobile web,
-      // where submit would otherwise blur the input away).
-      inputRef.current?.focus();
+  // ── "New messages" pill (Phase 2) ────────────────────────────────
+  // The inverted list's offset 0 is the LATEST-message end. When the
+  // user has scrolled up into history and a new message lands, the
+  // list must not yank them down (maintainVisibleContentPosition
+  // already guarantees that) — instead a pill offers the jump.
+  const listRef = useRef<FlatList<ChatMessageWithAuthor>>(null);
+  const nearLatestRef = useRef(true);
+  const [showNewPill, setShowNewPill] = useState(false);
+  const newestIdRef = useRef<string | null>(null);
+  React.useEffect(() => {
+    const newest = chat.messages.length > 0 ? chat.messages[chat.messages.length - 1] : null;
+    if (!newest) return;
+    if (newestIdRef.current && newestIdRef.current !== newest.id && !nearLatestRef.current) {
+      setShowNewPill(true);
     }
+    newestIdRef.current = newest.id;
+  }, [chat.messages]);
+  const handleListScroll = useCallback(
+    (e: { nativeEvent: { contentOffset: { y: number } } }) => {
+      const near = e.nativeEvent.contentOffset.y < 80;
+      nearLatestRef.current = near;
+      if (near) setShowNewPill(false);
+    },
+    [],
+  );
+  const jumpToLatest = useCallback(() => {
+    setShowNewPill(false);
+    listRef.current?.scrollToOffset({ offset: 0, animated: true });
+  }, []);
+
+  const handleSend = useCallback(() => {
+    if (!draft.trim()) return;
+    // Optimistic (Phase 2): the row is already in the list the
+    // moment send() is called, so the draft clears immediately —
+    // a failed send stays in the list with tap-to-retry instead of
+    // living only in this box.
+    void chat.send(draft);
+    setDraft('');
+    // Keep the keyboard open and focus in the field so the sangat can
+    // send a follow-up without tapping back in (esp. mobile web,
+    // where submit would otherwise blur the input away).
+    inputRef.current?.focus();
   }, [chat, draft]);
 
   const canChat = Boolean(chat.user) && chat.hasJoined === true;
@@ -283,10 +318,13 @@ export function SessionChat({
           <Text style={styles.listErrorBanner}>{chat.listError}</Text>
         ) : null}
         <FlatList
+        ref={listRef}
         data={invertedMessages}
         inverted
         keyExtractor={keyExtractor}
         renderItem={renderItem}
+        onScroll={handleListScroll}
+        scrollEventThrottle={100}
         onEndReached={chat.hasMore ? chat.loadMore : undefined}
         onEndReachedThreshold={0.4}
         ListFooterComponent={
@@ -369,7 +407,20 @@ export function SessionChat({
       </View>
       </View>
 
-      <View style={styles.listArea}>{body}</View>
+      <View style={styles.listArea}>
+        {body}
+        {showNewPill && canChat ? (
+          <Pressable
+            style={styles.newPill}
+            onPress={jumpToLatest}
+            accessibilityRole="button"
+            accessibilityLabel="Jump to the newest messages"
+          >
+            <MaterialIcons name="arrow-downward" size={16} color={colors.subscribeText} />
+            <Text style={styles.newPillText}>New messages</Text>
+          </Pressable>
+        ) : null}
+      </View>
 
       {canChat ? (
         <>
@@ -386,7 +437,7 @@ export function SessionChat({
           </View>
           {chat.sendError ? (
             <Text style={styles.errorText} accessibilityRole="alert">
-              {chat.sendError} Your draft is kept below — tap Send to retry.
+              {chat.sendError}
             </Text>
           ) : null}
           <View style={styles.inputRow}>
@@ -414,23 +465,19 @@ export function SessionChat({
                 enterKeyHint="send"
               />
               <Pressable
-                onPress={() => void handleSend()}
-                disabled={!draft.trim() || chat.sending}
+                onPress={handleSend}
+                disabled={!draft.trim()}
                 accessibilityRole="button"
                 accessibilityLabel="Send message"
-                accessibilityState={{ disabled: !draft.trim() || chat.sending }}
+                accessibilityState={{ disabled: !draft.trim() }}
                 hitSlop={SMALL_ICON_HIT_SLOP}
                 style={!draft.trim() ? styles.sendDisabled : undefined}
               >
-                {chat.sending ? (
-                  <ActivityIndicator size="small" color={colors.accent} />
-                ) : (
-                  <MaterialIcons
-                    name="send"
-                    size={22}
-                    color={draft.trim() ? colors.accent : colors.textSecondary}
-                  />
-                )}
+                <MaterialIcons
+                  name="send"
+                  size={22}
+                  color={draft.trim() ? colors.accent : colors.textSecondary}
+                />
               </Pressable>
             </View>
           </View>
@@ -498,6 +545,27 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   listArea: {
     flex: 1,
     minHeight: 0,
+  },
+  newPill: {
+    position: 'absolute',
+    bottom: spacing.sm,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    backgroundColor: colors.subscribeBackground,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    shadowColor: '#000',
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  newPillText: {
+    ...typography.chip,
+    color: colors.subscribeText,
   },
   messageList: { flex: 1 },
   listErrorBanner: {

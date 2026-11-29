@@ -70,8 +70,15 @@ export interface UseSessionChatResult {
   listError: string | null;
   sending: boolean;
   sendError: string | null;
-  /** Resolves true when the message was stored; false keeps the draft. */
+  /**
+   * Optimistic send (Phase 2): the message appears in the list
+   * immediately as a 'pending' row; resolves true when it was
+   * stored. On failure the row stays, marked 'failed', and
+   * retrySend can resend it — the draft is never the only copy.
+   */
   send: (body: string) => Promise<boolean>;
+  /** Resend one failed optimistic row by its (temporary) id. */
+  retrySend: (messageId: string) => Promise<boolean>;
 }
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -446,26 +453,94 @@ export function useSessionChat(
       .finally(() => setLoadingMore(false));
   }, [canRead, loadingMore, sessionId, pageSize, resolveAuthors]);
 
-  // ── Send ───────────────────────────────────────────────────────────
-  const send = useCallback(
-    async (body: string): Promise<boolean> => {
-      if (!user || hasJoined !== true || sending) return false;
-      const trimmed = body.trim();
-      if (!trimmed) return false;
-      setSending(true);
-      setSendError(null);
+  // ── Send (optimistic, Phase 2) ─────────────────────────────────────
+  // The row appears the moment Send is tapped — a slow network must
+  // never make the sangat wonder whether their message went. The
+  // temp row carries a 'pending' delivery flag; the stored row
+  // replaces it on success (the Realtime echo merges by real id, so
+  // whichever arrives first, there is exactly one copy); on failure
+  // the row stays as 'failed' with tap-to-retry.
+  const [deliveryById, setDeliveryById] = useState<
+    Record<string, 'pending' | 'failed'>
+  >({});
+  const tempCounterRef = useRef(0);
+  const inFlightRef = useRef(0);
+
+  const removeMessage = useCallback((id: string) => {
+    setHistory((prev) => ({
+      ...prev,
+      messages: prev.messages.filter((m) => m.id !== id),
+    }));
+  }, []);
+
+  const setDelivery = useCallback((id: string, state: 'pending' | 'failed' | null) => {
+    setDeliveryById((prev) => {
+      if (state === null) {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      }
+      return { ...prev, [id]: state };
+    });
+  }, []);
+
+  const deliver = useCallback(
+    async (tempId: string, body: string): Promise<boolean> => {
+      if (!user) return false;
+      inFlightRef.current += 1;
+      setSending(inFlightRef.current > 0);
       try {
-        const stored = await chatService.sendMessageReturning(sessionId, user.id, trimmed);
+        const stored = await chatService.sendMessageReturning(sessionId, user.id, body);
+        removeMessage(tempId);
+        setDelivery(tempId, null);
         mergeMessage(stored);
         return true;
       } catch {
-        setSendError('Your message could not be sent. Please try again.');
+        setDelivery(tempId, 'failed');
+        setSendError('A message could not be sent — tap it in the list to retry.');
         return false;
       } finally {
-        setSending(false);
+        inFlightRef.current -= 1;
+        setSending(inFlightRef.current > 0);
       }
     },
-    [user, hasJoined, sending, sessionId, mergeMessage],
+    [user, sessionId, mergeMessage, removeMessage, setDelivery],
+  );
+
+  const send = useCallback(
+    async (body: string): Promise<boolean> => {
+      if (!user || hasJoined !== true) return false;
+      const trimmed = body.trim();
+      if (!trimmed) return false;
+      setSendError(null);
+      tempCounterRef.current += 1;
+      const tempId = `pending:${Date.now()}:${tempCounterRef.current}`;
+      const temp: ChatMessage = {
+        id: tempId,
+        session_id: sessionId,
+        user_id: user.id,
+        body: trimmed,
+        is_removed: false,
+        created_at: new Date().toISOString(),
+      };
+      setDelivery(tempId, 'pending');
+      mergeMessage(temp);
+      return deliver(tempId, trimmed);
+    },
+    [user, hasJoined, sessionId, mergeMessage, deliver, setDelivery],
+  );
+
+  const retrySend = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      if (!user || hasJoined !== true) return false;
+      const temp = historyRef.current.messages.find((m) => m.id === messageId);
+      if (!temp) return false;
+      setSendError(null);
+      setDelivery(messageId, 'pending');
+      return deliver(messageId, temp.body);
+    },
+    [user, hasJoined, deliver, setDelivery],
   );
 
   // ── Attach authors (profile read > host map > own name > unknown) ─
@@ -479,9 +554,10 @@ export function useSessionChat(
             options.authorNames?.[message.user_id] ??
             (user && message.user_id === user.id ? user.displayName : null),
         };
-        return { ...message, author };
+        const delivery = deliveryById[message.id];
+        return delivery ? { ...message, author, delivery } : { ...message, author };
       }),
-    [rawMessages, authors, options.authorNames, user],
+    [rawMessages, authors, options.authorNames, user, deliveryById],
   );
 
   return {
@@ -499,5 +575,6 @@ export function useSessionChat(
     sending,
     sendError,
     send,
+    retrySend,
   };
 }

@@ -7,10 +7,13 @@ import {
   Text,
   TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 
 import { spacing, typography, useTheme, type ThemeColors } from '../../../theme';
+import { formatChatTime } from '../../../lib/format';
 import {
   fetchVideoChatMessages,
   isVideoChatUnavailable,
@@ -25,6 +28,9 @@ interface Props {
   onSignIn: () => void;
 }
 
+/** A server row, or the sender's own optimistic row (Phase 2). */
+type LocalMessage = VideoChatMessage & { delivery?: 'pending' | 'failed' };
+
 /**
  * Live chat card for a YouTube LIVE broadcast on the Watch page
  * (fault 42). Session chat covers the app's own Samagam Sessions;
@@ -34,17 +40,26 @@ interface Props {
  * Until 0008 is applied the card renders NOTHING (the service
  * detects the missing table) — the comments section below remains
  * the conversation surface, and no fake chat is ever shown.
+ *
+ * Phase 2 behaviour: every message shows the time it was made; the
+ * sender's message appears instantly (optimistic) and a failed one
+ * stays with tap-to-retry; the list only follows new messages when
+ * the reader is already at the bottom — otherwise a "New messages"
+ * pill offers the jump instead of yanking the scroll.
  */
 export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
   const { colors } = useTheme();
   const styles = React.useMemo(() => createStyles(colors), [colors]);
   const [messages, setMessages] = useState<VideoChatMessage[]>([]);
+  const [temps, setTemps] = useState<LocalMessage[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'hidden' | 'error'>('loading');
   const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const countRef = useRef(0);
+  const atBottomRef = useRef(true);
+  const [showNewPill, setShowNewPill] = useState(false);
+  const tempCounterRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -53,6 +68,15 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
         const rows = await fetchVideoChatMessages(youtubeVideoId);
         if (active) {
           setMessages(rows);
+          // A temp whose real row has landed (the sender's own
+          // refetch after the insert, or the realtime echo) is
+          // dropped — the server copy takes its place, never both.
+          setTemps((prev) =>
+            prev.filter(
+              (t) =>
+                !rows.some((r) => r.userId === t.userId && r.body === t.body),
+            ),
+          );
           setState('ready');
         }
       } catch (e) {
@@ -71,30 +95,106 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
 
   const load = useCallback(() => setReloadKey((k) => k + 1), []);
 
-  // Keep the newest message in view as the chat grows.
+  const totalCount = messages.length + temps.length;
+
+  // Follow new messages ONLY when the reader is at the bottom;
+  // otherwise offer the pill — never yank the scroll (Phase 2).
   useEffect(() => {
-    if (messages.length > countRef.current) {
-      countRef.current = messages.length;
-      requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+    if (totalCount > countRef.current) {
+      if (atBottomRef.current) {
+        requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: true }));
+      } else if (countRef.current > 0) {
+        setShowNewPill(true);
+      }
     }
-  }, [messages]);
+    countRef.current = totalCount;
+  }, [totalCount]);
+
+  const handleScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distance = contentSize.height - layoutMeasurement.height - contentOffset.y;
+    const atBottom = distance < 60;
+    atBottomRef.current = atBottom;
+    if (atBottom) setShowNewPill(false);
+  }, []);
+
+  const jumpToLatest = useCallback(() => {
+    setShowNewPill(false);
+    atBottomRef.current = true;
+    scrollRef.current?.scrollToEnd({ animated: true });
+  }, []);
 
   if (state === 'hidden') return null;
 
-  const send = async () => {
-    const body = draft.trim();
-    if (!body || !user || sending) return;
-    setSending(true);
+  const deliver = async (tempId: string, body: string) => {
+    if (!user) return;
     try {
-      await postVideoChatMessage(youtubeVideoId, user.id, body);
-      setDraft('');
-      load();
+      const stored = await postVideoChatMessage(youtubeVideoId, user.id, body);
+      setTemps((prev) => prev.filter((t) => t.id !== tempId));
+      setMessages((prev) =>
+        prev.some((m) => m.id === stored.id) ? prev : [...prev, stored],
+      );
     } catch {
-      // The message stays in the box so the user can retry — never
-      // pretend a failed send went through.
-    } finally {
-      setSending(false);
+      setTemps((prev) =>
+        prev.map((t) => (t.id === tempId ? { ...t, delivery: 'failed' as const } : t)),
+      );
     }
+  };
+
+  const send = () => {
+    const body = draft.trim();
+    if (!body || !user) return;
+    tempCounterRef.current += 1;
+    const tempId = `pending:${Date.now()}:${tempCounterRef.current}`;
+    const temp: LocalMessage = {
+      id: tempId,
+      userId: user.id,
+      authorName: user.displayName,
+      body,
+      createdAt: new Date().toISOString(),
+      delivery: 'pending',
+    };
+    setTemps((prev) => [...prev, temp]);
+    setDraft('');
+    atBottomRef.current = true;
+    void deliver(tempId, body);
+  };
+
+  const retryTemp = (temp: LocalMessage) => {
+    setTemps((prev) =>
+      prev.map((t) => (t.id === temp.id ? { ...t, delivery: 'pending' as const } : t)),
+    );
+    void deliver(temp.id, temp.body);
+  };
+
+  const renderRow = (m: LocalMessage) => {
+    const time = formatChatTime(m.createdAt);
+    const row = (
+      <Text style={styles.msgText}>
+        <Text style={styles.msgAuthor}>{m.authorName ?? 'Sangat member'} </Text>
+        {time ? <Text style={styles.msgTime}>{time} </Text> : null}
+        {m.body}
+      </Text>
+    );
+    if (m.delivery === 'failed') {
+      return (
+        <Pressable
+          key={m.id}
+          style={styles.msgRow}
+          onPress={() => retryTemp(m)}
+          accessibilityRole="button"
+          accessibilityLabel="Retry sending this message"
+        >
+          {row}
+          <Text style={styles.failedText}>Not sent — tap to retry</Text>
+        </Pressable>
+      );
+    }
+    return (
+      <View key={m.id} style={[styles.msgRow, m.delivery === 'pending' ? styles.msgPending : null]}>
+        {row}
+      </View>
+    );
   };
 
   return (
@@ -117,25 +217,36 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
         </View>
       ) : (
         <>
-          <ScrollView
-            ref={scrollRef}
-            style={styles.list}
-            contentContainerStyle={styles.listContent}
-            nestedScrollEnabled
-          >
-            {messages.length === 0 ? (
-              <Text style={styles.muted}>No messages yet — the sangat is listening.</Text>
-            ) : (
-              messages.map((m) => (
-                <View key={m.id} style={styles.msgRow}>
-                  <Text style={styles.msgText}>
-                    <Text style={styles.msgAuthor}>{m.authorName ?? 'Sangat member'} </Text>
-                    {m.body}
-                  </Text>
-                </View>
-              ))
-            )}
-          </ScrollView>
+          <View>
+            <ScrollView
+              ref={scrollRef}
+              style={styles.list}
+              contentContainerStyle={styles.listContent}
+              nestedScrollEnabled
+              onScroll={handleScroll}
+              scrollEventThrottle={100}
+            >
+              {messages.length === 0 && temps.length === 0 ? (
+                <Text style={styles.muted}>No messages yet — the sangat is listening.</Text>
+              ) : (
+                <>
+                  {messages.map((m) => renderRow(m))}
+                  {temps.map((m) => renderRow(m))}
+                </>
+              )}
+            </ScrollView>
+            {showNewPill ? (
+              <Pressable
+                style={styles.newPill}
+                onPress={jumpToLatest}
+                accessibilityRole="button"
+                accessibilityLabel="Jump to the newest messages"
+              >
+                <MaterialIcons name="arrow-downward" size={14} color={colors.subscribeText} />
+                <Text style={styles.newPillText}>New messages</Text>
+              </Pressable>
+            ) : null}
+          </View>
           {user ? (
             <View style={styles.inputRow}>
               <TextInput
@@ -146,11 +257,11 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn }: Props) {
                 placeholderTextColor={colors.textSecondary}
                 maxLength={500}
                 returnKeyType="send"
-                onSubmitEditing={() => void send()}
+                onSubmitEditing={send}
               />
               <Pressable
-                onPress={() => void send()}
-                disabled={sending || draft.trim().length === 0}
+                onPress={send}
+                disabled={draft.trim().length === 0}
                 accessibilityRole="button"
                 accessibilityLabel="Send message"
                 hitSlop={8}
@@ -197,8 +308,34 @@ const createStyles = (colors: ThemeColors) =>
     list: { maxHeight: 240, marginTop: spacing.sm },
     listContent: { gap: spacing.xs, paddingVertical: spacing.xs },
     msgRow: { paddingVertical: 2 },
+    msgPending: { opacity: 0.6 },
     msgText: { ...typography.body, color: colors.text },
     msgAuthor: { fontWeight: '700', color: colors.textSecondary },
+    msgTime: { ...typography.metadata, color: colors.textSecondary },
+    failedText: {
+      ...typography.metadata,
+      color: colors.accent,
+      fontWeight: '600',
+      marginTop: 1,
+    },
+    newPill: {
+      position: 'absolute',
+      bottom: spacing.xs,
+      alignSelf: 'center',
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+      backgroundColor: colors.subscribeBackground,
+      borderRadius: 999,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      shadowColor: '#000',
+      shadowOpacity: 0.25,
+      shadowRadius: 6,
+      shadowOffset: { width: 0, height: 2 },
+      elevation: 4,
+    },
+    newPillText: { ...typography.chip, color: colors.subscribeText },
     inputRow: {
       flexDirection: 'row',
       alignItems: 'center',

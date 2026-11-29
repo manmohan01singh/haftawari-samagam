@@ -31,4 +31,11 @@ export interface ChatAuthor {
 /** A chat message together with its (possibly unresolved) author. */
 export interface ChatMessageWithAuthor extends ChatMessage {
   author: ChatAuthor;
+  /**
+   * Client-side delivery state for the sender's own optimistic rows
+   * (Phase 2): 'pending' renders dimmed while the insert is in
+   * flight, 'failed' stays in the list with a tap-to-retry
+   * affordance. Absent/'sent' = a stored server row.
+   */
+  delivery?: 'sent' | 'pending' | 'failed';
 }

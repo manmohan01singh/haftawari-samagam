@@ -3,6 +3,22 @@
  * real backend/API response — these helpers never invent numbers.
  */
 
+/**
+ * Wall-clock time of day for chat/comment rows ("4:12 PM"), in the
+ * viewer's own timezone — the user asked that every live-chat
+ * message show WHEN it was made (Phase 2, 29 Nov 2026). Returns ''
+ * for an unparseable timestamp so the row simply omits it.
+ */
+export function formatChatTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  let hours = date.getHours();
+  const minutes = date.getMinutes().toString().padStart(2, '0');
+  const meridiem = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 === 0 ? 12 : hours % 12;
+  return `${hours}:${minutes} ${meridiem}`;
+}
+
 /** Parse an ISO-8601 duration ("PT3H35S") to seconds; null if unparsable. */
 export function parseIso8601Duration(iso: string): number | null {
   const match = /^P(?:\d+Y)?(?:\d+M)?(?:\d+D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(iso);
