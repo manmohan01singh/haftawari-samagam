@@ -590,7 +590,7 @@ export function HomeScreen({ navigation }: Props) {
       // their place, so keep pulling (bounded) before settling
       // instead of flashing "No videos match" over a live hunt.
       let extraPulls = 0;
-      while (first.items.length === 0 && !first.exhausted && extraPulls < 3) {
+      while (first.items.length === 0 && !first.exhausted && extraPulls < 5) {
         extraPulls++;
         const more = await pager.next(PAGE_SIZE);
         first = { items: more.items, exhausted: more.exhausted, endOfReachable: more.endOfReachable };

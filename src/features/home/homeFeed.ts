@@ -86,7 +86,7 @@ export const HOME_CHIPS = [
   'Kirtan',
   'Sakhi',
   'Haadbiti',
-  'Path',
+  'Paath',
   'Amritvela',
   'Sakhiyan',
   'Bhai Gursharan Singh Ji',
@@ -110,10 +110,10 @@ export type HomeChip = (typeof HOME_CHIPS)[number];
  * are first-class keywords now.
  */
 const TOPIC_KEYWORDS: Record<string, string[]> = {
-  Simran: ['simran', 'ਸਿਮਰਨ'],
-  Katha: ['katha', 'ਕਥਾ'],
-  Kirtan: ['kirtan', 'keertan', 'ਕੀਰਤਨ'],
-  Sakhi: ['sakhi', 'saakhi', 'ਸਾਖੀ'],
+  Simran: ['simran', 'ਸਿਮਰਨ', 'sadhna', 'ਸਾਧਨਾ'],
+  Katha: ['katha', 'ਕਥਾ', 'vichar', 'vichaar', 'ਵਿਚਾਰ'],
+  Kirtan: ['kirtan', 'keertan', 'ਕੀਰਤਨ', 'shabad', 'ਸ਼ਬਦ'],
+  Sakhi: ['sakhi', 'saakhi', 'ਸਾਖੀ', 'prasang', 'ਪ੍ਰਸੰਗ'],
   Haadbiti: [
     'haadbiti',
     'hadbiti',
@@ -126,7 +126,26 @@ const TOPIC_KEYWORDS: Record<string, string[]> = {
     'ਹੱਦ ਬੀਤੀ',
     'ਹਾਦ ਬੀਤੀ',
   ],
-  Path: ['path', 'paath', 'ਪਾਠ'],
+  Paath: [
+    'path',
+    'paath',
+    'ਪਾਠ',
+    'nitnem',
+    'ਨਿਤਨੇਮ',
+    'japji',
+    'ਜਪੁਜੀ',
+    'jaap sahib',
+    'rehras',
+    'ਰਹਿਰਾਸ',
+    'sukhmani',
+    'ਸੁਖਮਨੀ',
+    'asa di vaar',
+    'asa di var',
+    'anand sahib',
+    'chaupai',
+    'hukamnama',
+    'ਹੁਕਮਨਾਮਾ',
+  ],
 };
 
 const AMRITVELA_HANDLES = new Set(['@amritvelatrustlive', '@amritvelatrust']);
@@ -193,26 +212,20 @@ export function resolveChipFilter(
 }
 
 function matchesTopic(title: string, keywords: string[]): boolean {
+  // Multi-membership (Round 2 / Part D-N3, user order): a video may
+  // belong to EVERY chip whose vocabulary its title carries. The
+  // round-4 first-topic-wins rule (a title counted only for the
+  // topic whose keyword appeared earliest) starved the chips —
+  // combined with how sparsely the channels use topic words at all
+  // (most kirtan uploads are titled by shabad line or programme
+  // name), a live sweep found the Kirtan chip holding ONE card.
+  // The user prioritised every chip landing on real content, so
+  // membership is now a plain any-keyword match, and the keyword
+  // sets carry the vocabulary the channels actually title with
+  // (Simran Sadhna, Gurbani Vichar, Shabad Kirtan, Sakhi Prasang,
+  // and for Paath the Nitnem banis + the daily Hukamnama readings).
   const haystack = title.toLowerCase();
-  let mine = Infinity;
-  for (const k of keywords) {
-    const i = haystack.indexOf(k);
-    if (i !== -1 && i < mine) mine = i;
-  }
-  if (mine === Infinity) return false;
-  // First-topic-wins (fix round 4, Chat 2 #9): a title that LEADS
-  // with another topic's keyword belongs to that topic's chip even
-  // when this chip's keyword appears later in the title — "Sakhi …
-  // Kirtan" is a Sakhi video that also mentions kirtan, and the
-  // Kirtan chip showing it read as "chips don't filter".
-  for (const kws of Object.values(TOPIC_KEYWORDS)) {
-    if (kws === keywords) continue;
-    for (const k of kws) {
-      const i = haystack.indexOf(k);
-      if (i !== -1 && i < mine) return false;
-    }
-  }
-  return true;
+  return keywords.some((k) => haystack.includes(k));
 }
 
 /**
