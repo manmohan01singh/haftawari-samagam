@@ -1,6 +1,7 @@
 import { RequireAuthSheet } from '../../components/common/RequireAuthSheet';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   FlatList,
   Modal,
@@ -18,6 +19,10 @@ import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 
 import { YouTubePlayer, type YouTubePlayerHandle } from '../../components/video/YouTubePlayer';
 import { fetchShorts, type ShortItem } from '../../features/shorts/shortsFeed';
+import {
+  getWatchedShortsSnapshot,
+  markShortWatched,
+} from '../../features/shorts/watchedShorts';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { useDockInset } from '../../features/playback/useDockInset';
 import { useCurrentChatUser } from '../../features/chat/useSessionChat';
@@ -72,6 +77,21 @@ function ShortRail({ item, onOpenFull, onSignIn, onRequireAuth, registerLike }: 
   // Shorts parity): a double tap LIKES — it never unlikes — and a
   // guest gets the same sign-in ask as the rail's Like button.
   const { likedByMe, toggleLike } = engagement;
+  // Sheet geometry lock (stability pass, 29 Nov 2026 — same rule
+  // as the Watch host): while this comments sheet is open, its
+  // backdrop keeps the window height captured at open, so the
+  // sheet's frame cannot ride Chrome's live window height when
+  // the keyboard opens or the URL bar moves mid-scroll.
+  const { height: railWindowHeight } = useWindowDimensions();
+  const [sheetLockH, setSheetLockH] = useState<number | null>(null);
+  const [sheetLockKey, setSheetLockKey] = useState(false);
+  if (commentsOpen !== sheetLockKey) {
+    // Render-phase adjustment (the PlaybackHost pattern):
+    // capture in the presenting render; keyboard-driven height
+    // changes while open never re-capture.
+    setSheetLockKey(commentsOpen);
+    setSheetLockH(commentsOpen ? railWindowHeight : null);
+  }
   useEffect(() => {
     registerLike(() => {
       if (!user) {
@@ -160,7 +180,9 @@ function ShortRail({ item, onOpenFull, onSignIn, onRequireAuth, registerLike }: 
         transparent
         onRequestClose={() => setCommentsOpen(false)}
       >
-        <View style={styles.sheetBackdrop}>
+        <View
+          style={[styles.sheetBackdrop, sheetLockH ? { height: sheetLockH } : null]}
+        >
           <Pressable
             style={styles.sheetBackdropTap}
             onPress={() => setCommentsOpen(false)}
@@ -273,12 +295,36 @@ function ShortsLoadingSkeleton() {
   return (
     <Animated.View style={{ flex: 1, opacity: pulse }} pointerEvents="none">
       <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: block, opacity: 0.35 }} />
+      {/* A loading state must READ as one (black-screen fix, 29
+          Nov 2026): the tint blocks alone composited to ~6% white
+          — effectively invisible — and the meta lines sat at the
+          very bottom, underneath the bottom nav / mini dock, so a
+          slow pool load showed as a bare black screen with two
+          grey circles. A centred spinner + label now carries the
+          state honestly while the skeleton mirrors the page. */}
+      <View
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: spacing.md,
+        }}
+      >
+        <ActivityIndicator color="#FFFFFF" size="large" />
+        <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 14, fontWeight: '600' }}>
+          Loading Shorts…
+        </Text>
+      </View>
       <View style={{ position: 'absolute', right: spacing.md, bottom: 96, alignItems: 'center', gap: spacing.lg }}>
         {[0, 1, 2].map((i) => (
           <View key={i} style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: block }} />
         ))}
       </View>
-      <View style={{ position: 'absolute', left: spacing.md, right: 84, bottom: spacing.xl }}>
+      <View style={{ position: 'absolute', left: spacing.md, right: 84, bottom: 110 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm }}>
           <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: block }} />
           <View style={{ width: 110, height: 14, borderRadius: 4, backgroundColor: block }} />
@@ -288,6 +334,31 @@ function ShortsLoadingSkeleton() {
       </View>
     </Animated.View>
   );
+}
+
+/** Append the deepened pool's NEW items after the partial pool
+ *  already on screen (two-phase fetch in shortsFeed): the order
+ *  on screen — and the slide being watched — never moves; new
+ *  items join unseen-first, then watched least-recently-watched
+ *  first, by the same snapshot the feed was ordered with. */
+function mergePoolAppend(
+  current: ShortItem[] | null,
+  full: ShortItem[],
+  watchedSnap: ReadonlyMap<string, number>,
+): ShortItem[] {
+  if (!current || current.length === 0) return full;
+  const have = new Set(current.map((it) => it.meta.youtubeVideoId));
+  const extra = full.filter((it) => !have.has(it.meta.youtubeVideoId));
+  if (extra.length === 0) return current;
+  const unseen = extra.filter((it) => !watchedSnap.has(it.meta.youtubeVideoId));
+  const seen = extra
+    .filter((it) => watchedSnap.has(it.meta.youtubeVideoId))
+    .sort(
+      (a, b) =>
+        (watchedSnap.get(a.meta.youtubeVideoId) ?? 0) -
+        (watchedSnap.get(b.meta.youtubeVideoId) ?? 0),
+    );
+  return [...current, ...unseen, ...seen];
 }
 
 export function ShortsScreen({ navigation }: Props) {
@@ -300,6 +371,12 @@ export function ShortsScreen({ navigation }: Props) {
   const { width: windowWidth } = useWindowDimensions();
 
   const [pool, setPool] = useState<ShortItem[] | null>(null);
+  // Watched-Shorts ordering snapshot (user order, 29 Nov 2026):
+  // taken when a pool load starts; the pool on screen is ordered
+  // unseen-first by THIS snapshot, so marks made while watching
+  // never reshuffle the list under the viewer — they take effect
+  // on the next open, like YouTube's feed.
+  const [orderWatched, setOrderWatched] = useState<ReadonlyMap<string, number> | null>(null);
   const [failed, setFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [cycles, setCycles] = useState(1);
@@ -323,8 +400,32 @@ export function ShortsScreen({ navigation }: Props) {
   const soundOnRef = useRef(false);
   const [playingIndex, setPlayingIndex] = useState(-1);
 
-  const items = useMemo(() => {
+  // UNSEEN FIRST (user order, 29 Nov 2026): order the pool by
+  // the load-time watched snapshot — every unseen Short (keeping
+  // the pool's channel-mixed order) before any watched one;
+  // watched Shorts follow least-recently-watched first, so when
+  // the whole pool has been seen the feed recycles from the
+  // stalest instead of ever ending. Opening Shorts therefore
+  // starts on an unseen Short whenever one exists.
+  const orderedPool = useMemo(() => {
     if (!pool) return null;
+    const snap = orderWatched;
+    if (!snap || snap.size === 0) return pool;
+    const unseen: ShortItem[] = [];
+    const seen: ShortItem[] = [];
+    for (const it of pool) {
+      (snap.has(it.meta.youtubeVideoId) ? seen : unseen).push(it);
+    }
+    if (seen.length === 0) return pool;
+    seen.sort(
+      (a, b) => (snap.get(a.meta.youtubeVideoId) ?? 0) - (snap.get(b.meta.youtubeVideoId) ?? 0),
+    );
+    return [...unseen, ...seen];
+  }, [pool, orderWatched]);
+
+  const items = useMemo(() => {
+    if (!orderedPool) return null;
+    const pool = orderedPool;
     const out: { item: ShortItem; key: string }[] = [];
     for (let c = 0; c < cycles; c++) {
       // Rotate each cycle's start (audit P2, 28 Nov 2026): repeating
@@ -338,10 +439,20 @@ export function ShortsScreen({ navigation }: Props) {
       for (const item of rotated) out.push({ item, key: `${c}:${item.meta.youtubeVideoId}` });
     }
     return out;
-  }, [pool, cycles]);
+  }, [orderedPool, cycles]);
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
+  // Mark watched (user order, 29 Nov 2026): a Short counts as
+  // watched when it becomes the slide actually on screen — this
+  // follows the same activeIndex the viewability signal drives,
+  // never a slide that merely rendered in the pool. The write
+  // goes to the persisted set only; the on-screen order was
+  // fixed by the load-time snapshot and never moves.
+  useEffect(() => {
+    const entry = itemsRef.current?.[activeIndex];
+    if (entry) markShortWatched(entry.item.meta.youtubeVideoId);
+  }, [activeIndex, items]);
 
   const playerRefs = useRef(new Map<number, YouTubePlayerHandle>());
   const listRef = useRef<FlatList>(null);
@@ -361,11 +472,23 @@ export function ShortsScreen({ navigation }: Props) {
 
   useEffect(() => {
     let active = true;
+    // One watched snapshot per load: the partial pool, the
+    // deepened pool's append order and the on-screen ordering
+    // all read the same map, taken before the fetch starts.
+    const watchedSnap = getWatchedShortsSnapshot();
     void (async () => {
       try {
-        const shorts = await fetchShorts();
+        const shorts = await fetchShorts(150, (partial) => {
+          // First-page pool: render as soon as it lands instead
+          // of waiting for the full five-page sweep (the wait
+          // was the black-screen complaint — see shortsFeed).
+          if (!active || partial.length === 0) return;
+          setOrderWatched(watchedSnap);
+          setPool((prev) => prev ?? partial);
+        });
         if (active) {
-          setPool(shorts);
+          setOrderWatched(watchedSnap);
+          setPool((prev) => mergePoolAppend(prev, shorts, watchedSnap));
           setFailed(false);
         }
       } catch {

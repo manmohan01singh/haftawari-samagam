@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Animated,
   FlatList,
   KeyboardAvoidingView,
-  PanResponder,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -73,11 +72,6 @@ export interface VideoCommentsSheetProps {
 }
 
 const MAX_COMMENT_LENGTH = 1000;
-
-// The sheet root needs an animated transform (drag-to-dismiss) —
-// KeyboardAvoidingView's own style typing rejects Animated values,
-// so wrap it once (same pattern as SessionChat).
-const AnimatedKeyboardAvoidingView = Animated.createAnimatedComponent(KeyboardAvoidingView);
 
 /** One comment row: avatar, name + relative time, body; own rows get a delete affordance. */
 const VideoCommentRow = React.memo(function VideoCommentRow({
@@ -186,29 +180,75 @@ export function VideoCommentsSheet({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const isPanel = variant === 'livePanel';
   const { height: windowHeight } = useWindowDimensions();
-  // HEIGHT — HALF SCREEN, FIXED (user order, 29 Nov 2026: the
-  // comments popup "full screen te na jave, hun half nalo vadd ho
-  // reha hai" — it was 85%). The height is captured ONCE when the
-  // sheet mounts (the hosts mount it on open) at the token ratio
-  // and never recomputed while it is open: the keyboard opening,
-  // typing, posting and realtime arrivals must not resize, jump or
-  // shift the sheet ("stable hon comment krna"). The keyboard's
-  // room comes out of the LIST area instead — KeyboardAvoidingView
-  // below uses behavior="padding", which pads INSIDE this fixed
-  // height, so the composer stays pinned and visible above the
-  // keyboard while the list shrinks; the sheet neither grows past
-  // the cap nor collapses.
-  const [sheetHeight] = useState(() =>
-    Math.round(windowHeight * nativeApp.watchSheet.commentsHeightRatio),
-  );
-  // Drag-to-dismiss within the cap: drag the handle/header region
-  // down past the snap threshold to close; a shorter drag springs
-  // back. Move-based claiming (like SessionChat) so taps on the
-  // close × still land, and the list scrolls independently. The
-  // Animated.Value is held in state, not a ref: this repo's hooks
-  // lint bars ref reads during render (the AvatarPickerSheet
-  // pattern), and the value is read during render for the style.
-  const [dragY] = useState(() => new Animated.Value(0));
+  // GEOMETRY — HALF SCREEN, LOCKED AT OPEN (user orders, 29 Nov
+  // 2026: the comments popup stays half screen — it was 85% — and
+  // "stable hon comment krna": no resize, jump or shift while
+  // open). The sheet height AND the window height it was derived
+  // from are captured ONCE when the sheet mounts (the hosts mount
+  // it on open) and never recomputed: Chrome mutates the live
+  // window height both when its URL bar shows/hides DURING a
+  // scroll and when the keyboard opens, and everything in this
+  // sheet's world that kept reading the live window (the host
+  // backdrop, the page behind, this frame) reflowed with it —
+  // the list lost scroll range mid-gesture ("pura comment uper
+  // tk nhi ja reha, mid tk ruk janda") and the whole page moved
+  // with the keyboard ("page pura na hille"). The hosts now lock
+  // their backdrop (and Watch locks its page) at open too; this
+  // component locks its own frame and takes the keyboard's room
+  // out of the LIST area only (see kbInset below).
+  const [sheetGeom] = useState(() => ({
+    height: Math.round(windowHeight * nativeApp.watchSheet.commentsHeightRatio),
+    windowHeight,
+  }));
+  const sheetHeight = sheetGeom.height;
+  // NO drag-to-dismiss any more (removed in the stability pass,
+  // 29 Nov 2026): the PanResponder claimed downward moves on the
+  // header and wrote an animated translateY onto the sheet root —
+  // a transformed ancestor over the list's scroll container, with
+  // a spring that could fire while the reader was scrolling. The
+  // sheet now never translates: it closes via the header ✕ and
+  // the hosts' backdrop tap, exactly like before otherwise.
+  //
+  // WEB KEYBOARD INSET: react-native-web's KeyboardAvoidingView
+  // is a no-op (its onKeyboardChange is an empty function — the
+  // v63 "padding inside the fixed height" never engaged on the
+  // PWA, so the keyboard was accommodated ONLY by the window
+  // itself shrinking, which is what moved the page). On web the
+  // sheet therefore measures the keyboard itself from
+  // visualViewport while its input is focused — the visual
+  // viewport's bottom edge is where the keyboard's top edge sits
+  // — and applies the gap as bottom padding INSIDE this locked
+  // frame: the composer rides directly above the keyboard, the
+  // list area shrinks to fit, and neither the frame nor the page
+  // behind moves. On native, KeyboardAvoidingView (below) does
+  // the same job for real, so the inset stays 0 there.
+  const isWeb = Platform.OS === 'web';
+  const [inputFocused, setInputFocused] = useState(false);
+  const [rawKbInset, setRawKbInset] = useState(0);
+  useEffect(() => {
+    if (!isWeb || isPanel || !inputFocused) return;
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv) return;
+    const update = () => {
+      const inset = Math.round(sheetGeom.windowHeight - vv.height - vv.offsetTop);
+      setRawKbInset(Math.max(0, inset));
+    };
+    // One deferred measure (the keyboard may already be up when
+    // focus lands) + the live events; state is only ever written
+    // from these callbacks, never synchronously from the effect.
+    const raf = requestAnimationFrame(update);
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    return () => {
+      cancelAnimationFrame(raf);
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+    };
+  }, [isWeb, isPanel, inputFocused, sheetGeom]);
+  // The inset applies only while the sheet's own input holds
+  // focus — derived at render, so blur releases it in the same
+  // frame without an effect having to reset state.
+  const kbInset = isWeb && !isPanel && inputFocused ? rawKbInset : 0;
   // The comment a row's Delete has named for deletion, or null.
   // While set, a confirm bar is pinned above the list (rendered
   // below the header) — it never scrolls with the list, so the
@@ -224,37 +264,6 @@ export function VideoCommentsSheet({
     setPendingDelete(null);
     onClose?.();
   }, [onClose]);
-  const dragResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponder: (_evt, gesture) => gesture.dy > 4,
-        onPanResponderMove: (_evt, gesture) => {
-          dragY.setValue(Math.max(0, gesture.dy));
-        },
-        onPanResponderRelease: (_evt, gesture) => {
-          if (gesture.dy > nativeApp.chatSheet.dragSnapThreshold) {
-            dragY.setValue(0);
-            handleClose();
-          } else {
-            Animated.spring(dragY, {
-              toValue: 0,
-              damping: 26,
-              stiffness: 260,
-              useNativeDriver: false,
-            }).start();
-          }
-        },
-        onPanResponderTerminate: () => {
-          Animated.spring(dragY, {
-            toValue: 0,
-            damping: 26,
-            stiffness: 260,
-            useNativeDriver: false,
-          }).start();
-        },
-      }),
-    [dragY, handleClose],
-  );
   const [draft, setDraft] = useState('');
   const inputRef = useRef<React.ElementRef<typeof TextInput>>(null);
   const {
@@ -484,24 +493,13 @@ export function VideoCommentsSheet({
 
   const identityName = user?.displayName?.trim() ? user.displayName : null;
 
-  return (
-    <AnimatedKeyboardAvoidingView
-      style={
-        isPanel
-          ? // Live panel: fill the host (Watch places it directly
-            // under the player, flex:1 to the screen bottom) — no
-            // fixed height, no drag transform.
-            [styles.sheet, styles.panelFill]
-          : [styles.sheet, { height: sheetHeight, transform: [{ translateY: dragY }] }]
-      }
-      behavior="padding"
-    >
-      {/* Drag region: handle + header. In sheet hosting, dragging
-          down past the snap threshold dismisses; the list below
-          scrolls on its own. In live-panel hosting the frame is
-          fixed by the layout, so no drag handlers attach — the
-          handle stays as the visual anchor the reference shows. */}
-      <View {...(isPanel ? {} : dragResponder.panHandlers)}>
+  const content = (
+    <>
+      {/* Handle + header. The handle is a visual anchor only —
+          the sheet no longer drags (see the geometry note at the
+          top of the component); it closes via the ✕ here and the
+          hosts' backdrop tap. */}
+      <View>
         <View style={styles.handleRow}>
           <View style={styles.dragHandle} />
         </View>
@@ -619,6 +617,8 @@ export function VideoCommentsSheet({
                     style={styles.chatInput}
                     value={draft}
                     onChangeText={setDraft}
+                    onFocus={() => setInputFocused(true)}
+                    onBlur={() => setInputFocused(false)}
                     placeholder="Chat…"
                     placeholderTextColor={colors.textSecondary}
                     maxLength={MAX_COMMENT_LENGTH}
@@ -656,6 +656,8 @@ export function VideoCommentsSheet({
                     style={styles.input}
                     value={draft}
                     onChangeText={setDraft}
+                    onFocus={() => setInputFocused(true)}
+                    onBlur={() => setInputFocused(false)}
                     placeholder="Add a comment…"
                     placeholderTextColor={colors.textSecondary}
                     maxLength={MAX_COMMENT_LENGTH}
@@ -700,7 +702,28 @@ export function VideoCommentsSheet({
           </View>
         )
       ) : null}
-    </AnimatedKeyboardAvoidingView>
+    </>
+  );
+
+  // Root: on web a plain View — react-native-web's
+  // KeyboardAvoidingView is a no-op there, so the keyboard inset
+  // is applied manually as paddingBottom inside the locked frame
+  // (see kbInset at the top of the component). On native,
+  // KeyboardAvoidingView's padding behaviour does that job for
+  // real and the manual inset stays 0.
+  const rootStyle = isPanel
+    ? // Live panel: fill the host (Watch places it directly
+      // under the player, flex:1 to the screen bottom) — no
+      // fixed height.
+      [styles.sheet, styles.panelFill]
+    : [styles.sheet, { height: sheetHeight, paddingBottom: isWeb ? kbInset : 0 }];
+  if (isWeb) {
+    return <View style={rootStyle}>{content}</View>;
+  }
+  return (
+    <KeyboardAvoidingView style={rootStyle} behavior="padding">
+      {content}
+    </KeyboardAvoidingView>
   );
 }
 

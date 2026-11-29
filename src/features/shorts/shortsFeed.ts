@@ -47,45 +47,92 @@ export function spreadByChannel(items: ShortItem[]): ShortItem[] {
   return out;
 }
 
-export async function fetchShorts(limit = 150): Promise<ShortItem[]> {
-  const channels = await fetchActiveChannels();
-  const perChannel = await Promise.all(
-    channels
-      .filter((ch) => ch.youtubeChannelId)
-      .map(async (ch): Promise<ShortItem[]> => {
-        try {
-          const playlistId = uploadsPlaylistIdFor(ch.youtubeChannelId);
-          const first = await getUploadsPageCached(playlistId);
-          let videos = first.videos;
-          // FIVE pages per channel (Round 2 / Part D3 — the user
-          // wants a deep pool, ~50-60+ shorts, so a long swipe
-          // doesn't cycle back): ~250 uploads scanned per channel
-          // through the same SWR cache the app already keeps (the
-          // extra pages are playlistItems calls the cache shares
-          // with Home/Channel — no search.list, no new quota kind).
-          let token = first.nextPageToken;
-          for (let page = 0; page < 4 && token; page++) {
-            try {
-              const next = await getUploadsPageCached(playlistId, token);
-              videos = [...videos, ...next.videos];
-              token = next.nextPageToken;
-            } catch {
-              break; // Fewer pages is a fine pool for this channel.
-            }
-          }
-          return videos
-            .filter(isShortVideo)
-            .map((meta) => ({
-              meta,
-              channelId: ch.youtubeChannelId,
-              channelTitle: ch.title,
-              channelAvatarUrl: ch.avatarUrl,
-            }));
-        } catch {
-          return [];
-        }
-      }),
+type ActiveChannel = Awaited<ReturnType<typeof fetchActiveChannels>>[number];
+
+function toShortItems(ch: ActiveChannel, videos: YouTubeVideoMetadata[]): ShortItem[] {
+  return videos
+    .filter(isShortVideo)
+    .map((meta) => ({
+      meta,
+      channelId: ch.youtubeChannelId,
+      channelTitle: ch.title,
+      channelAvatarUrl: ch.avatarUrl,
+    }));
+}
+
+/**
+ * Fetch the pool in TWO phases (black-screen fix, 29 Nov 2026):
+ * the screen used to wait for ALL five pages of ALL channels
+ * before ANY Short rendered — pages 2–5 are sequential per
+ * channel (each needs the previous page's token), so on a cold
+ * SWR cache the loading skeleton sat for many seconds and read
+ * as a dead black page. Now the FIRST pages (one round-trip per
+ * channel, usually cache-served) build a partial pool that is
+ * handed to `onPartial` the moment it is ready, and the deepened
+ * pool (the same five-page sweep as before) resolves the promise.
+ * The screen appends the deepened pool's new items after the
+ * partial pool's, so a slide already on screen never moves.
+ */
+export async function fetchShorts(
+  limit = 150,
+  onPartial?: (items: ShortItem[]) => void,
+): Promise<ShortItem[]> {
+  const channels = (await fetchActiveChannels()).filter((ch) => ch.youtubeChannelId);
+  const firstPages = await Promise.all(
+    channels.map(async (ch) => {
+      try {
+        const first = await getUploadsPageCached(uploadsPlaylistIdFor(ch.youtubeChannelId));
+        return { ch, first };
+      } catch {
+        return { ch, first: null };
+      }
+    }),
   );
+  if (onPartial) {
+    try {
+      onPartial(
+        buildPool(
+          firstPages.map(({ ch, first }) => (first ? toShortItems(ch, first.videos) : [])),
+          limit,
+        ),
+      );
+    } catch {
+      // A partial-pool hiccup must never sink the full fetch.
+    }
+  }
+  const perChannel = await Promise.all(
+    firstPages.map(async ({ ch, first }): Promise<ShortItem[]> => {
+      if (!first) return [];
+      let videos = first.videos;
+      // FIVE pages per channel (Round 2 / Part D3 — the user
+      // wants a deep pool, ~50-60+ shorts, so a long swipe
+      // doesn't cycle back): ~250 uploads scanned per channel
+      // through the same SWR cache the app already keeps (the
+      // extra pages are playlistItems calls the cache shares
+      // with Home/Channel — no search.list, no new quota kind).
+      let token = first.nextPageToken;
+      for (let page = 0; page < 4 && token; page++) {
+        try {
+          const next = await getUploadsPageCached(
+            uploadsPlaylistIdFor(ch.youtubeChannelId),
+            token,
+          );
+          videos = [...videos, ...next.videos];
+          token = next.nextPageToken;
+        } catch {
+          break; // Fewer pages is a fine pool for this channel.
+        }
+      }
+      return toShortItems(ch, videos);
+    }),
+  );
+  return buildPool(perChannel, limit);
+}
+
+/** Dedupe + cross-channel title dedupe + channel-spread + cap:
+ *  the one pool-shaping pipeline, shared by the first-page pool
+ *  and the deepened pool so both order identically. */
+function buildPool(perChannel: ShortItem[][], limit: number): ShortItem[] {
   const seen = new Set<string>();
   const byId = perChannel.flat().filter((it) => {
     if (seen.has(it.meta.youtubeVideoId)) return false;

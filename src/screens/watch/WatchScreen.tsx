@@ -128,7 +128,7 @@ export function WatchScreen({ route, navigation }: Props) {
   // viewport), Up Next as a rail on the right — instead of one
   // narrow centred column with empty margins. Phones, session
   // watches and the mini state keep the single column untouched.
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const wideTheatre = windowWidth >= 1280 && !route.params.sessionId;
   const officialChannel = useOfficialChannel();
   // The resolved video is stored keyed by its route params; loading and
@@ -470,6 +470,31 @@ export function WatchScreen({ route, navigation }: Props) {
     });
     return () => sub.remove();
   }, [livePanelInline]);
+  // SHEET GEOMETRY LOCK (stability pass, 29 Nov 2026): while the
+  // comments MODAL is open, this page and the modal's backdrop
+  // are pinned to the window height captured at open. Chrome
+  // mutates the live window height during scrolls (URL bar) and
+  // when the keyboard opens; both used to reflow the page behind
+  // the sheet and re-anchor the sheet mid-gesture — the comments
+  // list lost scroll range ("mid tk ruk janda") and the whole
+  // page moved with the keyboard. With the height pinned, the
+  // page behind is pixel-still and the sheet's own locked frame
+  // (VideoCommentsSheet) keeps its bottom anchor; the keyboard's
+  // room is taken inside the sheet, never from this page. The
+  // live panel is inline page flow, not a modal — no lock there.
+  const [commentsSheetLockH, setCommentsSheetLockH] = useState<number | null>(null);
+  const [commentsLockKey, setCommentsLockKey] = useState(false);
+  const commentsModalPresented = commentsOpen && !livePanelInline;
+  if (commentsModalPresented !== commentsLockKey) {
+    // Render-phase adjustment (the PlaybackHost pattern this
+    // repo's hooks lint accepts): capture the height in the same
+    // render that presents the modal — before any keyboard or
+    // URL-bar change can be observed — and release it on close.
+    // While presented, later windowHeight changes (keyboard)
+    // re-render but never re-capture: the key does not change.
+    setCommentsLockKey(commentsModalPresented);
+    setCommentsSheetLockH(commentsModalPresented ? windowHeight : null);
+  }
   // "Save to playlist" target row id (P10): the main ⋮ menu targets
   // the current video's row; an Up Next row's ⋮ menu targets THAT
   // row. One sheet, whichever id is set.
@@ -1803,7 +1828,16 @@ export function WatchScreen({ route, navigation }: Props) {
   }
 
   return (
-    <View style={styles.container}>
+    <View
+      style={[
+        styles.container,
+        // Geometry lock while the comments sheet is open (see
+        // commentsSheetLockH above): an explicit height wins over
+        // flex, so a keyboard/URL-bar window change cannot reflow
+        // the page behind the sheet.
+        commentsSheetLockH ? { height: commentsSheetLockH } : null,
+      ]}
+    >
       {wideTheatre && !mini ? (
         <View style={styles.theatreRow}>
           <View style={styles.theatreMain}>
@@ -1977,7 +2011,16 @@ export function WatchScreen({ route, navigation }: Props) {
         transparent
         onRequestClose={() => setCommentsOpen(false)}
       >
-        <View style={styles.chatBackdrop}>
+        <View
+          style={[
+            styles.chatBackdrop,
+            // Geometry lock (see commentsSheetLockH above): the
+            // backdrop keeps the height captured at open, so the
+            // sheet's bottom anchor cannot ride the live window
+            // when the keyboard opens or the URL bar moves.
+            commentsSheetLockH ? { height: commentsSheetLockH } : null,
+          ]}
+        >
           <Pressable
             style={styles.chatBackdropTap}
             onPress={() => setCommentsOpen(false)}

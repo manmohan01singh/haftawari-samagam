@@ -54,7 +54,15 @@ import type { RootStackParamList } from '../../navigation/types';
  * in-screen player with presence/chat/sync.
  */
 
-const BAR_HIDDEN_ROUTES = new Set(['SessionWatch', 'Admin', 'SignIn', 'SignUp']);
+// Routes where no mini may show. 'Shorts' joined the set on the
+// user's order (29 Nov 2026): Shorts are full-screen only — the
+// mini dock must not ride over them. Hiding via this set also
+// engages the park-pause machinery below (immediate pause +
+// 2.5 s re-assert while hidden), so entering Shorts pauses the
+// main playback — YouTube's own behaviour — and nothing resumes
+// on its own when the viewer leaves: the dock simply reappears
+// in its paused state.
+const BAR_HIDDEN_ROUTES = new Set(['SessionWatch', 'Admin', 'SignIn', 'SignUp', 'Shorts']);
 
 export function PlaybackHost({
   navigationRef,
