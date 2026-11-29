@@ -47,13 +47,16 @@ export interface HostedPlayerProps {
   onDuration?: (seconds: number) => void;
   onError?: (message: string) => void;
   /**
-   * Re-mint a fresh playback URL after a playback error. Signed URLs
-   * are short-lived (15 min) while a samagam runs 2+ hours — a range
-   * request issued after expiry fails with 403 and surfaces as a
-   * player error. When this callback is provided, the player quietly
-   * swaps in a fresh URL and resumes at the same position (max 3
-   * attempts) instead of dying mid-samagam; only if refresh fails or
-   * is exhausted does the error state show.
+   * Re-mint a fresh playback URL. Signed URLs are short-lived
+   * (15 min) while a samagam runs 2+ hours — a range request issued
+   * after expiry fails with 403 and surfaces as a player error.
+   * When this callback is provided, the player swaps in a fresh URL
+   * and resumes at the same position: PROACTIVELY every 10 minutes
+   * (inside the TTL, so a healthy long watch never meets an expired
+   * signature at all) and reactively after a playback error. Only
+   * 3 CONSECUTIVE failed refreshes surface the error state — a
+   * successful refresh resets the count, so a 2-hour session can
+   * refresh a dozen times and never die mid-samagam.
    */
   onRefreshUri?: () => Promise<string | null>;
   /**
@@ -181,11 +184,15 @@ export const HostedPlayer = memo(
     const callbacks = useRef({ onTimeUpdate, onReady, onDuration, onError, onRefreshUri, onPlayingChange, onUserSeek });
     callbacks.current = { onTimeUpdate, onReady, onDuration, onError, onRefreshUri, onPlayingChange, onUserSeek };
     // Signed-URL refresh bookkeeping (see onRefreshUri): last known
-    // position / play state for a seamless resume, plus attempt caps.
+    // position / play state for a seamless resume, the CONSECUTIVE
+    // failure count (a success resets it — long sessions refresh
+    // many times), and mirrors the proactive timer reads.
     const positionRef = useRef(0);
     const wasPlayingRef = useRef(false);
-    const refreshCountRef = useRef(0);
+    const refreshFailuresRef = useRef(0);
     const refreshingRef = useRef(false);
+    const statusRef = useRef<string>('idle');
+    const scrubbingRef = useRef(false);
     const [refreshing, setRefreshing] = useState(false);
 
     const [initialStart] = useState(() => Math.max(0, Math.floor(startSeconds)));
@@ -221,6 +228,55 @@ export const HostedPlayer = memo(
       p.loop = false;
     });
 
+    // The one signed-URL refresh path (proactive timer, error
+    // recovery and the error state's Retry all funnel through the
+    // same resume logic): mint a fresh URL, swap the source, resume
+    // at the exact position with the same play state. A viewer
+    // behind the live edge keeps their place; a viewer at the edge
+    // lands a breath behind it and the session's drift correction
+    // walks them back — never a restart from the beginning.
+    const runRefresh = async (opts?: { silent?: boolean }): Promise<boolean> => {
+      const refresh = callbacks.current.onRefreshUri;
+      if (!refresh || refreshingRef.current) return false;
+      refreshingRef.current = true;
+      if (!opts?.silent) setRefreshing(true);
+      const resumeAt = positionRef.current;
+      const resumePlaying = wasPlayingRef.current || autoplay;
+      try {
+        const newUri = await refresh();
+        if (!newUri) throw new Error('refresh returned no URL');
+        await player.replaceAsync(newUri);
+        if (resumeAt > 0) player.currentTime = resumeAt;
+        if (resumePlaying) player.play();
+        refreshFailuresRef.current = 0;
+        return true;
+      } catch {
+        refreshFailuresRef.current += 1;
+        return false;
+      } finally {
+        refreshingRef.current = false;
+        if (!opts?.silent) setRefreshing(false);
+      }
+    };
+    const runRefreshRef = useRef(runRefresh);
+    runRefreshRef.current = runRefresh;
+
+    // PROACTIVE refresh (stability, user order): signatures live
+    // 15 minutes; swapping the source every 10 minutes — while the
+    // player is healthy and the viewer is not mid-scrub — means a
+    // long live session never actually hits an expired URL. The
+    // swap is silent (no spinner state; the player's own loading
+    // status covers any real gap) and position-exact.
+    useEffect(() => {
+      if (!onRefreshUri) return;
+      const iv = setInterval(() => {
+        if (refreshingRef.current || scrubbingRef.current) return;
+        if (statusRef.current !== 'readyToPlay') return;
+        void runRefreshRef.current({ silent: true });
+      }, 10 * 60 * 1000);
+      return () => clearInterval(iv);
+    }, [onRefreshUri]);
+
     const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
     const { status } = useEvent(player, 'statusChange', { status: player.status });
     const [currentTime, setCurrentTime] = useState(0);
@@ -250,6 +306,7 @@ export const HostedPlayer = memo(
     });
 
     useEventListener(player, 'statusChange', ({ status: next, error }) => {
+      statusRef.current = next;
       if (next === 'readyToPlay' && readyHandledFor.current !== uri) {
         readyHandledFor.current = uri;
         if (initialStart > 0) player.currentTime = initialStart;
@@ -274,31 +331,17 @@ export const HostedPlayer = memo(
       if (next === 'error') {
         // First try a silent signed-URL refresh + resume (the usual
         // cause mid-samagam is the 15-minute signature expiring, not
-        // a broken file). Only a failed/exhausted refresh surfaces
-        // the error state.
+        // a broken file). Only a failed refresh — or 3 consecutive
+        // failures — surfaces the error state.
         const refresh = callbacks.current.onRefreshUri;
-        if (refresh && refreshCountRef.current < 3 && !refreshingRef.current) {
-          refreshingRef.current = true;
-          refreshCountRef.current += 1;
-          setRefreshing(true);
-          const resumeAt = positionRef.current;
-          const resumePlaying = wasPlayingRef.current || autoplay;
-          refresh()
-            .then(async (newUri) => {
-              if (!newUri) throw new Error('refresh returned no URL');
-              await player.replaceAsync(newUri);
-              if (resumeAt > 0) player.currentTime = resumeAt;
-              if (resumePlaying) player.play();
-            })
-            .catch(() => {
+        if (refresh && refreshFailuresRef.current < 3 && !refreshingRef.current) {
+          void runRefreshRef.current().then((ok) => {
+            if (!ok) {
               const message = error?.message ?? 'This recording could not be played.';
               setErrorMessage(message);
               callbacks.current.onError?.(message);
-            })
-            .finally(() => {
-              refreshingRef.current = false;
-              setRefreshing(false);
-            });
+            }
+          });
           return;
         }
         const message = error?.message ?? 'This recording could not be played.';
@@ -327,6 +370,7 @@ export const HostedPlayer = memo(
         const ratio = Math.min(1, Math.max(0, x / trackWidth.current));
         const target = ratio * seekCap;
         scrubTargetRef.current = target;
+        scrubbingRef.current = true;
         setScrubbing(target);
         return target;
       },
@@ -345,6 +389,7 @@ export const HostedPlayer = memo(
           onPanResponderRelease: () => {
             const target = scrubTargetRef.current;
             scrubTargetRef.current = null;
+            scrubbingRef.current = false;
             setScrubbing(null);
             if (target != null) {
               player.currentTime = target;
@@ -481,7 +526,7 @@ export const HostedPlayer = memo(
       const resumeAt = positionRef.current;
       const resumePlaying = wasPlayingRef.current || autoplay;
       setErrorMessage(null);
-      refreshCountRef.current = 0;
+      refreshFailuresRef.current = 0;
       const applyUri = async (newUri: string) => {
         await player.replaceAsync(newUri);
         if (resumeAt > 0) player.currentTime = resumeAt;
