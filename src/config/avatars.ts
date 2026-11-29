@@ -20,9 +20,9 @@
  * widened again (SW v47): 369×539 with the 288×404 render
  * centred — she displays at ~78% of the original render scale
  * (~22% more breathing room, verified with a simulated disc crop
- * before shipping). The three later ladies use the identical
+ * before shipping). All the later ladies use the identical
  * recipe (content at 288 wide on a /0.78 canvas, centred, 42%
- * headroom share) so all four frame consistently. The men's
+ * headroom share) so every lady frames consistently. The men's
  * assets are square, exactly as selected.
  */
 import type { ImageSource } from 'expo-image';
