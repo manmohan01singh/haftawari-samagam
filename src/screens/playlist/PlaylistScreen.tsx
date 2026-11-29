@@ -105,8 +105,13 @@ export function PlaylistScreen({ navigation, route }: Props) {
 
   const keyExtractor = useCallback((item: PlaylistDetailItem) => item.item.video_id, []);
 
-  const header = detail ? (
-    <View style={styles.header}>
+  // Memoised (deepest-audit fix): the header was inline JSX rebuilt
+  // on every render, so the cover image element re-created (and its
+  // layout re-ran) on any state change anywhere on the screen.
+  const header = useMemo(
+    () =>
+      detail ? (
+        <View style={styles.header}>
       {/* Cover via the shared list-thumbnail helper (deepest-audit
           fix): the raw stored URL is often maxresdefault — the
           heaviest image on the screen — and a null stored URL
@@ -151,9 +156,11 @@ export function PlaylistScreen({ navigation, route }: Props) {
           <MaterialIcons name="play-arrow" size={20} color={colors.subscribeText} />
           <Text style={styles.playAllText}>Play</Text>
         </Pressable>
-      ) : null}
-    </View>
-  ) : null;
+        ) : null}
+        </View>
+      ) : null,
+    [detail, totalSeconds, actionError, detailState.error, styles, colors, navigation],
+  );
 
   return (
     <View style={styles.container}>

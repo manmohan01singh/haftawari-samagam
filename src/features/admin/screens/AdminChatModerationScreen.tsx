@@ -1,6 +1,6 @@
 import { useFocusEffect } from '@react-navigation/native';
 import React, { useCallback, useState, useMemo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { ChatMessage, Profile } from '../../../types/database';
@@ -14,7 +14,6 @@ import {
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
   AdminButton,
-  AdminScroll,
   Chip,
   ConfirmButton,
   ErrorBanner,
@@ -101,90 +100,102 @@ function ModerationContent({ ctx }: { ctx: AdminContext }) {
   const authorName = (userId: string) =>
     authors.get(userId)?.display_name ?? 'Member';
 
-  return (
-    <AdminScroll>
-      <SectionTitle>Choose a session</SectionTitle>
-      {sessions == null ? (
-        <LoadingView label="Loading sessions…" />
-      ) : sessions.length === 0 ? (
-        <EmptyState
-          title="No sessions yet"
-          message="Chat exists only inside scheduled sessions. Schedule one on the Sessions screen first."
-        />
-      ) : (
-        <View style={styles.sessionOptions}>
-          {sessions.map((s) => (
-            <View key={s.id} style={styles.sessionOption}>
-              <AdminButton
-                title={s.title ?? s.video?.title ?? 'Untitled session'}
-                variant={selectedSessionId === s.id ? 'primary' : 'secondary'}
-                onPress={() => onSelectSession(s.id)}
-              />
-              <Chip
-                label={SESSION_STATUS_LABEL[s.status]}
-                tone={sessionStatusTone(s.status)}
-              />
+  // Virtualised messages list (deepest-audit fix): messages used
+  // to be a .map() inside the page ScrollView — all 100 mounted at
+  // once. The session chooser and headers ride as
+  // ListHeaderComponent; the message cards are real list rows.
+  const renderMessage = ({ item: message }: { item: ChatMessage }) => (
+            <View style={[styles.card, message.is_removed && styles.cardRemoved]}>
+              <View style={styles.cardTop}>
+                <Text style={styles.author}>{authorName(message.user_id)}</Text>
+                {message.is_removed ? <Chip label="REMOVED" tone="accent" /> : null}
+              </View>
+              <Text style={styles.body}>{message.body}</Text>
+              <Text style={styles.meta}>{formatDateTime(message.created_at)}</Text>
+              <View style={styles.actions}>
+                {message.is_removed ? (
+                  <AdminButton
+                    title="Restore"
+                    disabled={busyId === message.id}
+                    onPress={() => void onToggleRemoved(message)}
+                  />
+                ) : (
+                  <ConfirmButton
+                    title="Remove"
+                    confirmTitle="Tap again to remove"
+                    disabled={busyId === message.id}
+                    onConfirm={() => void onToggleRemoved(message)}
+                  />
+                )}
+              </View>
             </View>
-          ))}
-        </View>
-      )}
+  );
 
-      {error ? (
-        <ErrorBanner message={error} onRetry={selectedSessionId ? () => void loadMessages(selectedSessionId) : loadSessions} />
-      ) : null}
-      {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-
-      {selectedSessionId ? (
-        <>
-          <View style={styles.listHeader}>
-            <SectionTitle>Messages ({messages?.length ?? 0})</SectionTitle>
-            <AdminButton title="Refresh" onPress={() => void loadMessages(selectedSessionId)} />
-          </View>
-          <Text style={styles.help}>
-            Newest first, latest 100. Removed messages stay visible here (marked REMOVED) so
-            moderation is auditable, but members no longer see them.
-          </Text>
-          {messages == null ? (
-            <LoadingView label="Loading messages…" />
-          ) : messages.length === 0 ? (
+  return (
+    <FlatList
+      style={styles.screen}
+      contentContainerStyle={styles.screenContent}
+      data={selectedSessionId ? (messages ?? []) : []}
+      keyExtractor={(m) => m.id}
+      renderItem={renderMessage}
+      ListHeaderComponent={
+        <View style={styles.headerBlock}>
+          <SectionTitle>Choose a session</SectionTitle>
+          {sessions == null ? (
+            <LoadingView label="Loading sessions…" />
+          ) : sessions.length === 0 ? (
             <EmptyState
-              title="No chat messages"
-              message="Nobody has chatted in this session yet. Nothing is seeded or simulated — this list only ever shows real member messages."
+              title="No sessions yet"
+              message="Chat exists only inside scheduled sessions. Schedule one on the Sessions screen first."
             />
           ) : (
-            messages.map((message) => (
-              <View
-                key={message.id}
-                style={[styles.card, message.is_removed && styles.cardRemoved]}
-              >
-                <View style={styles.cardTop}>
-                  <Text style={styles.author}>{authorName(message.user_id)}</Text>
-                  {message.is_removed ? <Chip label="REMOVED" tone="accent" /> : null}
+            <View style={styles.sessionOptions}>
+              {sessions.map((s) => (
+                <View key={s.id} style={styles.sessionOption}>
+                  <AdminButton
+                    title={s.title ?? s.video?.title ?? 'Untitled session'}
+                    variant={selectedSessionId === s.id ? 'primary' : 'secondary'}
+                    onPress={() => onSelectSession(s.id)}
+                  />
+                  <Chip
+                    label={SESSION_STATUS_LABEL[s.status]}
+                    tone={sessionStatusTone(s.status)}
+                  />
                 </View>
-                <Text style={styles.body}>{message.body}</Text>
-                <Text style={styles.meta}>{formatDateTime(message.created_at)}</Text>
-                <View style={styles.actions}>
-                  {message.is_removed ? (
-                    <AdminButton
-                      title="Restore"
-                      disabled={busyId === message.id}
-                      onPress={() => void onToggleRemoved(message)}
-                    />
-                  ) : (
-                    <ConfirmButton
-                      title="Remove"
-                      confirmTitle="Tap again to remove"
-                      disabled={busyId === message.id}
-                      onConfirm={() => void onToggleRemoved(message)}
-                    />
-                  )}
-                </View>
-              </View>
-            ))
+              ))}
+            </View>
           )}
-        </>
-      ) : null}
-    </AdminScroll>
+
+          {error ? (
+            <ErrorBanner message={error} onRetry={selectedSessionId ? () => void loadMessages(selectedSessionId) : loadSessions} />
+          ) : null}
+          {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+
+          {selectedSessionId ? (
+            <>
+              <View style={styles.listHeader}>
+                <SectionTitle>Messages ({messages?.length ?? 0})</SectionTitle>
+                <AdminButton title="Refresh" onPress={() => void loadMessages(selectedSessionId)} />
+              </View>
+              <Text style={styles.help}>
+                Newest first, latest 100. Removed messages stay visible here (marked REMOVED) so
+                moderation is auditable, but members no longer see them.
+              </Text>
+            </>
+          ) : null}
+        </View>
+      }
+      ListEmptyComponent={
+        !selectedSessionId ? undefined : messages == null ? (
+          <LoadingView label="Loading messages…" />
+        ) : (
+          <EmptyState
+            title="No chat messages"
+            message="Nobody has chatted in this session yet. Nothing is seeded or simulated — this list only ever shows real member messages."
+          />
+        )
+      }
+    />
   );
 }
 
@@ -194,6 +205,9 @@ export function AdminChatModerationScreen() {
 }
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.background, width: '100%', maxWidth: 960, alignSelf: 'center' },
+  screenContent: { padding: spacing.lg, gap: spacing.lg, paddingBottom: spacing.xxl },
+  headerBlock: { gap: spacing.lg },
   sessionOptions: { gap: spacing.sm },
   sessionOption: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' },
   notice: { ...typography.body, color: colors.success },

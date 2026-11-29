@@ -163,6 +163,7 @@ function ChannelsContent({ ctx }: { ctx: AdminContext }) {
           Paste an @handle, a youtube.com channel URL, or a UC… channel ID. The channel is looked
           up on YouTube first — you confirm the real channel before anything is saved.
         </Text>
+        <Text style={adminStyles.fieldLabel}>Channel handle, URL or ID</Text>
         <TextInput
           style={adminStyles.input}
           value={input}
@@ -171,6 +172,7 @@ function ChannelsContent({ ctx }: { ctx: AdminContext }) {
             setResolved(null);
           }}
           placeholder="e.g. @amritvelatrustlive or youtube.com/@amritvelatrustlive"
+          accessibilityLabel="Channel handle, URL or ID"
           placeholderTextColor={colors.textSecondary}
           autoCapitalize="none"
           autoCorrect={false}

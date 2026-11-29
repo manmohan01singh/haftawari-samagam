@@ -1,6 +1,6 @@
 import { useFocusEffect } from '@react-navigation/native';
 import React, { useCallback, useState, useMemo } from 'react';
-import { Image, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, Image, StyleSheet, Text, TextInput, View } from 'react-native';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { Category, Video } from '../../../types/database';
@@ -16,7 +16,6 @@ import {
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
   AdminButton,
-  AdminScroll,
   Chip,
   ConfirmButton,
   ErrorBanner,
@@ -100,159 +99,176 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   const categoryName = (id: string | null) =>
     id ? (categories.find((c) => c.id === id)?.name ?? 'Unknown category') : 'No category';
 
-  return (
-    <AdminScroll>
-      <View style={styles.addBox}>
-        <SectionTitle>Add a samagam recording</SectionTitle>
-        <Text style={styles.help}>
-          Paste a YouTube link or video ID. The title, thumbnail and duration are fetched from
-          the official YouTube Data API — the recording itself always plays in the official
-          embedded player.
-        </Text>
-        {!isYouTubeConfigured ? (
-          <ErrorBanner message="YouTube Data API is not configured (no API key set), so metadata cannot be fetched." />
-        ) : null}
-        <TextInput
-          style={adminStyles.input}
-          value={urlInput}
-          onChangeText={setUrlInput}
-          placeholder="https://www.youtube.com/watch?v=…"
-          placeholderTextColor={colors.textSecondary}
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-        <AdminButton
-          title={adding ? 'Fetching from YouTube…' : 'Fetch & add as draft'}
-          variant="primary"
-          disabled={adding || !urlInput.trim() || !isYouTubeConfigured}
-          onPress={onAdd}
-        />
-      </View>
-
-      {error ? <ErrorBanner message={error} onRetry={load} /> : null}
-      {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-
-      <View style={styles.listHeader}>
-        <SectionTitle>Library ({videos?.length ?? 0})</SectionTitle>
-        <AdminButton title="Refresh" onPress={load} />
-      </View>
-
-      {videos == null ? (
-        <LoadingView label="Loading videos…" />
-      ) : videos.length === 0 ? (
-        <EmptyState
-          title="No recordings yet"
-          message="Add the first samagam above. Drafts stay hidden from the public feed until you publish them."
-        />
-      ) : (
-        videos.map((video) => {
-          const chip = publishStateChip(video.publish_state);
-          const busy = busyId === video.id;
-          return (
-            <View key={video.id} style={styles.card}>
-              <View style={styles.cardTop}>
-                {video.thumbnail_url ? (
-                  <Image source={{ uri: video.thumbnail_url }} style={styles.thumb} />
-                ) : (
-                  <View style={[styles.thumb, styles.thumbEmpty]} />
-                )}
-                <View style={styles.cardText}>
-                  <Text style={styles.title} numberOfLines={2}>
-                    {video.title}
-                  </Text>
-                  <Text style={styles.meta}>
-                    {formatDuration(video.duration_seconds)} · {categoryName(video.category_id)}
-                  </Text>
-                  <Text style={styles.metaSmall}>YouTube ID: {video.youtube_video_id}</Text>
-                  <Chip label={chip.label} tone={chip.tone} />
-                </View>
+  // Virtualised list (deepest-audit fix): the library used to be a
+  // ScrollView + .map() — every card mounted at once. The add form,
+  // banners and list header ride as ListHeaderComponent; loading and
+  // empty states as ListEmptyComponent.
+  const renderVideo = ({ item: video }: { item: Video }) => {
+    const chip = publishStateChip(video.publish_state);
+    const busy = busyId === video.id;
+    return (
+<View style={styles.card}>
+            <View style={styles.cardTop}>
+              {video.thumbnail_url ? (
+                <Image source={{ uri: video.thumbnail_url }} style={styles.thumb} />
+              ) : (
+                <View style={[styles.thumb, styles.thumbEmpty]} />
+              )}
+              <View style={styles.cardText}>
+                <Text style={styles.title} numberOfLines={2}>
+                  {video.title}
+                </Text>
+                <Text style={styles.meta}>
+                  {formatDuration(video.duration_seconds)} · {categoryName(video.category_id)}
+                </Text>
+                <Text style={styles.metaSmall}>YouTube ID: {video.youtube_video_id}</Text>
+                <Chip label={chip.label} tone={chip.tone} />
               </View>
+            </View>
 
-              <View style={styles.actions}>
-                {video.publish_state === 'published' ? (
-                  <AdminButton
-                    title="Unpublish"
-                    disabled={busy}
-                    onPress={() =>
-                      runRowAction(
-                        video,
-                        () => setVideoPublishState(video, 'unpublished', ctx.userId),
-                        `Unpublished: "${video.title}"`,
-                      )
-                    }
-                  />
-                ) : (
-                  <AdminButton
-                    title="Publish"
-                    variant="primary"
-                    disabled={busy}
-                    onPress={() =>
-                      runRowAction(
-                        video,
-                        () => setVideoPublishState(video, 'published', ctx.userId),
-                        `Published: "${video.title}"`,
-                      )
-                    }
-                  />
-                )}
+            <View style={styles.actions}>
+              {video.publish_state === 'published' ? (
                 <AdminButton
-                  title="Category"
+                  title="Unpublish"
                   disabled={busy}
                   onPress={() =>
-                    setCategoryPickerFor((cur) => (cur === video.id ? null : video.id))
-                  }
-                />
-                <ConfirmButton
-                  title="Delete"
-                  confirmTitle="Tap again to delete"
-                  disabled={busy}
-                  onConfirm={() =>
                     runRowAction(
                       video,
-                      () => deleteVideo(video, ctx.userId),
-                      `Deleted: "${video.title}"`,
+                      () => setVideoPublishState(video, 'unpublished', ctx.userId),
+                      `Unpublished: "${video.title}"`,
                     )
                   }
                 />
-              </View>
-
-              {categoryPickerFor === video.id ? (
-                <View style={styles.picker}>
-                  <Text style={styles.pickerLabel}>Set category:</Text>
-                  <View style={styles.pickerOptions}>
-                    {[null, ...categories.map((c) => c.id)].map((id) => {
-                      const label = id == null ? 'No category' : categoryName(id);
-                      const selected = video.category_id === id;
-                      return (
-                        <AdminButton
-                          key={id ?? 'none'}
-                          title={selected ? `✓ ${label}` : label}
-                          variant={selected ? 'primary' : 'secondary'}
-                          disabled={busy}
-                          onPress={() => {
-                            setCategoryPickerFor(null);
-                            void runRowAction(
-                              video,
-                              () => setVideoCategory(video, id, id == null ? null : label, ctx.userId),
-                              `Category set to ${label}: "${video.title}"`,
-                            );
-                          }}
-                        />
-                      );
-                    })}
-                  </View>
-                  {categories.length === 0 ? (
-                    <Text style={styles.meta}>
-                      No categories exist yet — create them on the Categories screen.
-                    </Text>
-                  ) : null}
-                </View>
-              ) : null}
+              ) : (
+                <AdminButton
+                  title="Publish"
+                  variant="primary"
+                  disabled={busy}
+                  onPress={() =>
+                    runRowAction(
+                      video,
+                      () => setVideoPublishState(video, 'published', ctx.userId),
+                      `Published: "${video.title}"`,
+                    )
+                  }
+                />
+              )}
+              <AdminButton
+                title="Category"
+                disabled={busy}
+                onPress={() =>
+                  setCategoryPickerFor((cur) => (cur === video.id ? null : video.id))
+                }
+              />
+              <ConfirmButton
+                title="Delete"
+                confirmTitle="Tap again to delete"
+                disabled={busy}
+                onConfirm={() =>
+                  runRowAction(
+                    video,
+                    () => deleteVideo(video, ctx.userId),
+                    `Deleted: "${video.title}"`,
+                  )
+                }
+              />
             </View>
-          );
-        })
-      )}
-    </AdminScroll>
+
+            {categoryPickerFor === video.id ? (
+              <View style={styles.picker}>
+                <Text style={styles.pickerLabel}>Set category:</Text>
+                <View style={styles.pickerOptions}>
+                  {[null, ...categories.map((c) => c.id)].map((id) => {
+                    const label = id == null ? 'No category' : categoryName(id);
+                    const selected = video.category_id === id;
+                    return (
+                      <AdminButton
+                        key={id ?? 'none'}
+                        title={selected ? `✓ ${label}` : label}
+                        variant={selected ? 'primary' : 'secondary'}
+                        disabled={busy}
+                        onPress={() => {
+                          setCategoryPickerFor(null);
+                          void runRowAction(
+                            video,
+                            () => setVideoCategory(video, id, id == null ? null : label, ctx.userId),
+                            `Category set to ${label}: "${video.title}"`,
+                          );
+                        }}
+                      />
+                    );
+                  })}
+                </View>
+                {categories.length === 0 ? (
+                  <Text style={styles.meta}>
+                    No categories exist yet — create them on the Categories screen.
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+    );
+  };
+
+  return (
+    <FlatList
+      style={styles.screen}
+      contentContainerStyle={styles.screenContent}
+      data={videos ?? []}
+      keyExtractor={(v) => v.id}
+      renderItem={renderVideo}
+      ListHeaderComponent={
+        <View style={styles.headerBlock}>
+
+    <View style={styles.addBox}>
+      <SectionTitle>Add a samagam recording</SectionTitle>
+      <Text style={styles.help}>
+        Paste a YouTube link or video ID. The title, thumbnail and duration are fetched from
+        the official YouTube Data API — the recording itself always plays in the official
+        embedded player.
+      </Text>
+      {!isYouTubeConfigured ? (
+        <ErrorBanner message="YouTube Data API is not configured (no API key set), so metadata cannot be fetched." />
+      ) : null}
+      <Text style={adminStyles.fieldLabel}>YouTube link or video ID</Text>
+      <TextInput
+        style={adminStyles.input}
+        value={urlInput}
+        onChangeText={setUrlInput}
+        placeholder="https://www.youtube.com/watch?v=…"
+        placeholderTextColor={colors.textSecondary}
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+  accessibilityLabel="https://www.youtube.com/watch?v=…"
+      <AdminButton
+        title={adding ? 'Fetching from YouTube…' : 'Fetch & add as draft'}
+        variant="primary"
+        disabled={adding || !urlInput.trim() || !isYouTubeConfigured}
+        onPress={onAdd}
+      />
+    </View>
+
+    {error ? <ErrorBanner message={error} onRetry={load} /> : null}
+    {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+
+    <View style={styles.listHeader}>
+      <SectionTitle>Library ({videos?.length ?? 0})</SectionTitle>
+      <AdminButton title="Refresh" onPress={load} />
+    </View>
+        </View>
+      }
+      ListEmptyComponent={
+        videos == null ? (
+          <LoadingView label="Loading videos…" />
+        ) : (
+          <EmptyState
+            title="No recordings yet"
+            message="Add the first samagam above. Drafts stay hidden from the public feed until you publish them."
+          />
+        )
+      }
+    />
   );
 }
 
@@ -262,6 +278,9 @@ export function AdminVideosScreen() {
 }
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.background, width: '100%', maxWidth: 960, alignSelf: 'center' },
+  screenContent: { padding: spacing.lg, gap: spacing.lg, paddingBottom: spacing.xxl },
+  headerBlock: { gap: spacing.lg },
   addBox: { gap: spacing.md },
   help: { ...typography.body, color: colors.textSecondary },
   notice: { ...typography.body, color: colors.success },
@@ -279,7 +298,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.surface,
   },
   cardTop: { flexDirection: 'row', gap: spacing.md },
-  thumb: { width: 120, height: 68, borderRadius: radii.badge, backgroundColor: '#000' },
+  thumb: { width: 120, height: 68, borderRadius: radii.badge, backgroundColor: colors.surfaceVariant },
   thumbEmpty: { backgroundColor: colors.surfaceVariant },
   cardText: { flex: 1, gap: spacing.xs },
   title: { ...typography.cardTitle, color: colors.text },

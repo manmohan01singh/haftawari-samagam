@@ -91,7 +91,11 @@ export function PlaylistsScreen({ navigation }: Props) {
 
   const renderItem = useCallback(
     ({ item }: { item: PlaylistSummary }) => (
-      <PlaylistRow summary={item} onPress={openPlaylist} onMenu={setMenuFor} />
+      // Non-owner rows get NO ⋮ (deepest-audit fix): their menu held
+      // only "Open playlist" — the same as tapping the row — so the
+      // button promised actions that don't exist for someone else's
+      // playlist. PlaylistRow omits the ⋮ when onMenu is undefined.
+      <PlaylistRow summary={item} onPress={openPlaylist} onMenu={item.isOwn ? setMenuFor : undefined} />
     ),
     [openPlaylist],
   );

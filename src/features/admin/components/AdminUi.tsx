@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useMemo, type ReactNode } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -58,9 +57,21 @@ export function AdminScroll({ children }: { children: ReactNode }) {
 export function LoadingView({ label }: { label: string }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // Skeleton rows (deepest-audit fix): admin loading used to be a
+  // lone spinner + label, then the whole list popped in. Three
+  // row-shaped blocks (thumb + two lines) hold the layout instead;
+  // the label stays for assistive tech and as a quiet caption.
   return (
-    <View style={styles.centered}>
-      <ActivityIndicator color={colors.text} />
+    <View style={styles.loadingWrap} accessibilityLabel={label}>
+      {[0, 1, 2].map((i) => (
+        <View key={i} style={styles.skeletonRow}>
+          <View style={styles.skeletonThumb} />
+          <View style={styles.skeletonLines}>
+            <View style={[styles.skeletonLine, { width: '62%' }]} />
+            <View style={[styles.skeletonLine, { width: '38%', marginTop: 6 }]} />
+          </View>
+        </View>
+      ))}
       <Text style={styles.muted}>{label}</Text>
     </View>
   );
@@ -281,6 +292,9 @@ export const createAdminStyles = (colors: ThemeColors) => StyleSheet.create({
     borderRadius: radii.card,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm + 2,
+    // minHeight 48 (deepest-audit fix): admin inputs measured ~42px,
+    // under the app-wide field floor every user-facing form follows.
+    minHeight: 48,
     ...typography.body,
     color: colors.text,
     backgroundColor: colors.surface,
@@ -305,6 +319,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     padding: spacing.xl,
   },
   muted: { ...typography.body, color: colors.textSecondary, textAlign: 'center' },
+  loadingWrap: { gap: spacing.md, paddingVertical: spacing.sm },
+  skeletonRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  skeletonThumb: { width: 56, height: 40, borderRadius: radii.badge, backgroundColor: colors.surfaceVariant },
+  skeletonLines: { flex: 1 },
+  skeletonLine: { height: 13, borderRadius: 4, backgroundColor: colors.surfaceVariant },
   errorBox: {
     backgroundColor: colors.dangerSurface,
     borderRadius: radii.card,

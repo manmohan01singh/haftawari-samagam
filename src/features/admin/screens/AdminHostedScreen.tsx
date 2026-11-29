@@ -129,6 +129,7 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
           placeholder="Recording title (as the channel published it)"
           placeholderTextColor={colors.textSecondary}
         />
+  accessibilityLabel="Recording title (as the channel published it)"
         <TextInput
           style={styles.input}
           value={description}
@@ -136,6 +137,7 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
           placeholder="Description (optional)"
           placeholderTextColor={colors.textSecondary}
         />
+  accessibilityLabel="Description (optional)"
         <AdminButton
           title={creating ? 'Creating…' : 'Create hosted draft'}
           variant="primary"
@@ -521,6 +523,7 @@ function ManagePanel({
             onPress={() => setPermissionConfirmed((v) => !v)}
           />
           <TextInput style={adminStyles.input} value={permissionNote} onChangeText={setPermissionNote} placeholder="Note (optional — who gave permission, when)" placeholderTextColor={colors.textSecondary} />
+  accessibilityLabel="Note (optional — who gave permission, when)"
           <AdminButton
             title={savingAuthz ? 'Saving…' : 'Save permission'}
             variant="primary"
@@ -640,8 +643,11 @@ function ManagePanel({
             starts.
           </Text>
           <TextInput style={adminStyles.input} value={sessionDate} onChangeText={setSessionDate} placeholder="Date (YYYY-MM-DD)" placeholderTextColor={colors.textSecondary} autoCapitalize="none" />
+  accessibilityLabel="Date (YYYY-MM-DD)"
           <TextInput style={adminStyles.input} value={sessionTime} onChangeText={setSessionTime} placeholder="Start time (HH:MM, 24-hour)" placeholderTextColor={colors.textSecondary} autoCapitalize="none" />
+  accessibilityLabel="Start time (HH:MM, 24-hour)"
           <TextInput style={adminStyles.input} value={sessionDurationMin} onChangeText={setSessionDurationMin} placeholder="Duration in minutes (optional — e.g. 135)" placeholderTextColor={colors.textSecondary} keyboardType="numeric" />
+  accessibilityLabel="Duration in minutes (optional — e.g. 135)"
           <AdminButton title="Schedule Samagam session" variant="primary" disabled={busy} onPress={onScheduleSession} />
         </>
       ) : (

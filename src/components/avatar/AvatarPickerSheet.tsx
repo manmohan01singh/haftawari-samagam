@@ -11,7 +11,7 @@ import {
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { radii, spacing, useTheme, type ThemeColors } from '../../theme';
+import { nativeApp, radii, spacing, useTheme, type ThemeColors } from '../../theme';
 import {
   avatarById,
   avatarsForGender,
@@ -211,17 +211,17 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   backdropFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   sheet: {
     backgroundColor: colors.background,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: nativeApp.watchSheet.topRadius,
+    borderTopRightRadius: nativeApp.watchSheet.topRadius,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
     paddingBottom: spacing.xl,
   },
   handle: {
     alignSelf: 'center',
-    width: 40,
-    height: 4,
-    borderRadius: 2,
+    width: nativeApp.watchSheet.dragHandleWidth,
+    height: nativeApp.watchSheet.dragHandleHeight,
+    borderRadius: radii.pill,
     backgroundColor: colors.border,
     marginBottom: spacing.md,
   },

@@ -169,6 +169,23 @@ export function HistoryScreen({ navigation }: Props) {
     [local.entries, serverYtIds],
   );
 
+  // Virtualised device section (deepest-audit fix): the "On this
+  // device" rows used to be a plain .map() inside ListFooterComponent
+  // — every row mounted at once, outside the list's windowing. They
+  // are now rows of the same FlatList, behind a heading row.
+  type HistoryRow =
+    | { kind: 'account'; item: HistoryItem }
+    | { kind: 'deviceHeading' }
+    | { kind: 'device'; entry: (typeof localOnly)[number] };
+  const listRows = useMemo<HistoryRow[]>(() => {
+    const rows: HistoryRow[] = history.data.map((item) => ({ kind: 'account' as const, item }));
+    if (user && localOnly.length > 0) {
+      rows.push({ kind: 'deviceHeading' });
+      for (const entry of localOnly) rows.push({ kind: 'device', entry });
+    }
+    return rows;
+  }, [history.data, localOnly, user]);
+
   const mergingRef = useRef(false);
   const mergeLocalIntoAccount = useCallback(async () => {
     if (!user || mergingRef.current) return;
@@ -228,7 +245,15 @@ export function HistoryScreen({ navigation }: Props) {
     [navigation, removeOne],
   );
 
-  const keyExtractor = useCallback((item: HistoryItem) => item.entry.video_id, []);
+  const keyExtractor = useCallback(
+    (row: HistoryRow) =>
+      row.kind === 'account'
+        ? `a-${row.item.entry.video_id}`
+        : row.kind === 'device'
+          ? `d-${row.entry.youtubeVideoId}`
+          : 'device-heading',
+    [],
+  );
 
   /** One device-local row — same geometry in the signed-out list and
    * in the signed-in "On this device" section. */
@@ -300,9 +325,10 @@ export function HistoryScreen({ navigation }: Props) {
     [navigation, removeLocal, colors, styles],
   );
 
-  /** Signed-in footer: local watches that cannot live in
-   * watch_history (no catalogue row), kept visible instead of lost. */
-  const localSection = user && localOnly.length > 0 ? (
+  /** The "On this device" heading as a list row (title + Clear +
+   * note + any local error), rendered by the FlatList between the
+   * account rows and the device rows. */
+  const renderDeviceHeading = () => (
     <View style={styles.localSection}>
       <View style={styles.localSectionHeader}>
         <Text style={styles.localSectionTitle}>On this device</Text>
@@ -320,9 +346,15 @@ export function HistoryScreen({ navigation }: Props) {
         kept only here — not in your account history.
       </Text>
       {localError ? <Text style={styles.errorLine}>{localError}</Text> : null}
-      {localOnly.map((e) => renderLocalRow(e))}
     </View>
-  ) : null;
+  );
+
+  const renderRow = ({ item: row }: { item: HistoryRow }) =>
+    row.kind === 'account'
+      ? renderItem({ item: row.item })
+      : row.kind === 'device'
+        ? renderLocalRow(row.entry)
+        : renderDeviceHeading();
 
   return (
     <View style={styles.container}>
@@ -415,8 +447,8 @@ export function HistoryScreen({ navigation }: Props) {
           {ptr.indicator}
           <FlatList
           {...ptr.listProps}
-          data={history.data}
-          renderItem={renderItem}
+          data={listRows}
+          renderItem={renderRow}
           keyExtractor={keyExtractor}
           contentContainerStyle={styles.listPad}
           refreshControl={<RefreshControl refreshing={history.refreshing} onRefresh={history.refresh} />}
@@ -425,16 +457,13 @@ export function HistoryScreen({ navigation }: Props) {
               <Text style={styles.errorLine}>{actionError ?? history.error}</Text>
             ) : undefined
           }
-          ListFooterComponent={localSection ?? undefined}
           ListEmptyComponent={
-            localSection ? undefined : (
-              <ScreenMessage
-                title="No history yet"
-                message="Recordings you watch while signed in will appear here."
-                actionLabel="Browse samagams"
-                onAction={() => navigation.navigate('MainTabs', { screen: 'Home' })}
-              />
-            )
+            <ScreenMessage
+              title="No history yet"
+              message="Recordings you watch while signed in will appear here."
+              actionLabel="Browse samagams"
+              onAction={() => navigation.navigate('MainTabs', { screen: 'Home' })}
+            />
           }
           {...ROW_LIST_PERF}
         />

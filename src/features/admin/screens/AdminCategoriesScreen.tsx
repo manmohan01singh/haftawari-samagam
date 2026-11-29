@@ -135,6 +135,7 @@ function CategoriesContent({ ctx }: { ctx: AdminContext }) {
     <AdminScroll>
       <View style={styles.form}>
         <SectionTitle>New category</SectionTitle>
+        <Text style={adminStyles.fieldLabel}>Category name</Text>
         <TextInput
           style={adminStyles.input}
           value={newName}
@@ -142,6 +143,7 @@ function CategoriesContent({ ctx }: { ctx: AdminContext }) {
           placeholder="e.g. Haftawari, Amritvela, Evening Kirtan"
           placeholderTextColor={colors.textSecondary}
         />
+  accessibilityLabel="e.g. Haftawari, Amritvela, Evening Kirtan"
         {newName.trim() ? (
           <Text style={styles.help}>Slug: {slugifyCategoryName(newName) || '—'}</Text>
         ) : null}
@@ -189,6 +191,7 @@ function CategoriesContent({ ctx }: { ctx: AdminContext }) {
                     placeholder="New name"
                     placeholderTextColor={colors.textSecondary}
                   />
+  accessibilityLabel="New name"
                   <Text style={styles.help}>
                     Only the display name changes — the slug stays &quot;{category.slug}&quot;
                     so existing links and shelves keep working.

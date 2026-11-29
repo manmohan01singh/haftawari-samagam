@@ -2046,11 +2046,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.surface,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
-    shadowColor: '#000000',
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: -2 },
-    elevation: 8,
+    // No shadow/elevation (deepest-audit fix): the dock mini was
+    // rebuilt shadowless after the user's "black shadow" complaint,
+    // but this in-screen mini kept its shadow — the hairline top
+    // border above is the only edge, exactly like the dock.
     zIndex: 20,
   },
   miniTitleZone: { flex: 1, justifyContent: 'center' },
