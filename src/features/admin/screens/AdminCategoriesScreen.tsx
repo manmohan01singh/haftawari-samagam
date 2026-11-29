@@ -142,8 +142,8 @@ function CategoriesContent({ ctx }: { ctx: AdminContext }) {
           onChangeText={setNewName}
           placeholder="e.g. Haftawari, Amritvela, Evening Kirtan"
           placeholderTextColor={colors.textSecondary}
+          accessibilityLabel="e.g. Haftawari, Amritvela, Evening Kirtan"
         />
-  accessibilityLabel="e.g. Haftawari, Amritvela, Evening Kirtan"
         {newName.trim() ? (
           <Text style={styles.help}>Slug: {slugifyCategoryName(newName) || '—'}</Text>
         ) : null}
@@ -190,8 +190,8 @@ function CategoriesContent({ ctx }: { ctx: AdminContext }) {
                     onChangeText={setEditName}
                     placeholder="New name"
                     placeholderTextColor={colors.textSecondary}
+                    accessibilityLabel="New name"
                   />
-  accessibilityLabel="New name"
                   <Text style={styles.help}>
                     Only the display name changes — the slug stays &quot;{category.slug}&quot;
                     so existing links and shelves keep working.

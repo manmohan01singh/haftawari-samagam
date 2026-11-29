@@ -239,8 +239,8 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
         placeholderTextColor={colors.textSecondary}
         autoCapitalize="none"
         autoCorrect={false}
+        accessibilityLabel="https://www.youtube.com/watch?v=…"
       />
-  accessibilityLabel="https://www.youtube.com/watch?v=…"
       <AdminButton
         title={adding ? 'Fetching from YouTube…' : 'Fetch & add as draft'}
         variant="primary"

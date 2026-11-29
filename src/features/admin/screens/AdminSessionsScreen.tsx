@@ -379,8 +379,8 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
           onChangeText={setTitle}
           placeholder="YouTube Gurbani"
           placeholderTextColor={colors.textSecondary}
+          accessibilityLabel="YouTube Gurbani"
         />
-  accessibilityLabel="YouTube Gurbani"
 
         <Text style={styles.help}>
           Dates are YYYY-MM-DD and times are 24-hour HH:MM, in your device&rsquo;s local time.
@@ -533,8 +533,8 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
                         onChangeText={setTitleDraft}
                         placeholder="Session title (blank = recording title)"
                         placeholderTextColor={colors.textSecondary}
+                        accessibilityLabel="Session title (blank = recording title)"
                       />
-  accessibilityLabel="Session title (blank = recording title)"
                       <View style={styles.actions}>
                         <AdminButton
                           title={busyId === session.id ? 'Saving…' : 'Save title'}

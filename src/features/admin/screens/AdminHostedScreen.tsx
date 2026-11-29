@@ -128,16 +128,16 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
           onChangeText={setTitle}
           placeholder="Recording title (as the channel published it)"
           placeholderTextColor={colors.textSecondary}
+          accessibilityLabel="Recording title (as the channel published it)"
         />
-  accessibilityLabel="Recording title (as the channel published it)"
         <TextInput
           style={styles.input}
           value={description}
           onChangeText={setDescription}
           placeholder="Description (optional)"
           placeholderTextColor={colors.textSecondary}
+          accessibilityLabel="Description (optional)"
         />
-  accessibilityLabel="Description (optional)"
         <AdminButton
           title={creating ? 'Creating…' : 'Create hosted draft'}
           variant="primary"
@@ -522,8 +522,7 @@ function ManagePanel({
             disabled={busy}
             onPress={() => setPermissionConfirmed((v) => !v)}
           />
-          <TextInput style={adminStyles.input} value={permissionNote} onChangeText={setPermissionNote} placeholder="Note (optional — who gave permission, when)" placeholderTextColor={colors.textSecondary} />
-  accessibilityLabel="Note (optional — who gave permission, when)"
+          <TextInput style={adminStyles.input} value={permissionNote} onChangeText={setPermissionNote} placeholder="Note (optional — who gave permission, when)" placeholderTextColor={colors.textSecondary}  accessibilityLabel="Note (optional — who gave permission, when)" />
           <AdminButton
             title={savingAuthz ? 'Saving…' : 'Save permission'}
             variant="primary"
@@ -642,12 +641,9 @@ function ManagePanel({
             PLAYING, with live chat and the real sangat count. You do not need to be here when it
             starts.
           </Text>
-          <TextInput style={adminStyles.input} value={sessionDate} onChangeText={setSessionDate} placeholder="Date (YYYY-MM-DD)" placeholderTextColor={colors.textSecondary} autoCapitalize="none" />
-  accessibilityLabel="Date (YYYY-MM-DD)"
-          <TextInput style={adminStyles.input} value={sessionTime} onChangeText={setSessionTime} placeholder="Start time (HH:MM, 24-hour)" placeholderTextColor={colors.textSecondary} autoCapitalize="none" />
-  accessibilityLabel="Start time (HH:MM, 24-hour)"
-          <TextInput style={adminStyles.input} value={sessionDurationMin} onChangeText={setSessionDurationMin} placeholder="Duration in minutes (optional — e.g. 135)" placeholderTextColor={colors.textSecondary} keyboardType="numeric" />
-  accessibilityLabel="Duration in minutes (optional — e.g. 135)"
+          <TextInput style={adminStyles.input} value={sessionDate} onChangeText={setSessionDate} placeholder="Date (YYYY-MM-DD)" placeholderTextColor={colors.textSecondary} autoCapitalize="none"  accessibilityLabel="Date (YYYY-MM-DD)" />
+          <TextInput style={adminStyles.input} value={sessionTime} onChangeText={setSessionTime} placeholder="Start time (HH:MM, 24-hour)" placeholderTextColor={colors.textSecondary} autoCapitalize="none"  accessibilityLabel="Start time (HH:MM, 24-hour)" />
+          <TextInput style={adminStyles.input} value={sessionDurationMin} onChangeText={setSessionDurationMin} placeholder="Duration in minutes (optional — e.g. 135)" placeholderTextColor={colors.textSecondary} keyboardType="numeric"  accessibilityLabel="Duration in minutes (optional — e.g. 135)" />
           <AdminButton title="Schedule Samagam session" variant="primary" disabled={busy} onPress={onScheduleSession} />
         </>
       ) : (
