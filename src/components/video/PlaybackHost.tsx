@@ -12,6 +12,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { Image } from 'expo-image';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import type { NavigationContainerRef } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -70,7 +71,16 @@ import type { RootStackParamList } from '../../navigation/types';
  *   CENTRE WINDOW of the full-size stage, shown through a
  *   clipping viewport — see CONSTANT STAGE / CLIPPED WINDOW
  *   below; the iframe's layout box never changes size and no
- *   transform ever touches it or its ancestors. On
+ *   transform ever touches it or its ancestors. The window
+ *   itself is covered by the video's OWN THUMBNAIL (the user's
+ *   "mini player video zoomed too much" verdict on the centre
+ *   window, 29 Nov 2026): a 16:9 still cover-fit into the 16:9
+ *   window is the ENTIRE frame with zero crop or zoom, the
+ *   iframe keeps playing underneath it completely untouched
+ *   (sound and position carry on; the cover also masks any
+ *   transition load), and expanding lifts the cover with the
+ *   geometry change. A video with no thumbnail keeps the live
+ *   centre window as its fallback. On
  *   routes where the mini must not show (a session watch, admin,
  *   auth) the embed parks off-screen at that same stage size —
  *   and the park-pause effect pauses it there; a parked player
@@ -130,10 +140,16 @@ const BAR_HIDDEN_ROUTES = new Set(['SessionWatch', 'Admin', 'SignIn', 'SignUp', 
  *   play/pause, the ELAPSED time only (plus "· X behind" when
  *   the viewer is behind), the LIVE pill (tappable to resync
  *   to the live edge while behind), fullscreen (web).
- * - The slim red live-progress line, flush with the picture's
- *   VERY bottom edge. It stays up even when the controls hide
- *   (YouTube keeps its live line) — it is the only thing that
- *   stays. Its hit area is an invisible strip above the line,
+ * - The red live-progress line, in two states (user, 29 Nov
+ *   2026: the hidden-state line was right, but with the
+ *   controls up it should sit "a bit up and highlight"). With
+ *   the controls HIDDEN it is the slim 3px line flush with the
+ *   picture's VERY bottom edge — the only thing that stays up
+ *   (YouTube keeps its live line). With the controls VISIBLE
+ *   it RAISES to just above the control row, at the top edge
+ *   of the scrim's control area: 5px, vivid full-opacity red,
+ *   with a round playhead dot at the viewer's position. Its
+ *   hit area is an invisible strip straddling the raised line,
  *   rendered only while the controls are up; the scrub is
  *   capped at the live edge, exactly as the old bar's was, and
  *   a committed scrub is reported back to SessionWatch over
@@ -281,14 +297,19 @@ function SessionLiveOverlay({
         accessibilityRole="button"
         accessibilityLabel={visible ? 'Hide live controls' : 'Show live controls'}
       />
-      {/* The live progress line: ALWAYS up, flush with the
-          picture's bottom edge — the one thing that stays when
-          the controls hide. Track ends at the live edge; the
-          recording's total length appears nowhere. */}
-      <View pointerEvents="none" style={stylesLiveOverlay.lineWrap}>
-        <View style={stylesLiveOverlay.lineTrack} />
-        <View style={[stylesLiveOverlay.lineFill, { width: `${fillPct}%` }]} />
-      </View>
+      {/* The live progress line, HIDDEN-controls state: the
+          slim 3px line flush with the picture's bottom edge —
+          the one thing that stays when the controls hide. Track
+          ends at the live edge; the recording's total length
+          appears nowhere. While the controls are up, the raised
+          prominent line inside bottomBlock replaces it (see
+          lineRaisedWrap) — the two never paint together. */}
+      {!visible ? (
+        <View pointerEvents="none" style={stylesLiveOverlay.lineWrap}>
+          <View style={stylesLiveOverlay.lineTrack} />
+          <View style={[stylesLiveOverlay.lineFill, { width: `${fillPct}%` }]} />
+        </View>
+      ) : null}
       {visible ? (
         <>
           <View pointerEvents="box-none" style={stylesLiveOverlay.centreWrap}>
@@ -376,11 +397,27 @@ function SessionLiveOverlay({
                 </Pressable>
               ) : null}
             </View>
-            {/* The scrub hit area: an invisible strip above the
-                line (the visible line itself is 3px — far under
-                a touch target). Present only while the controls
-                are up; with them hidden, a tap anywhere simply
-                brings the controls back. */}
+            {/* The live progress line, VISIBLE-controls state:
+                raised to just above the control row (its bottom
+                edge 74px above the picture's bottom edge — the
+                top edge of the scrim's control area), 5px of
+                vivid full-opacity red with a round playhead dot
+                at the viewer's position. The slim flush line
+                (lineWrap) stands down while this paints. */}
+            <View pointerEvents="none" style={stylesLiveOverlay.lineRaisedWrap}>
+              <View style={stylesLiveOverlay.lineRaisedTrack} />
+              <View
+                style={[stylesLiveOverlay.lineRaisedFill, { width: `${fillPct}%` }]}
+              />
+              <View
+                style={[stylesLiveOverlay.lineDot, { left: `${fillPct}%` }]}
+              />
+            </View>
+            {/* The scrub hit area: an invisible strip straddling
+                the raised line (the line itself is 5px — far
+                under a touch target). Present only while the
+                controls are up; with them hidden, a tap anywhere
+                simply brings the controls back. */}
             <View
               style={stylesLiveOverlay.scrubZone}
               onLayout={(e) => {
@@ -422,10 +459,11 @@ const stylesLiveOverlay = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // The always-up live line, flush with the picture's bottom
-  // edge: a faint full-width track (its end IS the live edge)
-  // and the red fill up to the viewer's position. No thumb —
-  // the visible set stays YouTube-live minimal.
+  // The hidden-controls live line, flush with the picture's
+  // bottom edge: a faint full-width track (its end IS the live
+  // edge) and the red fill up to the viewer's position. No
+  // thumb — the visible set stays YouTube-live minimal. While
+  // the controls are up, lineRaisedWrap below replaces it.
   lineWrap: {
     position: 'absolute',
     left: 0,
@@ -448,15 +486,22 @@ const stylesLiveOverlay = StyleSheet.create({
     height: 3,
     backgroundColor: LIVE_RED,
   },
-  // The controls block over the picture's bottom edge: gradient
-  // scrim, the control row, then the invisible scrub strip
-  // whose bottom edge is the picture's bottom edge (the line
-  // paints through it from lineWrap above).
+  // The controls block over the picture's bottom edge: every
+  // child is absolutely placed against the picture's bottom
+  // edge — the gradient scrim behind all, the control row at
+  // the very bottom (0–48), the invisible scrub strip
+  // straddling the raised line (63–89, centred on it), and the
+  // raised line itself at 74–79, just above the row at the top
+  // edge of the scrim's control area. The block's own height
+  // covers the row + line; the strip and scrim overflow above
+  // it by design (overflow is visible, box-none keeps the gaps
+  // tap-transparent).
   bottomBlock: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
+    height: 79,
   },
   scrim: {
     position: 'absolute',
@@ -465,11 +510,50 @@ const stylesLiveOverlay = StyleSheet.create({
     bottom: 0,
   },
   row: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 8,
     height: 48,
+  },
+  // The raised line (visible-controls state): 5px, vivid
+  // full-opacity red over a faint track, plus the playhead dot
+  // centred on the line at the viewer's position (left % is
+  // nudged back by half the dot via marginLeft).
+  lineRaisedWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 74,
+    height: 5,
+  },
+  lineRaisedTrack: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    height: 5,
+    backgroundColor: 'rgba(255,255,255,0.30)',
+  },
+  lineRaisedFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    height: 5,
+    backgroundColor: LIVE_RED,
+  },
+  lineDot: {
+    position: 'absolute',
+    top: -3.5,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    marginLeft: -6,
+    backgroundColor: LIVE_RED,
   },
   rowButton: {
     width: 44,
@@ -492,7 +576,9 @@ const stylesLiveOverlay = StyleSheet.create({
   liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: LIVE_RED },
   liveDotBehind: { backgroundColor: '#FFFFFF' },
   livePillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
-  scrubZone: { height: 26 },
+  // Straddles the raised line: 63–89 above the picture's
+  // bottom edge, centred on the line's 74–79 span.
+  scrubZone: { position: 'absolute', left: 0, right: 0, bottom: 63, height: 26 },
 });
 
 export function PlaybackHost({
@@ -1288,7 +1374,10 @@ export function PlaybackHost({
   // at exactly its full-mode size and conditions, a real slice of
   // it is painted in the window, and nothing about the embed's
   // own rendering ever changes across dock/expand. The full frame
-  // returns untouched on expand.
+  // returns untouched on expand. (The centre slice is also no
+  // longer what the viewer usually SEES in the window: the
+  // video's own thumbnail covers it there — full frame, no zoom
+  // — while the embed plays on beneath; see the header note.)
   let viewportStyle: ViewStyle = {};
   let stageStyle: ViewStyle = {};
   if (item.kind === 'youtube' && fullVisible && slotRect) {
@@ -1593,6 +1682,27 @@ export function PlaybackHost({
               />
             ) : null}
           </Animated.View>
+          {(miniCardVisible || bridgeYouTubeVisible) && item.thumbnailUrl ? (
+            // DOCK THUMBNAIL COVER (user, 29 Nov 2026 — see the
+            // header note): in the dock window (and the bridge,
+            // which holds the same window geometry) the video's
+            // own thumbnail covers the clipped live window —
+            // cover-fit 16:9 into 16:9, the ENTIRE frame, zero
+            // crop or zoom. The iframe keeps playing underneath
+            // in its untouched stage (sound + position carry
+            // on; the still also masks any transition load, so
+            // no spinner ever shows over the dock), and taps
+            // pass straight through to the expand layer inside
+            // the stage. No thumbnail → no cover: the live
+            // centre window remains, exactly as before.
+            <Image
+              source={{ uri: item.thumbnailUrl }}
+              style={styles.dockThumbCover}
+              contentFit="cover"
+              cachePolicy="memory-disk"
+              pointerEvents="none"
+            />
+          ) : null}
         </View>
       ) : (
         <Animated.View
@@ -1687,6 +1797,10 @@ export function PlaybackHost({
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     stageFill: { flex: 1 },
+    // The dock window's thumbnail cover: fills the viewport
+    // exactly (the viewport IS the 104×59 window whenever this
+    // renders — see the cover's render condition).
+    dockThumbCover: { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 },
     // The mini dock: a slim 64-tall strip docked above the bottom
     // nav, YouTube-miniplayer style — spacer where the player
     // window sits, then the title/channel, then real buttons
