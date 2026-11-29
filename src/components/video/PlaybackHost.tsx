@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, type RefObjec
 import {
   Animated,
   PanResponder,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -29,6 +30,7 @@ import {
 import { persistDockPosition, usePlaybackStore } from '../../features/playback/playbackStore';
 import { serverClock } from '../../features/sessions/serverClock';
 import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
+import { formatClock } from '../../features/library/format';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { useAuth } from '../../features/auth';
 import { recordLocalWatch } from '../../features/library/localHistory';
@@ -91,6 +93,166 @@ import type { RootStackParamList } from '../../navigation/types';
 // on its own when the viewer leaves: the dock simply reappears
 // in its paused state.
 const BAR_HIDDEN_ROUTES = new Set(['SessionWatch', 'Admin', 'SignIn', 'SignUp', 'Shorts']);
+
+/**
+ * On-player live controls for a NOW PLAYING session (user order,
+ * 29 Nov 2026 — the "jail-break" fix). The session embed runs
+ * chromeless (controls=0: no native seek bar, no total duration —
+ * a pre-recorded Samagam played live must read as a broadcast),
+ * so the transport lives HERE, over the picture, YouTube-live
+ * style: a tap anywhere shows/hides it, the centre button toggles
+ * play/pause through the host's one player instance, the bottom
+ * row carries the ELAPSED time only (the embed's own reported
+ * position — a total appears nowhere), a LIVE pill that re-syncs
+ * to the live edge, and fullscreen. While playing it fades after
+ * a few seconds; while paused it stays. Rendered ONLY on the
+ * expanded session surface — the mini dock keeps its own chrome
+ * and never sees this. No seek bar exists here by design: there
+ * is nothing to scrub past the live edge with.
+ */
+function SessionLiveOverlay({
+  playing,
+  getTime,
+  onTogglePlay,
+  onGoLive,
+  onFullscreen,
+}: {
+  playing: boolean;
+  getTime: () => number | null;
+  onTogglePlay: () => void;
+  onGoLive: () => void;
+  onFullscreen: () => void;
+}) {
+  const [visible, setVisible] = useState(true);
+  const [elapsed, setElapsed] = useState(0);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Position ticker (500 ms — the EmbedLiveBar pattern): the
+  // embed's own reported position, so the number is the truth of
+  // what is on screen, ticking in this component only.
+  useEffect(() => {
+    const update = () => {
+      const t = getTime();
+      if (typeof t === 'number') setElapsed(t);
+    };
+    update();
+    const timer = setInterval(update, 500);
+    return () => clearInterval(timer);
+  }, [getTime]);
+
+  // Auto-hide: a shown overlay over a PLAYING session fades after
+  // 3 s; over a paused one it stays up (the centre button is the
+  // way back in). Any tap re-shows it via the backdrop below.
+  useEffect(() => {
+    if (!visible || !playing) return;
+    hideTimer.current = setTimeout(() => setVisible(false), 3000);
+    return () => {
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+    };
+  }, [visible, playing]);
+
+  return (
+    <>
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={() => setVisible((v) => !v)}
+        accessibilityRole="button"
+        accessibilityLabel={visible ? 'Hide live controls' : 'Show live controls'}
+      />
+      {visible ? (
+        <>
+          <View pointerEvents="box-none" style={stylesLiveOverlay.centreWrap}>
+            <Pressable
+              style={stylesLiveOverlay.centreButton}
+              onPress={onTogglePlay}
+              accessibilityRole="button"
+              accessibilityLabel={playing ? 'Pause' : 'Play'}
+            >
+              <MaterialIcons
+                name={playing ? 'pause' : 'play-arrow'}
+                size={40}
+                color="#FFFFFF"
+              />
+            </Pressable>
+          </View>
+          <View style={stylesLiveOverlay.bottomBar}>
+            <Text style={stylesLiveOverlay.time}>
+              {formatClock(Math.max(0, Math.floor(elapsed)))}
+            </Text>
+            <Pressable
+              style={stylesLiveOverlay.livePill}
+              onPress={onGoLive}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Go to live"
+            >
+              <View style={stylesLiveOverlay.liveDot} />
+              <Text style={stylesLiveOverlay.livePillText}>LIVE</Text>
+            </Pressable>
+            <View style={stylesLiveOverlay.spacer} />
+            {Platform.OS === 'web' ? (
+              <Pressable
+                style={stylesLiveOverlay.iconButton}
+                onPress={onFullscreen}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Fullscreen"
+              >
+                <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
+              </Pressable>
+            ) : null}
+          </View>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+const stylesLiveOverlay = StyleSheet.create({
+  centreWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  centreButton: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bottomBar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+  },
+  time: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
+  livePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#C8102E',
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+  },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#FFFFFF' },
+  livePillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
+  spacer: { flex: 1 },
+  iconButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+});
 
 export function PlaybackHost({
   navigationRef,
@@ -632,6 +794,35 @@ export function PlaybackHost({
     setPlaying(!playing);
   };
 
+  // Chromeless is a property of being LIVE, not only of the flag
+  // SessionWatch set when it opened the item (user screenshot,
+  // 29 Nov 2026: a NOW PLAYING session showed the embed's native
+  // seek bar and total duration). An item restored from a
+  // persisted dock — possibly written by an older build — or held
+  // across a status flip can carry hideControls=false while the
+  // session is live, and the embed freezes the flag at mount, so
+  // trusting the flag alone leaks the recording's total length.
+  // sessionLive is the truth; the stored flag is only a cache.
+  // The effective value also rides the embed's React key below:
+  // if it ever flips on a mounted instance, the instance remounts
+  // with the right presentation instead of keeping the wrong src.
+  const sessionHideControls =
+    item.sessionId != null && ((item.hideControls ?? false) || (item.sessionLive ?? false));
+
+  // The live overlay's LIVE pill: re-sync to the live edge — the
+  // same schedule derivation the dock policing above runs every
+  // second, applied once, immediately, through the one instance.
+  const goLiveEdge = () => {
+    if (!item.sessionStartedAt) return;
+    seekActivePlayer(
+      deriveOffsetSeconds({
+        scheduledStartAt: item.sessionStartedAt,
+        durationSeconds: null,
+        nowMs: serverClock.nowMs(),
+      }),
+    );
+  };
+
   const expandToWatch = () => {
     expand();
     // A docked SESSION returns to its Session page, not the plain
@@ -794,11 +985,11 @@ export function PlaybackHost({
             // its reports feed the bridge and the store's playing
             // flag (the dock's icon) alike.
             <YouTubeEmbed
-              key={`${item.key}:${item.playerEpoch ?? 0}`}
+              key={`${item.key}:${item.playerEpoch ?? 0}:${sessionHideControls ? 'c0' : 'c1'}`}
               ref={sessionEmbedRef}
               youtubeVideoId={item.youtubeVideoId}
               startSeconds={item.startSeconds ?? 0}
-              hideControls={item.hideControls ?? false}
+              hideControls={sessionHideControls}
               autoplay={
                 // Live sessions autoplay (the samagam is playing
                 // NOW); a mount inheriting a saved position (dock
@@ -937,6 +1128,22 @@ export function PlaybackHost({
             onPress={expandToWatch}
             accessibilityRole="button"
             accessibilityLabel="Expand player"
+          />
+        ) : null}
+        {fullVisible && sessionRouteOwns && item.sessionLive && item.youtubeVideoId ? (
+          // The on-player live transport (see SessionLiveOverlay):
+          // ONLY on the expanded session surface — fullVisible is
+          // false in the dock and while parked/bridging, so the
+          // mini keeps its own chrome and nothing overlays a
+          // hidden player. The embed underneath is chromeless
+          // (controls=0), so this overlay is the only transport
+          // on the picture — elapsed + LIVE, never a duration.
+          <SessionLiveOverlay
+            playing={playing}
+            getTime={activePlayerTime}
+            onTogglePlay={togglePlay}
+            onGoLive={goLiveEdge}
+            onFullscreen={() => sessionEmbedRef.current?.goFullscreen?.()}
           />
         ) : null}
       </Animated.View>
