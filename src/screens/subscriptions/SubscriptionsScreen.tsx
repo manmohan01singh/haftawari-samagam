@@ -474,7 +474,6 @@ export function SubscriptionsScreen({ navigation }: Props) {
 
       {channels.length > 0 && followedIds !== null && followedChannels.length === 0 ? (
         <EmptyState
-          plush="harmonium"
           title="You're not following any channel yet"
           message="Open a channel page and tap Follow to follow it — its uploads will appear here."
           actionLabel="Browse samagams"
