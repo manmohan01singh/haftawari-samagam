@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { FlatList, Pressable, SectionList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -46,10 +46,16 @@ import { getLiveCached, getLiveFresh, invalidateUploadsFirstPages } from '../../
 import { useDockInset } from '../../features/playback/useDockInset';
 import { fetchSavedVideoIds, setVideoSaved } from '../../lib/videos';
 import { FEED_LIST_PERF } from '../../lib/listPerf';
-import { listSessionsWithVideos, uniqueTopic } from '../../features/sessions/sessionService';
+import {
+  getMyJoinedSessionIds,
+  getSessionJoinTotals,
+  listSessionsWithVideos,
+  uniqueTopic,
+} from '../../features/sessions/sessionService';
+import { formatStreamedAgo } from '../../features/sessions/format';
 import { deriveStatus } from '../../features/sessions/stateMachine';
 import { serverClock } from '../../features/sessions/serverClock';
-import { layout, spacing, typography, useTheme, type ThemeColors } from '../../theme';
+import { layout, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import type { MainTabParamList, RootStackParamList } from '../../navigation/types';
 import { watchShareUrl } from '../../navigation/linking';
 
@@ -60,6 +66,31 @@ type Props = CompositeScreenProps<
 
 const PAGE_SIZE = 25;
 const ALL_CHIP = 'All';
+const SESSIONS_CHIP = 'Sessions';
+
+/**
+ * One row of the Home Sessions view (the 'Sessions' chip): a real
+ * session from the sessions table with its status derived at read —
+ * the same state machine + server clock the Sessions screens use.
+ * Carries everything the session cards need: presenter identity
+ * (the session's own channel, else the recording's), the video keys
+ * the feed dedupe below matches on, and the effective end the
+ * completed cards' "Streamed … ago" is measured from.
+ */
+interface HomeSessionEntry {
+  id: string;
+  status: 'now_playing' | 'upcoming' | 'completed';
+  title: string;
+  thumbnailUrl: string | null;
+  channelTitle: string | null;
+  channelId: string | null;
+  createdBy: string | null;
+  startAtMs: number;
+  endAtMs: number;
+  videoRowId: string | null;
+  youtubeVideoId: string | null;
+  durationSeconds: number | null;
+}
 
 /**
  * Chip results cache, MODULE-level (fix round 5, #1): it used to
@@ -233,7 +264,7 @@ export function HomeScreen({ navigation }: Props) {
   const dockInset = useDockInset();
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const { user, profile } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
   // Presence key hint for the live session cards' count OBSERVERS:
   // the signed-in viewer's own id (guests pass null). Observers are
   // never tracked — the hint only lets a later real join of the same
@@ -449,6 +480,16 @@ export function HomeScreen({ navigation }: Props) {
     createdBy: string | null;
   } | null>(null);
 
+  // EVERY session (live / upcoming / completed) for the Sessions
+  // chip view + the feed dedupe: built by the same 30s/realtime
+  // check that fills liveSessions/upcomingSession above, from the
+  // same listSessionsWithVideos rows — one fetch, three projections.
+  const [allSessions, setAllSessions] = useState<{
+    live: HomeSessionEntry[];
+    upcoming: HomeSessionEntry[];
+    completed: HomeSessionEntry[];
+  }>({ live: [], upcoming: [], completed: [] });
+
   // Admin-presenter avatars for the session cards are fetched by
   // the single presenterAvatars block above sessionCardsData below
   // (kept once in the v97+v98 merge — the v98 effect, whose per-id
@@ -496,17 +537,23 @@ export function HomeScreen({ navigation }: Props) {
         const rows = await listSessionsWithVideos();
         if (!active) return;
         const nowMs = serverClock.nowMs();
-        const playingRows = rows
-          .filter(
-            (row) =>
-              deriveStatus({
-                storedStatus: row.session.status,
-                scheduledStartAt: row.session.scheduled_start_at,
-                scheduledEndAt: row.session.scheduled_end_at,
-                durationSeconds: row.video?.duration_seconds ?? null,
-                nowMs,
-              }) === 'now_playing',
-          )
+        // One derivation per row: the filters below and the
+        // Sessions-view projection at the end of this check all
+        // read the same derived status (identical state-machine
+        // inputs everywhere).
+        const withStatus = rows.map((row) => ({
+          row,
+          status: deriveStatus({
+            storedStatus: row.session.status,
+            scheduledStartAt: row.session.scheduled_start_at,
+            scheduledEndAt: row.session.scheduled_end_at,
+            durationSeconds: row.video?.duration_seconds ?? null,
+            nowMs,
+          }),
+        }));
+        const playingRows = withStatus
+          .filter((x) => x.status === 'now_playing')
+          .map((x) => x.row)
           // Most recently started first — the newest Go LIVE leads.
           .sort((a, b) =>
             b.session.scheduled_start_at.localeCompare(a.session.scheduled_start_at),
@@ -538,17 +585,9 @@ export function HomeScreen({ navigation }: Props) {
               }
             : null,
         );
-        const upcomingRows = rows
-          .filter(
-            (row) =>
-              deriveStatus({
-                storedStatus: row.session.status,
-                scheduledStartAt: row.session.scheduled_start_at,
-                scheduledEndAt: row.session.scheduled_end_at,
-                durationSeconds: row.video?.duration_seconds ?? null,
-                nowMs,
-              }) === 'upcoming',
-          )
+        const upcomingRows = withStatus
+          .filter((x) => x.status === 'upcoming')
+          .map((x) => x.row)
           .sort((a, b) => a.session.scheduled_start_at.localeCompare(b.session.scheduled_start_at));
         const next = upcomingRows[0];
         const nextValue = next
@@ -581,6 +620,70 @@ export function HomeScreen({ navigation }: Props) {
         } else {
           AsyncStorage.removeItem('haftawari.homeUpcomingSession.v1').catch(() => undefined);
         }
+        // The Sessions chip view + feed-dedupe projection: every
+        // non-cancelled session as a card-ready entry. Ordering
+        // mirrors the Sessions list screen: live newest-started
+        // first (like the header cards above), upcoming soonest
+        // first, completed most recent first — with completed
+        // repeats of the same recording collapsed to their earliest
+        // run (Sessions list fault 30: repeated test sessions filled
+        // the history with identical rows).
+        const toEntry = (
+          row: (typeof rows)[number],
+          status: HomeSessionEntry['status'],
+        ): HomeSessionEntry => {
+          const startAtMs = Date.parse(row.session.scheduled_start_at);
+          const durationSeconds = row.video?.duration_seconds ?? null;
+          return {
+            id: row.session.id,
+            status,
+            title: row.session.title ?? row.video?.title ?? 'Samagam',
+            thumbnailUrl: listThumbnailUrl(
+              row.video?.youtube_video_id ?? null,
+              row.video?.thumbnail_url ?? null,
+            ),
+            channelTitle: row.session.channel_title ?? row.video?.channel_title ?? null,
+            channelId: row.session.channel_id ?? row.video?.channel_id ?? null,
+            createdBy: row.session.created_by ?? row.video?.created_by ?? null,
+            startAtMs,
+            endAtMs:
+              startAtMs +
+              (durationSeconds != null
+                ? durationSeconds * 1000
+                : row.session.scheduled_end_at
+                  ? Date.parse(row.session.scheduled_end_at) - startAtMs
+                  : 0),
+            videoRowId: row.video?.id ?? row.session.video_id ?? null,
+            youtubeVideoId: row.video?.youtube_video_id ?? null,
+            durationSeconds,
+          };
+        };
+        const liveEntries = withStatus
+          .filter((x) => x.status === 'now_playing')
+          .map((x) => toEntry(x.row, 'now_playing'))
+          .sort((a, b) => b.startAtMs - a.startAtMs);
+        const upcomingEntries = withStatus
+          .filter((x) => x.status === 'upcoming')
+          .map((x) => toEntry(x.row, 'upcoming'))
+          .sort((a, b) => a.startAtMs - b.startAtMs);
+        const completedAsc = withStatus
+          .filter((x) => x.status === 'completed')
+          .map((x) => toEntry(x.row, 'completed'))
+          .sort((a, b) => a.startAtMs - b.startAtMs);
+        const seenCompletedVideos = new Set<string>();
+        const completedEntries = completedAsc
+          .filter((e) => {
+            if (!e.videoRowId) return true;
+            if (seenCompletedVideos.has(e.videoRowId)) return false;
+            seenCompletedVideos.add(e.videoRowId);
+            return true;
+          })
+          .sort((a, b) => b.startAtMs - a.startAtMs);
+        setAllSessions({
+          live: liveEntries,
+          upcoming: upcomingEntries,
+          completed: completedEntries,
+        });
       } catch {
         // Sessions presence on Home is an entry-point nicety; a failed
         // check must never break the feed — the row just stays plain.
@@ -640,6 +743,18 @@ export function HomeScreen({ navigation }: Props) {
   const startFeed = useCallback(async () => {
     const generation = ++generationRef.current;
     loadingRef.current = true;
+    // The Sessions chip is a VIEW, not a feed filter (user order,
+    // 30 Nov 2026): no pager is built for it and the feed items are
+    // left untouched — the render branch below the chips swaps the
+    // feed list for the sessions view. The generation bump above
+    // still invalidates any in-flight pager's late page.
+    if (selectedChip === SESSIONS_CHIP) {
+      pagerRef.current = null;
+      loadingRef.current = false;
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     await hydrateChipCacheFromStore();
     if (generationRef.current !== generation) return;
     // keepPreviousData (blueprint round 2, fault 1/N2): a chip
@@ -804,6 +919,8 @@ export function HomeScreen({ navigation }: Props) {
   // filter and restarts the pager (effect above). The Live filter
   // shows every channel's currently-live broadcast (user order,
   // 27 Nov 2026: the Live chip is a feed, not a jump to Sessions).
+  // The one exception is the Sessions chip (30 Nov 2026): it is a
+  // view switch, and startFeed short-circuits it — no pager runs.
   // The loading flag flips in a timer callback, matching the
   // codebase's no-sync-setState-in-handler-adjacent pattern for
   // feed restarts.
@@ -829,6 +946,38 @@ export function HomeScreen({ navigation }: Props) {
     return map;
   }, [channels, channel]);
 
+  // Session dedupe (user report, 30 Nov 2026: "I only went LIVE —
+  // why is it also an upload?"): a video with a LIVE or UPCOMING
+  // session is represented on Home ONLY by its session card (the
+  // FlatList header on All/Live). The pager's own catalogue↔upload
+  // dedupe cannot see sessions, so the session's own catalogue row
+  // ALSO rendered as a plain video card directly under the NOW
+  // PLAYING card (and an upload twin of the same video would too).
+  // The suppression is derived at render from the sessions check's
+  // live/upcoming entries — matched on BOTH the video row id and
+  // the YouTube id — so it lands the moment a session goes live
+  // and lifts the moment it completes (the completed presentation
+  // is unchanged). It applies only on the chips where the session
+  // cards actually render (All, Live): on topic/channel chips no
+  // session card renders, so the plain card stays — a video is
+  // never hidden entirely.
+  const feedItems = useMemo(() => {
+    if (selectedChip !== ALL_CHIP && selectedChip !== 'Live') return items;
+    const rowIds = new Set<string>();
+    const ytIds = new Set<string>();
+    for (const e of [...allSessions.live, ...allSessions.upcoming]) {
+      if (e.videoRowId) rowIds.add(e.videoRowId);
+      if (e.youtubeVideoId) ytIds.add(e.youtubeVideoId);
+    }
+    if (rowIds.size === 0 && ytIds.size === 0) return items;
+    return items.filter((item) =>
+      item.kind === 'catalogue'
+        ? !rowIds.has(item.video.id) &&
+          !(item.video.youtube_video_id != null && ytIds.has(item.video.youtube_video_id))
+        : !ytIds.has(item.meta.youtubeVideoId),
+    );
+  }, [items, selectedChip, allSessions]);
+
   // Stable per-card display data: one CardVideoData object per item,
   // rebuilt only when the feed, the avatars or the live map change —
   // never on a saved-state toggle. The live map feeds the QA 49
@@ -849,7 +998,7 @@ export function HomeScreen({ navigation }: Props) {
   const STATS_ASKED_CAP = 2000;
   const cardDataByKey = useMemo(() => {
     const map = new Map<string, CardVideoData>();
-    for (const item of items) {
+    for (const item of feedItems) {
       map.set(
         item.key,
         item.kind === 'catalogue'
@@ -866,12 +1015,12 @@ export function HomeScreen({ navigation }: Props) {
       );
     }
     return map;
-  }, [items, avatarUrl, avatarByChannelId, liveMap, statsMap]);
+  }, [feedItems, avatarUrl, avatarByChannelId, liveMap, statsMap]);
 
   useEffect(() => {
     if (!isYouTubeConfigured) return;
     const missing: string[] = [];
-    for (const item of items) {
+    for (const item of feedItems) {
       // Catalogue rows (no statistics of their own) AND upload
       // items whose metadata arrived without a view count (fix
       // round 5, #5 — some cards showed no count at all).
@@ -912,7 +1061,7 @@ export function HomeScreen({ navigation }: Props) {
     return () => {
       active = false;
     };
-  }, [items]);
+  }, [feedItems]);
 
   // Admin-presented session cards (viewer fix, 30 Nov 2026): the
   // card avatar is the presenting admin's REAL DP, resolved via
@@ -931,6 +1080,11 @@ export function HomeScreen({ navigation }: Props) {
     if (upcomingSession && isAdminPresenter(upcomingSession.channelId) && upcomingSession.createdBy) {
       ids.add(upcomingSession.createdBy);
     }
+    // The Sessions view's cards (including completed admin-presented
+    // sessions) resolve their DP through the same cache.
+    for (const e of [...allSessions.live, ...allSessions.upcoming, ...allSessions.completed]) {
+      if (isAdminPresenter(e.channelId) && e.createdBy) ids.add(e.createdBy);
+    }
     for (const id of ids) {
       if (presenterAskedRef.current.has(id)) continue;
       presenterAskedRef.current.add(id);
@@ -944,7 +1098,7 @@ export function HomeScreen({ navigation }: Props) {
         );
       });
     }
-  }, [liveSessions, upcomingSession]);
+  }, [liveSessions, upcomingSession, allSessions]);
 
   // The NOW PLAYING sessions as NORMAL feed cards (user order,
   // 27 Nov 2026: on YouTube's home the live item is an ordinary big
@@ -1037,6 +1191,164 @@ export function HomeScreen({ navigation }: Props) {
       channelId: upcomingSession.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
     };
   }, [upcomingSession, channel, avatarUrl, avatarByChannelId, presenterAvatars]);
+
+  // ── Sessions chip view ─────────────────────────────────────────
+  // Completed-session join totals for the Sessions view, under the
+  // Sessions list's honesty gate (APK v3 item 5): totals from the
+  // 0017 definer RPC are TRUE totals shown to everyone; the
+  // direct-read fallback shows only to the admin or a participant
+  // of that session — never a partial roster count dressed as a
+  // total. Fetched only while the Sessions chip is selected.
+  const [sessionJoinTotals, setSessionJoinTotals] = useState<Map<string, number>>(new Map());
+  const [sessionTotalsVerified, setSessionTotalsVerified] = useState(false);
+  const [myJoinedSessionIds, setMyJoinedSessionIds] = useState<Set<string>>(new Set());
+  const completedIdsKey = useMemo(
+    () =>
+      allSessions.completed
+        .map((e) => e.id)
+        .sort()
+        .join(','),
+    [allSessions.completed],
+  );
+  useEffect(() => {
+    if (selectedChip !== SESSIONS_CHIP) return;
+    const ids = completedIdsKey ? completedIdsKey.split(',') : [];
+    let cancelled = false;
+    void (async () => {
+      if (ids.length === 0) {
+        if (!cancelled) {
+          setSessionJoinTotals(new Map());
+          setSessionTotalsVerified(false);
+          setMyJoinedSessionIds(new Set());
+        }
+        return;
+      }
+      const res = await getSessionJoinTotals(ids);
+      if (cancelled) return;
+      setSessionJoinTotals(res.totals);
+      setSessionTotalsVerified(res.verified);
+      if (res.verified || !user) {
+        setMyJoinedSessionIds(new Set());
+        return;
+      }
+      const mine = isAdmin ? new Set<string>(ids) : await getMyJoinedSessionIds(ids, user.id);
+      if (cancelled) return;
+      setMyJoinedSessionIds(mine);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedChip, completedIdsKey, user, isAdmin]);
+
+  // The Sessions view's sections — NOW PLAYING / UPCOMING /
+  // COMPLETED, the Sessions list's grouping and titles. Every entry
+  // renders as the same FeedCard the header session cards use, with
+  // the presenter resolved exactly as there (v97/v98): the picked
+  // channel's own logo from the panel map, or the admin's real DP +
+  // "Uploaded by Admin". Live entries observe their real watching
+  // count through FeedCard's sessionId path; completed entries read
+  // "Streamed … ago" (+ the joined total where this viewer may see
+  // one, per the gate above).
+  const sessionsSections = useMemo<
+    {
+      status: HomeSessionEntry['status'];
+      title: string;
+      data: { sessionId: string; card: CardVideoData }[];
+    }[]
+  >(() => {
+    const buildCard = (e: HomeSessionEntry): CardVideoData => {
+      const adminPresented = isAdminPresenter(e.channelId);
+      const presenterAvatar = adminPresented
+        ? e.createdBy
+          ? presenterAvatars.get(e.createdBy) ?? null
+          : null
+        : e.channelId && e.channelId !== OFFICIAL_CHANNEL_ID
+          ? avatarByChannelId.get(e.channelId) ?? null
+          : avatarUrl;
+      const presenterLine = adminPresented
+        ? ADMIN_PRESENTER_TITLE
+        : (e.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji');
+      const resolvedChannelId = e.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID;
+      if (e.status === 'now_playing') {
+        return {
+          key: `session-${e.id}`,
+          title: e.title,
+          thumbnailUrl: e.thumbnailUrl,
+          durationSeconds: null,
+          broadcastState: 'none',
+          nowPlayingSession: true,
+          sessionId: e.id,
+          sessionStartAtMs: e.startAtMs,
+          channelLine: presenterLine,
+          metaLine: 'Samagam Session',
+          channelAvatarUrl: presenterAvatar,
+          youtubeVideoId: null,
+          channelId: resolvedChannelId,
+        };
+      }
+      if (e.status === 'upcoming') {
+        return {
+          key: `session-upcoming-${e.id}`,
+          title: e.title,
+          thumbnailUrl: e.thumbnailUrl,
+          durationSeconds: null,
+          broadcastState: 'none',
+          upcomingSession: true,
+          channelLine: presenterLine,
+          metaLine: `Starts ${formatSessionStart(e.startAtMs)}`,
+          channelAvatarUrl: presenterAvatar,
+          youtubeVideoId: null,
+          channelId: resolvedChannelId,
+        };
+      }
+      const joined =
+        sessionTotalsVerified || isAdmin || myJoinedSessionIds.has(e.id)
+          ? (sessionJoinTotals.get(e.id) ?? null)
+          : null;
+      const streamed = formatStreamedAgo(new Date(e.endAtMs).toISOString(), serverClock.nowMs());
+      return {
+        key: `session-completed-${e.id}`,
+        title: e.title,
+        thumbnailUrl: e.thumbnailUrl,
+        durationSeconds: e.durationSeconds,
+        broadcastState: 'none',
+        channelLine: presenterLine,
+        metaLine: joined != null ? `${streamed} · ${joined} joined` : streamed,
+        channelAvatarUrl: presenterAvatar,
+        youtubeVideoId: null,
+        channelId: resolvedChannelId,
+      };
+    };
+    const toSection = (
+      status: HomeSessionEntry['status'],
+      title: string,
+      entries: HomeSessionEntry[],
+    ) => ({
+      status,
+      title,
+      data: entries.map((e) => ({ sessionId: e.id, card: buildCard(e) })),
+    });
+    return [
+      toSection('now_playing', 'NOW PLAYING', allSessions.live),
+      toSection('upcoming', 'UPCOMING', allSessions.upcoming),
+      toSection('completed', 'COMPLETED', allSessions.completed),
+    ];
+  }, [
+    allSessions,
+    presenterAvatars,
+    avatarByChannelId,
+    avatarUrl,
+    channel,
+    sessionJoinTotals,
+    sessionTotalsVerified,
+    myJoinedSessionIds,
+    isAdmin,
+  ]);
+
+  const sessionsEmpty =
+    allSessions.live.length === 0 &&
+    allSessions.upcoming.length === 0 &&
+    allSessions.completed.length === 0;
 
   // Mirror of savedIds for the stable toggle handler below.
   const savedIdsRef = useRef(savedIds);
@@ -1166,7 +1478,7 @@ export function HomeScreen({ navigation }: Props) {
       // first card (ref-1 goes straight from the tab row to card 1).
       // The Sessions entry strip renders after the SECOND card (or
       // after the only card), never above card 1.
-      const stripAfter = Math.min(1, items.length - 1);
+      const stripAfter = Math.min(1, feedItems.length - 1);
       if (columns > 1) {
         // Grid mode (wide screens): cells only — the Sessions strip
         // moves to the list header, since a full-width strip inside
@@ -1232,7 +1544,7 @@ export function HomeScreen({ navigation }: Props) {
       handleShareItem,
       handleChannelPressItem,
       handleOpenPlaylistItem,
-      items.length,
+      feedItems.length,
       feedStrip,
       columns,
       styles,
@@ -1313,6 +1625,68 @@ export function HomeScreen({ navigation }: Props) {
           title="Backend not configured"
           message="Samagams will appear here once the app is connected to its data sources."
         />
+      ) : selectedChip === SESSIONS_CHIP ? (
+        // The Sessions view (user order, 30 Nov 2026): every real
+        // session grouped like the Sessions list — live first,
+        // upcoming soonest first, completed most recent first —
+        // without leaving Home. Data comes from the same sessions
+        // check that drives the header cards (30s sweep + realtime),
+        // so it is never stale and never invented.
+        sessionsEmpty ? (
+          <EmptyState
+            title="No samagam sessions yet"
+            message="Samagam Sessions are scheduled group playbacks — when one is announced it will appear here, play live for everyone together, and stay listed after it finishes."
+          />
+        ) : (
+          <SectionList
+            sections={sessionsSections}
+            keyExtractor={(item) => item.card.key}
+            renderItem={({ item }) => (
+              <FeedCard
+                data={item.card}
+                presenceKeyHint={presenceKeyHint}
+                onPress={() => navigation.navigate('SessionWatch', { sessionId: item.sessionId })}
+                onChannelPress={() => {
+                  // Admin-presented sessions have no channel page.
+                  if (isAdminPresenter(item.card.channelId)) return;
+                  navigation.navigate('Channel', { channelId: item.card.channelId });
+                }}
+              />
+            )}
+            renderSectionHeader={({ section }) => (
+              <View style={styles.sectionHeader}>
+                <Text
+                  style={[
+                    styles.sectionTitle,
+                    section.status === 'now_playing' && styles.sectionTitlePlaying,
+                  ]}
+                >
+                  {section.title}
+                </Text>
+                <Text style={styles.sectionCount}>{section.data.length}</Text>
+              </View>
+            )}
+            renderSectionFooter={({ section }) => {
+              if (section.data.length > 0) return null;
+              const line =
+                section.status === 'now_playing'
+                  ? 'No samagam is playing right now.'
+                  : section.status === 'upcoming'
+                    ? 'No samagam is scheduled right now — new sessions appear here when they are announced.'
+                    : 'No finished samagams yet.';
+              return (
+                <View style={styles.sectionEmpty}>
+                  <Text style={styles.sectionEmptyText}>{line}</Text>
+                </View>
+              );
+            }}
+            stickySectionHeadersEnabled={false}
+            contentContainerStyle={{
+              paddingBottom: layout.bottomNavHeight + insets.bottom + 24 + dockInset,
+            }}
+            {...FEED_LIST_PERF}
+          />
+        )
       ) : loading && items.length === 0 ? (
         <View>
           {/* Skeleton-first loading (Chat 2 fault 1, 28 Nov 2026):
@@ -1377,7 +1751,7 @@ export function HomeScreen({ navigation }: Props) {
             numColumns={columns}
             columnWrapperStyle={columns > 1 ? styles.gridRow : undefined}
             ref={feedRef}
-            data={items}
+            data={feedItems}
             renderItem={renderItem}
             keyExtractor={keyExtractor}
             // The bottom bar is an OVERLAY now (blur material): the
@@ -1457,6 +1831,35 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   sessionsLines: { flex: 1 },
   sessionsTitle: { ...typography.channelName, fontWeight: '600', color: colors.text },
   sessionsSub: { ...typography.metadata, color: colors.textSecondary, marginTop: 1 },
+  // Sessions view section chrome — the Sessions list screen's own
+  // values, so the Home view and the Sessions page read as one
+  // design (section title + real count pill + honest empty line).
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.md,
+  },
+  sectionTitle: {
+    ...typography.sectionTitle,
+    color: colors.text,
+    letterSpacing: 0.3,
+  },
+  sectionTitlePlaying: { color: colors.accent },
+  sectionCount: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textSecondary,
+    backgroundColor: colors.surfaceVariant,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 1,
+    overflow: 'hidden',
+  },
+  sectionEmpty: { paddingHorizontal: spacing.lg, paddingBottom: spacing.md },
+  sectionEmptyText: { fontSize: 13, lineHeight: 18, color: colors.textSecondary },
   feedContent: { paddingBottom: layout.bottomNavHeight + 24 },
   // Grid cell (blueprint round 2, fault 6): NEVER bare flex:1 — in
   // a numColumns list a short last row stretches its cells to the
