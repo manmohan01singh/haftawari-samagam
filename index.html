@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover" />
+    <title>YouTube Gurbani</title>
+    <meta name="theme-color" content="#FFFFFF" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0F0F0F" />
+    <meta name="description" content="Haftawari and Amritvela kirtan samagams, scheduled and shared." />
+    <!-- SPA fallback restore (pairs with public/404.html): GitHub
+         Pages serves 404.html for deep app URLs; that page redirects
+         here with the path encoded as ?/path. Restore the real URL
+         before the bundle boots so React Navigation linking opens
+         the intended screen. Standard spa-github-pages snippet. -->
+    <script type="text/javascript">
+      (function (l) {
+        if (l.search[1] === '/') {
+          var decoded = l.search
+            .slice(1)
+            .split('&')
+            .map(function (s) {
+              return s.replace(/~and~/g, '&');
+            })
+            .join('?');
+          window.history.replaceState(null, null, l.pathname.slice(0, -1) + decoded + l.hash);
+        }
+      })(window.location);
+    </script>
+    <!-- PWA manifest (public/manifest.webmanifest) + install icons.
+         Relative hrefs: the web build is served under a base path
+         (experiments.baseUrl, e.g. GitHub Pages /haftawari-samagam/),
+         so root-absolute paths would 404. -->
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="icon-192.png" />
+    <!-- Warm up the connections the first screen needs (QA perf pass):
+         the backend (feed data), the YouTube API (channel data) and
+         the thumbnail CDN. DNS + TLS for these complete while the JS
+         bundle downloads/parses instead of serially afterwards. -->
+    <link rel="preconnect" href="https://umbdfrjxcxootvshxveg.supabase.co" />
+    <link rel="preconnect" href="https://www.googleapis.com" />
+    <link rel="preconnect" href="https://i.ytimg.com" />
+    <link rel="preconnect" href="https://www.youtube.com" />
+    <!-- The `react-native-web` recommended style reset: https://necolas.github.io/react-native-web/docs/setup/#root-element -->
+    <style id="expo-reset">
+      /* These styles make the body full-height */
+      html,
+      body {
+        height: 100%;
+      }
+      /* These styles disable body scrolling if you are using <ScrollView> */
+      body {
+        overflow: hidden;
+        /* App background from the first paint — no grey/white flash
+           while the bundle loads (QA issue 1). */
+        background-color: #ffffff;
+      }
+      /* These styles make the root element full-height */
+      #root {
+        display: flex;
+        height: 100%;
+        flex: 1;
+      }
+      /* Tap reliability (PWA): `manipulation` removes the double-tap-zoom
+         gesture (and its tap delay / swallowed first taps) on mobile
+         browsers for every element that is not a scroll surface, and the
+         transparent highlight removes the grey flash that made taps feel
+         unregistered. Scroll containers keep their native panning:
+         react-native-web sets its own touch-action on them. */
+      html,
+      body {
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+      }
+      [role='button'],
+      a,
+      button,
+      input,
+      textarea {
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+      }
+      /* Gesture hygiene (UX Fix 2, gestures round): a drag must never
+         turn into a text selection or a long-press callout — the live
+         audit caught a pull-down on the Home header selecting the
+         title text (blue highlight) instead of gesturing, which is
+         exactly the kind of fight that makes drags feel broken.
+         App-shell text is not selectable; real inputs stay selectable
+         so search/chat fields behave normally. */
+      body {
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+      }
+      input,
+      textarea,
+      [contenteditable='true'] {
+        -webkit-user-select: text;
+        user-select: text;
+      }
+    </style>
+    <style id="app-splash">
+      /* Static first-paint shell (QA issues 1/2/4): shown by the
+         browser BEFORE any JavaScript runs, so a cold load is never a
+         blank grey page. React replaces #root's contents on mount.
+         Pure CSS — no JS, ~0 cost. Colours mirror the app
+         theme (white surface, #f2f2f2 skeleton, own brand mark). */
+      .app-splash {
+        position: absolute;
+        inset: 0;
+        background-color: #ffffff;
+        font-family: -apple-system, Roboto, 'Segoe UI', sans-serif;
+        color: #0f0f0f;
+        display: flex;
+        flex-direction: column;
+      }
+      .app-splash-bar {
+        height: 56px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 16px;
+      }
+      .app-splash-name {
+        font-size: 19px;
+        font-weight: 700;
+        letter-spacing: -0.3px;
+      }
+      .app-splash-suffix {
+        font-size: 13px;
+        font-weight: 600;
+        color: #606060;
+        margin-left: 3px;
+        letter-spacing: 0;
+      }
+      /* No hero block and NO brand image (user's phone findings,
+         28 + 29 Nov 2026): an earlier splash opened with a big red
+         mark + "Loading…" over detached skeleton bars and read as
+         broken; the brand <img> beside the wordmark then showed a
+         broken-image icon whenever the app was opened from a deep
+         link (its relative src resolved under the deep path and
+         404'd). The shell now mirrors the Home page it leads to —
+         wordmark-only brand bar, chips row, feed cards in their
+         real proportions — and nothing else. */
+      .app-splash-chips {
+        display: flex;
+        gap: 8px;
+        padding: 10px 16px 14px;
+      }
+      .app-splash-chip {
+        height: 32px;
+        border-radius: 8px;
+        background-color: #e5e5e5;
+      }
+      .app-splash-card {
+        padding-bottom: 16px;
+      }
+      /* Skeleton pulse, matching the in-app SkeletonCard rhythm
+         (0.55 <-> 1, 1100ms legs) so the shell reads as loading,
+         not frozen. */
+      @keyframes app-splash-pulse {
+        0%, 100% { opacity: 0.55; }
+        50% { opacity: 1; }
+      }
+      .app-splash-thumb, .app-splash-line, .app-splash-chip, .app-splash-avatar {
+        animation: app-splash-pulse 2.2s ease-in-out infinite;
+      }
+      .app-splash-thumb {
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        background-color: #e5e5e5;
+      }
+      .app-splash-lines {
+        padding: 12px 16px 0;
+      }
+      .app-splash-line {
+        height: 17px;
+        border-radius: 4px;
+        background-color: #e5e5e5;
+        margin-bottom: 6px;
+      }
+      .app-splash-meta {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 16px 0;
+      }
+      .app-splash-avatar {
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        background-color: #e5e5e5;
+        flex: none;
+      }
+      .app-splash-meta-lines { flex: 1; }
+      .app-splash-meta-lines .app-splash-line { height: 13px; }
+      /* Dark theme LAST (fix, 29 Nov 2026): this block used to sit
+         mid-sheet, and the base .app-splash-thumb / -line / -avatar
+         rules BELOW it (same specificity, later in the sheet) won
+         the cascade — so in dark mode the thumbs and lines painted
+         LIGHT grey #e5e5e5 on the black page: huge harsh slabs.
+         Kept at the end, the dark tones (the app's own dark
+         surfaceVariant #272727 on the #0f0f0f ground) always win. */
+      @media (prefers-color-scheme: dark) {
+        .app-splash { background-color: #0f0f0f; color: #ffffff; }
+        .app-splash-suffix { color: #aaaaaa; }
+        .app-splash-thumb, .app-splash-line, .app-splash-chip, .app-splash-avatar { background-color: #272727; }
+      }
+    </style>
+  <meta name="theme-color" content="#FFFFFF">
+<meta name="description" content="Haftawari and Amritvela kirtan samagams, scheduled and shared.">
+<link rel="icon" href="/favicon.ico"/></head>
+
+  <body>
+    <!-- Use static rendering with Expo Router to support running without JavaScript. -->
+    <noscript>
+      YouTube Gurbani needs JavaScript to run. Please enable JavaScript in your browser and
+      reload this page.
+    </noscript>
+    <!-- The root element for your Expo app. Its static splash content
+         (below) is replaced by React on mount. -->
+    <div id="root">
+      <div class="app-splash" aria-hidden="true">
+        <div class="app-splash-bar">
+          <div class="app-splash-name">YouTube<span class="app-splash-suffix">Gurbani</span></div>
+        </div>
+        <div class="app-splash-chips">
+          <div class="app-splash-chip" style="width: 52px"></div>
+          <div class="app-splash-chip" style="width: 76px"></div>
+          <div class="app-splash-chip" style="width: 64px"></div>
+          <div class="app-splash-chip" style="width: 84px"></div>
+        </div>
+        <div class="app-splash-card">
+          <div class="app-splash-thumb"></div>
+          <div class="app-splash-lines">
+            <div class="app-splash-line" style="width: 92%"></div>
+            <div class="app-splash-line" style="width: 64%"></div>
+          </div>
+          <div class="app-splash-meta">
+            <div class="app-splash-avatar"></div>
+            <div class="app-splash-meta-lines">
+              <div class="app-splash-line" style="width: 45%"></div>
+              <div class="app-splash-line" style="width: 30%; margin-bottom: 0"></div>
+            </div>
+          </div>
+        </div>
+        <div class="app-splash-card">
+          <div class="app-splash-thumb"></div>
+          <div class="app-splash-lines">
+            <div class="app-splash-line" style="width: 85%"></div>
+            <div class="app-splash-line" style="width: 55%"></div>
+          </div>
+          <div class="app-splash-meta">
+            <div class="app-splash-avatar"></div>
+            <div class="app-splash-meta-lines">
+              <div class="app-splash-line" style="width: 40%"></div>
+              <div class="app-splash-line" style="width: 28%; margin-bottom: 0"></div>
+            </div>
+          </div>
+        </div>
+        <div class="app-splash-card">
+          <div class="app-splash-thumb"></div>
+          <div class="app-splash-lines">
+            <div class="app-splash-line" style="width: 88%"></div>
+            <div class="app-splash-line" style="width: 60%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  <script src="/_expo/static/js/web/index-a76661a8754f748d107ef7b60e849772.js" defer></script>
+</body>
+</html>
