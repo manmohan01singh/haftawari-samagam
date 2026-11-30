@@ -66,6 +66,8 @@ import {
   resolvePresenterPick,
 } from '../components/PresenterPickerSheet';
 import { ADMIN_PRESENTER_CHANNEL_ID } from '../../channel/presenter';
+import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
+import { Image as ExpoImage } from 'expo-image';
 
 type Props = NativeStackScreenProps<AdminStackParamList, 'AdminAddVideo'>;
 
@@ -215,6 +217,11 @@ function WizardContent({
   // Presenter: 'original' | 'admin' | a registry channel id
   const [presenterPick, setPresenterPick] = useState<string>('original');
   const [presenterSheetOpen, setPresenterSheetOpen] = useState(false);
+  // The admin's picked built-in avatar (profiles.avatar_id, mirrored
+  // in the device avatar store): every presenter preview below shows
+  // IT for the "Uploaded by Admin" pick, not the Google photo —
+  // the item-E precedence the sangat-facing surfaces already use.
+  const ownBuiltInAvatar = useOwnBuiltInAvatarSource();
 
   // Step 4 — when: the cards commit directly; two of them expand
   // in place (Go LIVE's confirm, Schedule's date/time).
@@ -1218,6 +1225,7 @@ function WizardContent({
             pick={presenterPick}
             video={video}
             adminAvatarUrl={ctx.profile.avatar_url ?? null}
+            adminBuiltInSource={ownBuiltInAvatar}
             onPress={() => setPresenterSheetOpen(true)}
           />
           <Text style={styles.help}>
@@ -1241,7 +1249,16 @@ function WizardContent({
               {title.trim() || video?.title}
             </Text>
             <View style={styles.reviewRow}>
-              {presenterAvatarUrl ? (
+              {presenterPick === ADMIN_PRESENTER_CHANNEL_ID && ownBuiltInAvatar ? (
+                <View style={[styles.reviewAvatar, styles.reviewAvatarBuiltInClip]}>
+                  <ExpoImage
+                    source={ownBuiltInAvatar}
+                    style={styles.reviewAvatarFill}
+                    contentFit="cover"
+                    contentPosition="top"
+                  />
+                </View>
+              ) : presenterAvatarUrl ? (
                 <Image source={{ uri: presenterAvatarUrl }} style={styles.reviewAvatar} />
               ) : presenterPick === ADMIN_PRESENTER_CHANNEL_ID ? (
                 <View style={[styles.reviewAvatar, styles.optionAvatarFallback]}>
@@ -1402,6 +1419,7 @@ function WizardContent({
         value={presenterPick}
         onPick={setPresenterPick}
         adminAvatarUrl={ctx.profile.avatar_url ?? null}
+        adminBuiltInSource={ownBuiltInAvatar}
         originalTitle={video?.channel_title ?? null}
       />
       <ThumbnailCropSheet
@@ -1540,6 +1558,8 @@ const createStyles = (colors: ThemeColors) =>
     },
     reviewRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     reviewAvatar: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.surfaceVariant },
+    reviewAvatarBuiltInClip: { overflow: 'hidden' },
+    reviewAvatarFill: { width: 28, height: 28 },
     optionAvatarFallback: { alignItems: 'center', justifyContent: 'center' },
     optionAvatarLetter: { ...typography.cardTitle, color: colors.textSecondary },
     footer: {

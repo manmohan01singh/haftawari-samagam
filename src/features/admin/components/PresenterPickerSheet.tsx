@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image as ExpoImage, type ImageSource } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { Video } from '../../../types/database';
@@ -83,18 +84,26 @@ export function PresenterRow({
   pick,
   video,
   adminAvatarUrl,
+  adminBuiltInSource,
   onPress,
   label = 'Presented by',
 }: {
   pick: string;
   video: Video | null;
   adminAvatarUrl: string | null;
+  /**
+   * The admin's picked built-in avatar (item E precedence): when
+   * the pick is the admin and a built-in pick exists, it renders
+   * instead of the profile photo — the same DP the sangat sees.
+   */
+  adminBuiltInSource?: ImageSource | null;
   onPress: () => void;
   label?: string;
 }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const avatarUrl = presenterPickAvatarUrl(pick, adminAvatarUrl);
+  const showBuiltIn = pick === PRESENTER_PICK_ADMIN && adminBuiltInSource != null;
   const text = presenterPickLabel(pick, video);
   return (
     <View>
@@ -105,7 +114,16 @@ export function PresenterRow({
         accessibilityRole="button"
         accessibilityLabel={`${label}: ${text}. Tap to change.`}
       >
-        {avatarUrl ? (
+        {showBuiltIn ? (
+          <View style={[styles.rowAvatar, styles.rowAvatarBuiltInClip]}>
+            <ExpoImage
+              source={adminBuiltInSource}
+              style={styles.rowAvatarFill}
+              contentFit="cover"
+              contentPosition="top"
+            />
+          </View>
+        ) : avatarUrl ? (
           <Image source={{ uri: avatarUrl }} style={styles.rowAvatar} />
         ) : pick === PRESENTER_PICK_ADMIN ? (
           <View style={[styles.rowAvatar, styles.rowAvatarFallback]}>
@@ -132,6 +150,7 @@ export function PresenterPickerSheet({
   value,
   onPick,
   adminAvatarUrl,
+  adminBuiltInSource,
   originalTitle,
   showOriginal = true,
 }: {
@@ -140,6 +159,8 @@ export function PresenterPickerSheet({
   value: string;
   onPick: (pick: string) => void;
   adminAvatarUrl: string | null;
+  /** The admin's picked built-in avatar — wins over the photo (item E). */
+  adminBuiltInSource?: ImageSource | null;
   originalTitle: string | null;
   showOriginal?: boolean;
 }) {
@@ -164,6 +185,7 @@ export function PresenterPickerSheet({
           <ScrollView style={styles.sheetScroll} contentContainerStyle={styles.sheetBody}>
             <OptionCard
               avatarUrl={adminAvatarUrl}
+              avatarBuiltInSource={adminBuiltInSource}
               avatarLetter="A"
               title={ADMIN_PRESENTER_TITLE}
               sub="Your profile photo with this label, instead of a channel."
@@ -221,6 +243,8 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surface,
     },
     rowAvatar: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.surfaceVariant },
+    rowAvatarBuiltInClip: { overflow: 'hidden' },
+    rowAvatarFill: { width: 28, height: 28 },
     rowAvatarFallback: { alignItems: 'center', justifyContent: 'center' },
     rowAvatarLetter: { ...typography.chip, color: colors.textSecondary },
     rowText: { ...typography.body, color: colors.text, flex: 1 },

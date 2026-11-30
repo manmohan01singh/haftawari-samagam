@@ -1272,11 +1272,17 @@ export function HomeScreen({ navigation }: Props) {
       const adminPresented = isAdminPresenter(e.channelId);
       const presenterAvatar = adminPresented
         ? e.createdBy
-          ? presenterAvatars.get(e.createdBy) ?? null
+          ? presenterAvatars.get(e.createdBy)?.avatarUrl ?? null
           : null
         : e.channelId && e.channelId !== OFFICIAL_CHANNEL_ID
           ? avatarByChannelId.get(e.channelId) ?? null
           : avatarUrl;
+      // The presenter's built-in pick (item E) outranks the photo,
+      // exactly as on the header session cards above.
+      const presenterBuiltInId =
+        adminPresented && e.createdBy
+          ? presenterAvatars.get(e.createdBy)?.avatarId ?? null
+          : null;
       const presenterLine = adminPresented
         ? ADMIN_PRESENTER_TITLE
         : (e.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji');
@@ -1294,6 +1300,7 @@ export function HomeScreen({ navigation }: Props) {
           channelLine: presenterLine,
           metaLine: 'Samagam Session',
           channelAvatarUrl: presenterAvatar,
+          channelAvatarBuiltInId: presenterBuiltInId,
           youtubeVideoId: null,
           channelId: resolvedChannelId,
         };
@@ -1309,6 +1316,7 @@ export function HomeScreen({ navigation }: Props) {
           channelLine: presenterLine,
           metaLine: `Starts ${formatSessionStart(e.startAtMs)}`,
           channelAvatarUrl: presenterAvatar,
+          channelAvatarBuiltInId: presenterBuiltInId,
           youtubeVideoId: null,
           channelId: resolvedChannelId,
         };
@@ -1327,6 +1335,7 @@ export function HomeScreen({ navigation }: Props) {
         channelLine: presenterLine,
         metaLine: joined != null ? `${streamed} · ${joined} joined` : streamed,
         channelAvatarUrl: presenterAvatar,
+        channelAvatarBuiltInId: presenterBuiltInId,
         youtubeVideoId: null,
         channelId: resolvedChannelId,
       };

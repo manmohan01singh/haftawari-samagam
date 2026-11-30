@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image as ExpoImage, type ImageSource } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 
@@ -13,6 +14,7 @@ export function OptionCard({
   selected,
   icon,
   avatarUrl,
+  avatarBuiltInSource,
   avatarLetter,
   title,
   sub,
@@ -22,6 +24,13 @@ export function OptionCard({
   selected: boolean;
   icon?: string;
   avatarUrl?: string | null;
+  /**
+   * A picked built-in avatar (src/config/avatars.ts) as an image
+   * source. When present it wins over avatarUrl — the same
+   * precedence UserAvatar applies everywhere the admin's own DP
+   * renders (item E): what the admin picked is what they see.
+   */
+  avatarBuiltInSource?: ImageSource | null;
   avatarLetter?: string;
   title: string;
   sub?: string;
@@ -39,7 +48,16 @@ export function OptionCard({
       accessibilityState={{ selected, disabled: !!disabled }}
       accessibilityLabel={sub ? `${title}. ${sub}` : title}
     >
-      {avatarUrl ? (
+      {avatarBuiltInSource ? (
+        <View style={[styles.optionAvatar, styles.optionAvatarBuiltInClip]}>
+          <ExpoImage
+            source={avatarBuiltInSource}
+            style={styles.optionAvatarFill}
+            contentFit="cover"
+            contentPosition="top"
+          />
+        </View>
+      ) : avatarUrl ? (
         <Image source={{ uri: avatarUrl }} style={styles.optionAvatar} />
       ) : avatarLetter ? (
         <View style={[styles.optionAvatar, styles.optionAvatarFallback]}>
@@ -81,6 +99,8 @@ const createStyles = (colors: ThemeColors) =>
     optionCardOn: { borderColor: colors.accent, backgroundColor: colors.surfaceVariant },
     optionDisabled: { opacity: 0.45 },
     optionAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.surfaceVariant },
+    optionAvatarBuiltInClip: { overflow: 'hidden' },
+    optionAvatarFill: { width: 40, height: 40 },
     optionAvatarFallback: { alignItems: 'center', justifyContent: 'center' },
     optionAvatarLetter: { ...typography.cardTitle, color: colors.textSecondary },
     optionText: { flex: 1, gap: spacing.xs },
