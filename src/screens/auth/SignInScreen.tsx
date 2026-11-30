@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState, type ElementRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type ElementRef } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { branding } from '../../config/branding';
 import { goBackOrTab } from '../../navigation/safeBack';
@@ -36,7 +37,36 @@ export function SignInScreen({ navigation }: Props) {
   const styles = useMemo(() => createStyles(colors), [colors]);
   // Set when the user landed here from a FAILED email link (expired /
   // already used) — explains why they are signed out.
-  const { linkError } = useAuth();
+  const { linkError, user } = useAuth();
+  const insets = useSafeAreaInsets();
+
+  // Leave-on-sign-in (APK v3 fix, user report 30 Nov 2026): the
+  // native Google flow completes OUTSIDE this screen's submit path —
+  // openAuthSessionAsync returns, setSession succeeds, AuthContext
+  // gains a user — but nothing navigated, so the user sat on the
+  // sign-in page and only discovered they were signed in by pressing
+  // Back. Watch for the null → non-null transition WHILE this screen
+  // is mounted and focused, and leave exactly once. A user who was
+  // ALREADY signed in when the screen mounted never triggers it
+  // (their first-render user seeds the ref), so deliberately opening
+  // SignIn while signed in is unaffected; guest browsing never signs
+  // in, so it is unaffected too. The email submit path routes through
+  // the same leaveOnce so the two can never double-pop.
+  const leftRef = useRef(false);
+  const leaveOnce = () => {
+    if (leftRef.current) return;
+    leftRef.current = true;
+    goBackOrTab(navigation, 'Library');
+  };
+  const prevUserRef = useRef(user);
+  useEffect(() => {
+    const prev = prevUserRef.current;
+    prevUserRef.current = user;
+    if (!prev && user && navigation.isFocused()) leaveOnce();
+    // leaveOnce is ref-guarded and stable in effect; navigation is a
+    // stable prop object from React Navigation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, navigation]);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -87,7 +117,7 @@ export function SignInScreen({ navigation }: Props) {
     } finally {
       setBusy(false);
     }
-    goBackOrTab(navigation, 'Library');
+    leaveOnce();
   };
 
   // Resend the sign-up confirmation email (shown when sign-in fails
@@ -160,7 +190,7 @@ export function SignInScreen({ navigation }: Props) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-      <View style={styles.topRow}>
+      <View style={[styles.topRow, { paddingTop: insets.top + spacing.xl }]}>
         <Pressable onPress={() => goBackOrTab(navigation, 'Library')} hitSlop={10} accessibilityLabel="Back">
           <MaterialIcons name="arrow-back" size={24} color={colors.text} />
         </Pressable>
@@ -182,9 +212,10 @@ export function SignInScreen({ navigation }: Props) {
       <Text style={styles.heading}>Sign in</Text>
       <Text style={styles.benefits}>
         Sign in to like and comment with the sangat, save samagams to your Library,
-        follow channels, and join Samagam Sessions with your name. You can also
-        keep listening as a guest — recordings play right away; only the
-        sangat-hosted copies inside Samagam Sessions need a sign-in.
+        follow channels, and join Samagam Sessions with your name. Watching never
+        needs a sign-in — as a guest every samagam plays right away, hosted
+        recordings included; an account is only needed to comment, like and join
+        with your name.
       </Text>
       {!isSupabaseConfigured ? (
         <Text style={styles.error}>Sign-in is not available: the backend is not configured.</Text>

@@ -1,6 +1,6 @@
 import { useFocusEffect } from '@react-navigation/native';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { HostedAsset, Video } from '../../../types/database';
@@ -11,6 +11,7 @@ import {
   listHostedVideoBundles,
   recordHostedAssetSha256,
   saveContentAuthorization,
+  setVideoChannel,
   setVideoDuration,
   setVideoPublishState,
   setVideoThumbnail,
@@ -19,9 +20,18 @@ import {
   verifyHostedAsset,
   type HostedVideoBundle,
 } from '../adminService';
+import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
+import {
+  ADMIN_PRESENTER_CHANNEL_ID,
+  ADMIN_PRESENTER_TITLE,
+} from '../../channel/presenter';
+import {
+  ThumbnailCropSheet,
+  resolveCropSource,
+  type CropSource,
+} from '../components/ThumbnailCropSheet';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
-import * as ImageManipulator from 'expo-image-manipulator';
 import { Image } from 'expo-image';
 import { probeVideoDuration } from '../../hosted/hostedProbe';
 import { AdminGate, type AdminContext } from '../components/AdminGate';
@@ -135,7 +145,7 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
           Hosted videos are ORIGINAL files supplied by the rights holder — never downloaded from
           YouTube. A hosted video cannot be published until the rights holder&apos;s permission is
           recorded below; the database itself enforces that gate. Playback uses short-lived signed
-          URLs for signed-in members only.
+          URLs that anyone watching can mint — watching is never gated on sign-in.
         </Text>
         {/* Visible field labels (deepest-audit fix): every other
             admin form uses fieldLabel; these relied on placeholder
@@ -256,6 +266,26 @@ function ManagePanel({
   const [sessionTime, setSessionTime] = useState('16:00');
   const [sessionDurationMin, setSessionDurationMin] = useState('');
   const [onlyCopyWarning, setOnlyCopyWarning] = useState(false);
+  // Presenter pick (APK v3 items 8 + 10, user 30 Nov 2026): who the
+  // session/video is presented under — the recording's original
+  // channel (default), any registry channel, or 'admin' (the
+  // uploading admin's DP + "Uploaded by Admin" on every surface).
+  const [presenterPick, setPresenterPick] = useState<string>('original');
+  const pickedPresenter = () => {
+    if (presenterPick === 'admin') {
+      return { channelId: ADMIN_PRESENTER_CHANNEL_ID, channelTitle: ADMIN_PRESENTER_TITLE };
+    }
+    if (presenterPick === 'original') {
+      return { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
+    }
+    const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === presenterPick);
+    return found
+      ? { channelId: found.youtubeChannelId, channelTitle: found.title }
+      : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
+  };
+  // Thumbnail crop (APK v3 item 9): the pick opens the 16:9 crop
+  // sheet; the sheet hands back the same 640w JPEG data URI.
+  const [cropSource, setCropSource] = useState<CropSource | null>(null);
 
   const run = async (action: () => Promise<void>, done: string) => {
     setBusy(true);
@@ -569,12 +599,28 @@ function ManagePanel({
         durationMin && durationMin > 0
           ? new Date(start.getTime() + durationMin * 60_000)
           : null;
+      // Presenter (items 8 + 10): the pick is written to BOTH rows
+      // — the session's channel columns (createSession's args) and,
+      // best-effort, the video row itself (so the Watch page and
+      // cards present the same presenter even without a session).
+      // 'original' leaves the video row untouched (its channel is
+      // whatever it already is, or none for a hosted original).
+      const presenter = pickedPresenter();
+      if (presenterPick !== 'original') {
+        try {
+          await setVideoChannel(video, presenter.channelId, presenter.channelTitle, ctx.userId);
+        } catch {
+          // Session is what matters; the video row write is a bonus.
+        }
+      }
       await createSession(
         {
           videoId: video.id,
           title: null,
           scheduledStartAt: start.toISOString(),
           scheduledEndAt: end ? end.toISOString() : null,
+          channelId: presenter.channelId,
+          channelTitle: presenter.channelTitle,
         },
         ctx.userId,
       );
@@ -585,6 +631,8 @@ function ManagePanel({
   // black. The picked image is compressed to a small JPEG and stored
   // on the video row as a data URI (the catalogue holds essentially
   // one hosted video at a time — no separate image host needed).
+  // Thumbnail pick → 16:9 CROP sheet (APK v3 item 9); the sheet's
+  // data URI is saved through setVideoThumbnail, as before.
   const pickThumbnail = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
@@ -596,19 +644,11 @@ function ManagePanel({
       quality: 1,
     });
     if (result.canceled || !result.assets?.[0]) return;
-    await run(async () => {
-      const manipulated = await ImageManipulator.manipulateAsync(
-        result.assets[0].uri,
-        [{ resize: { width: 640 } }],
-        { compress: 0.72, format: ImageManipulator.SaveFormat.JPEG, base64: true },
-      );
-      if (!manipulated.base64) throw new Error('Could not process that image.');
-      await setVideoThumbnail(
-        video.id,
-        `data:image/jpeg;base64,${manipulated.base64}`,
-        ctx.userId,
-      );
-    }, 'Thumbnail saved — cards for this recording will show it everywhere.');
+    try {
+      setCropSource(await resolveCropSource(result.assets[0]));
+    } catch (err) {
+      onError(displayError(err));
+    }
   };
 
   const onDeleteAsset = (confirmOnlyCopy: boolean) =>
@@ -885,6 +925,44 @@ function ManagePanel({
           <TextInput style={adminStyles.input} value={sessionTime} onChangeText={setSessionTime} placeholder="Start time (HH:MM, 24-hour)" placeholderTextColor={colors.textSecondary} autoCapitalize="none"  accessibilityLabel="Start time (HH:MM, 24-hour)" />
           <Text style={adminStyles.fieldLabel}>Duration (optional)</Text>
           <TextInput style={adminStyles.input} value={sessionDurationMin} onChangeText={setSessionDurationMin} placeholder="Duration in minutes (optional — e.g. 135)" placeholderTextColor={colors.textSecondary} keyboardType="numeric"  accessibilityLabel="Duration in minutes (optional — e.g. 135)" />
+          <Text style={adminStyles.fieldLabel}>Presented by</Text>
+          <Text style={styles.help}>
+            Who this Samagam shows under. Default: the channel this recording originally came
+            from. “Uploaded by Admin” shows your profile photo with that label instead of a
+            channel — the same choice also applies to the recording itself.
+          </Text>
+          <Pressable
+            style={[styles.channelOption, presenterPick === 'admin' && styles.channelOptionOn]}
+            onPress={() => setPresenterPick('admin')}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: presenterPick === 'admin' }}
+          >
+            <Text style={styles.channelOptionText}>Uploaded by Admin</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.channelOption, presenterPick === 'original' && styles.channelOptionOn]}
+            onPress={() => setPresenterPick('original')}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: presenterPick === 'original' }}
+          >
+            <Text style={styles.channelOptionText}>
+              Original channel{video.channel_title ? ` — ${video.channel_title}` : ''}
+            </Text>
+          </Pressable>
+          {APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => (
+            <Pressable
+              key={c.youtubeChannelId}
+              style={[
+                styles.channelOption,
+                presenterPick === c.youtubeChannelId && styles.channelOptionOn,
+              ]}
+              onPress={() => setPresenterPick(c.youtubeChannelId)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: presenterPick === c.youtubeChannelId }}
+            >
+              <Text style={styles.channelOptionText}>{c.title}</Text>
+            </Pressable>
+          ))}
           <AdminButton title="Schedule Samagam session" variant="primary" disabled={panelBusy} onPress={onScheduleSession} />
         </>
       ) : (
@@ -915,6 +993,16 @@ function ManagePanel({
           />
         </View>
       ) : null}
+      <ThumbnailCropSheet
+        source={cropSource}
+        onCancel={() => setCropSource(null)}
+        onDone={(dataUri) => {
+          setCropSource(null);
+          void run(async () => {
+            await setVideoThumbnail(video.id, dataUri, ctx.userId);
+          }, 'Thumbnail saved — cards for this recording will show it everywhere.');
+        }}
+      />
     </View>
   );
 }
@@ -961,6 +1049,18 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surface,
     },
     subhead: { ...typography.chip, color: colors.text, marginTop: spacing.sm },
+    // Presenter/channel picker options (same geometry as the
+    // Sessions screen's channelOption).
+    channelOption: {
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 10,
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      marginTop: 8,
+    },
+    channelOptionOn: { borderColor: colors.accent, backgroundColor: colors.surfaceVariant },
+    channelOptionText: { ...typography.body, color: colors.text },
     uploadBanner: {
       gap: spacing.sm,
       borderWidth: 1,

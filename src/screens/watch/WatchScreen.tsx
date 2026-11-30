@@ -44,6 +44,12 @@ import { sessionShareUrl, watchShareUrl } from '../../navigation/linking';
 import { useCurrentChatUser } from '../../features/chat/useSessionChat';
 import { joinPresence, leavePresence } from '../../features/presence/presenceService';
 import { ensureDefaultFollowsSeeded, useChannelFollow, useOfficialChannel } from '../../features/channel';
+import {
+  ADMIN_PRESENTER_TITLE,
+  fetchPresenterProfile,
+  isAdminPresenter,
+  type PresenterProfile,
+} from '../../features/channel/presenter';
 import { uploadsPlaylistIdFor } from '../../features/channels/channelsService';
 import { getChannelInfoCached, getLiveCached, getUploadsPageCached } from '../../features/channels/channelCache';
 import { usePlaybackStore, type PlaybackItem } from '../../features/playback/playbackStore';
@@ -144,6 +150,30 @@ export function WatchScreen({ route, navigation }: Props) {
   const error = watchState.key === watchKey ? watchState.error : null;
   const loading = watchState.key !== watchKey;
   const [channel, setChannel] = useState<YouTubeChannelInfo | null>(null);
+  // Admin presenter (APK v3 item 10, user 30 Nov 2026): a catalogue
+  // row whose channel_id is the 'admin' sentinel is presented by
+  // the uploading admin — the channel row shows their real DP when
+  // readable (profiles RLS: self/admins only, else the initial
+  // fallback) with "Uploaded by Admin", and the Follow pill is
+  // hidden (there is no channel to follow).
+  const presenterAdmin = isAdminPresenter(resolved?.row?.channel_id);
+  const presenterUserId = presenterAdmin ? (resolved?.row?.created_by ?? null) : null;
+  const [presenterProfile, setPresenterProfile] = useState<PresenterProfile | null>(null);
+  useEffect(() => {
+    // State is set only in the async callback (never synchronously
+    // in the effect body — the set-state-in-effect rule); the
+    // no-uploader case resolves to null through the same path.
+    let active = true;
+    void (presenterUserId
+      ? fetchPresenterProfile(presenterUserId)
+      : Promise.resolve(null)
+    ).then((profile) => {
+      if (active) setPresenterProfile(profile);
+    });
+    return () => {
+      active = false;
+    };
+  }, [presenterUserId]);
   // Bell pill (reference §5): the Subscribed pill's geometry — bell +
   // chevron in a light-grey pill. There is no subscriptions backend,
   // so this drives the honest DEVICE-LOCAL follow state shared with
@@ -288,6 +318,17 @@ export function WatchScreen({ route, navigation }: Props) {
   // sync belong to this screen, so its playback stays here too.
   const isFocused = useIsFocused();
   const slotRef = useRef<React.ElementRef<typeof View>>(null);
+  // Live-panel keyboard offset (APK v3 item 4): the inline live
+  // chat panel sits below the player; its KeyboardAvoidingView
+  // needs the host's window-Y or the composer hides under the
+  // keyboard. Measured on layout; 0 until measured.
+  const livePanelRef = useRef<React.ElementRef<typeof View>>(null);
+  const [livePanelTopY, setLivePanelTopY] = useState<number | null>(null);
+  const measureLivePanel = useCallback(() => {
+    livePanelRef.current?.measureInWindow((_x, y) => {
+      if (Number.isFinite(y) && y >= 0) setLivePanelTopY(y);
+    });
+  }, []);
 
   const buildItem = useCallback((): PlaybackItem | null => {
     if (!resolved || !playerKey) return null;
@@ -421,6 +462,13 @@ export function WatchScreen({ route, navigation }: Props) {
   // over (whose hand-back on minimise reads as a restart).
   const storeItemKey = usePlaybackStore((s) => s.item?.key ?? null);
   const storeRectKey = usePlaybackStore((s) => s.slotRect?.key ?? null);
+  // Expand settle (APK v3 item 3b): while this item's mini → full
+  // expand is still settling (the host has not yet covered the
+  // slot), the slot stays an EMPTY black box and the header/meta
+  // below holds back — player geometry first, meta after — so the
+  // title/thumbnail no longer pop in ahead of the player.
+  const expandKey = usePlaybackStore((s) => s.expandKey);
+  const settling = persistent && expandKey != null && expandKey === playerKey;
   useEffect(() => {
     if (!isFocused || !persistent) return;
     if (storeItemKey !== playerKey || storeRectKey === playerKey) return;
@@ -1289,6 +1337,12 @@ export function WatchScreen({ route, navigation }: Props) {
               facadeDeadlineMs={8000}
               onPlayingChange={(p) => usePlaybackStore.getState().setPlaying(p)}
             />
+          ) : settling ? (
+            // Expand settle: NO poster, NO spinner — a competing
+            // still picture is exactly what read as "thumbnail
+            // pehla a janda". The host's player lands in this box
+            // within the bridge window; black until it does.
+            <View style={styles.playerThumb} />
           ) : (
             <>
               {resolved.thumbnailUrl ? (
@@ -1415,14 +1469,37 @@ export function WatchScreen({ route, navigation }: Props) {
     // watch surface now); the list shows only the Up Next heading,
     // rendered by the FlatList header wrapper below.
     if (mini) return null;
-    const channelName = channel?.title ?? resolved.channelTitle;
-    const channelAvatar = channel?.avatarUrl ?? null;
+    if (settling) {
+      // Expand settle (APK v3 item 3b): the title/meta must NOT pop
+      // in ahead of the player landing in its slot. Only the back
+      // row renders — the exit stays available; everything else
+      // arrives when the host covers the slot (expandKey clears).
+      return (
+        <View style={styles.headerWrap}>
+          <View style={styles.sheet}>
+            <View style={styles.backRowLine}>{backRow}</View>
+          </View>
+        </View>
+      );
+    }
+    // Admin presenter (APK v3 item 10): the row shows the admin's
+    // real DP when readable (else the standard initial fallback)
+    // with "Uploaded by Admin" — never the official channel's name,
+    // avatar or handle.
+    const channelName = presenterAdmin
+      ? ADMIN_PRESENTER_TITLE
+      : (channel?.title ?? resolved.channelTitle);
+    const channelAvatar = presenterAdmin
+      ? (presenterProfile?.avatarUrl ?? null)
+      : (channel?.avatarUrl ?? null);
     // Screenshot 06 metadata line: "@handle · N likes · ▷ N views ·
     // date · #tag · more" — ONE single line, parts joined only when
     // present. Archive rows belong to the official channel, so its
     // real handle fills in until the channel fetch lands (the old
     // build left the handle out entirely in that window).
-    const handle = channel?.handle ?? (resolved.row ? OFFICIAL_CHANNEL_HANDLE : null);
+    const handle = presenterAdmin
+      ? null
+      : (channel?.handle ?? (resolved.row ? OFFICIAL_CHANNEL_HANDLE : null));
     const metaText = [handle, resolved.metaLine].filter(Boolean).join(' · ');
     return (
       <View style={styles.headerWrap}>
@@ -1457,36 +1534,62 @@ export function WatchScreen({ route, navigation }: Props) {
           </Pressable>
 
           {/* QA issue 62: the whole channel row is the tap target to
-              the Channel page; the name is one line, tail-ellipsis. */}
-          <Pressable
-            style={({ pressed }) => [styles.channelRow, pressed && styles.actionPressed]}
-            onPress={() => navigation.navigate('Channel', { channelId: channel?.channelId })}
-            accessibilityRole="button"
-            accessibilityLabel={`View channel ${channelName}`}
-          >
-            {channelAvatar ? (
-              <Image
-                source={{ uri: channelAvatar }}
-                style={styles.channelAvatar}
-                contentFit="cover"
-                cachePolicy="memory-disk"
-              />
-            ) : (
-              <View style={[styles.channelAvatar, styles.avatarFallback]}>
-                <Text style={styles.avatarInitial}>{channelName.charAt(0).toUpperCase()}</Text>
-              </View>
-            )}
-            <View style={styles.channelLines}>
-              <Text style={styles.channelName} numberOfLines={1} ellipsizeMode="tail">
-                {channelName}
-              </Text>
-              {channel?.subscriberCount != null ? (
-                <Text style={styles.channelMeta} numberOfLines={1}>
-                  {`${formatCount(channel.subscriberCount)} subscribers`}
+              the Channel page; the name is one line, tail-ellipsis.
+              Admin presenter (item 10): a plain View, not a tap
+              target — there is no channel page for the admin. */}
+          {presenterAdmin ? (
+            <View style={styles.channelRow}>
+              {channelAvatar ? (
+                <Image
+                  source={{ uri: channelAvatar }}
+                  style={styles.channelAvatar}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                />
+              ) : (
+                <View style={[styles.channelAvatar, styles.avatarFallback]}>
+                  <Text style={styles.avatarInitial}>
+                    {channelName.charAt(0).toUpperCase()}
+                  </Text>
+                </View>
+              )}
+              <View style={styles.channelLines}>
+                <Text style={styles.channelName} numberOfLines={1} ellipsizeMode="tail">
+                  {channelName}
                 </Text>
-              ) : null}
+              </View>
             </View>
-          </Pressable>
+          ) : (
+            <Pressable
+              style={({ pressed }) => [styles.channelRow, pressed && styles.actionPressed]}
+              onPress={() => navigation.navigate('Channel', { channelId: channel?.channelId })}
+              accessibilityRole="button"
+              accessibilityLabel={`View channel ${channelName}`}
+            >
+              {channelAvatar ? (
+                <Image
+                  source={{ uri: channelAvatar }}
+                  style={styles.channelAvatar}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                />
+              ) : (
+                <View style={[styles.channelAvatar, styles.avatarFallback]}>
+                  <Text style={styles.avatarInitial}>{channelName.charAt(0).toUpperCase()}</Text>
+                </View>
+              )}
+              <View style={styles.channelLines}>
+                <Text style={styles.channelName} numberOfLines={1} ellipsizeMode="tail">
+                  {channelName}
+                </Text>
+                {channel?.subscriberCount != null ? (
+                  <Text style={styles.channelMeta} numberOfLines={1}>
+                    {`${formatCount(channel.subscriberCount)} subscribers`}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
+          )}
 
           {/* Action row (screenshot 06): at left the light-grey bell
               pill in the Subscribed pill's exact geometry (bell +
@@ -1511,27 +1614,31 @@ export function WatchScreen({ route, navigation }: Props) {
                 left first-time users unable to tell what the button
                 was or what it did. The toast carries the one-line
                 explanation: following here is in-app only. */}
-            <Pressable
-              style={styles.channelPill}
-              onPress={() => {
-                toggleFollow();
-                showToast(
-                  following
-                    ? 'Unfollowed — tap Follow again to undo'
-                    : "Following in this app — this doesn't subscribe you on YouTube",
-                );
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={following ? 'Following this channel in this app' : 'Follow this channel in this app'}
-              accessibilityState={{ selected: following }}
-            >
-              <MaterialIcons
-                name={following ? 'notifications' : 'notifications-none'}
-                size={18}
-                color={colors.text}
-              />
-              <Text style={styles.channelPillText}>{following ? 'Following' : 'Follow'}</Text>
-            </Pressable>
+            {/* Admin presenter (item 10): no Follow pill — there is
+                no channel to follow on an admin-presented recording. */}
+            {presenterAdmin ? null : (
+              <Pressable
+                style={styles.channelPill}
+                onPress={() => {
+                  toggleFollow();
+                  showToast(
+                    following
+                      ? 'Unfollowed — tap Follow again to undo'
+                      : "Following in this app — this doesn't subscribe you on YouTube",
+                  );
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={following ? 'Following this channel in this app' : 'Follow this channel in this app'}
+                accessibilityState={{ selected: following }}
+              >
+                <MaterialIcons
+                  name={following ? 'notifications' : 'notifications-none'}
+                  size={18}
+                  color={colors.text}
+                />
+                <Text style={styles.channelPillText}>{following ? 'Following' : 'Follow'}</Text>
+              </Pressable>
+            )}
             <View style={styles.actions}>
               {/* YouTube's segmented Like|Dislike pill (audit B2):
                   one surfaceVariant capsule, real like count inside,
@@ -1726,7 +1833,10 @@ export function WatchScreen({ route, navigation }: Props) {
   }, [
     resolved,
     channel,
+    presenterAdmin,
+    presenterProfile,
     expanded,
+    settling,
     user,
     saved,
     onToggleSave,
@@ -1885,10 +1995,11 @@ export function WatchScreen({ route, navigation }: Props) {
             // (which is rendered above, untouched) and fills the
             // rest of the screen — the Up Next list returns when
             // it closes. Same sheet component, panel presentation.
-            <View style={styles.livePanelHost}>
+            <View style={styles.livePanelHost} ref={livePanelRef} onLayout={measureLivePanel}>
               <VideoCommentsSheet
                 variant="livePanel"
                 live
+                keyboardVerticalOffset={livePanelTopY ?? 0}
                 viewerIsAdmin={isAdmin}
                 engagement={engagement}
                 user={

@@ -16,6 +16,8 @@ import { SessionCard } from '../../features/sessions/components/SessionCard';
 import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { useServerClock } from '../../features/sessions/hooks/useServerClock';
 import {
+  getMyJoinedSessionIds,
+  getSessionJoinTotals,
   listSessionsWithVideos,
   subscribeToSessionList,
   unsubscribe,
@@ -78,8 +80,18 @@ export function SessionsListScreen({ navigation, route }: Props) {
   // (never tracked — see useWatchingCount): the signed-in viewer's
   // own id, so opening a session from here reuses the channel the
   // card already opened.
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const presenceKeyHint = user?.id ?? null;
+  // Completed-session join totals (APK v3 item 5): batch-fetched for
+  // the completed set. When the totals come from the 0017 definer RPC
+  // (totalsVerified) they are TRUE totals, displayed to every viewer;
+  // the direct-read fallback is displayed ONLY when this viewer may
+  // read that session's full roster (admin, or a participant of it —
+  // the RLS gate documented in sessionService). Guests and
+  // non-participant members see no figure rather than a partial one.
+  const [joinTotals, setJoinTotals] = useState<Map<string, number>>(new Map());
+  const [totalsVerified, setTotalsVerified] = useState(false);
+  const [myJoinedIds, setMyJoinedIds] = useState<Set<string>>(new Set());
   // 15s tick: labels on this screen are minute-granularity, but the
   // UPCOMING → NOW PLAYING flip itself must be SEEN by a user sitting
   // on this screen — the derived sections below re-compute from this
@@ -211,6 +223,62 @@ export function SessionsListScreen({ navigation, route }: Props) {
     [navigation],
   );
 
+  // The completed set as a stable string key: the totals effect
+  // refetches only when the SET changes (a session flipping to
+  // completed), not on every 15s clock tick.
+  const completedIdsKey = useMemo(() => {
+    const ids: string[] = [];
+    for (const item of items) {
+      const effective = deriveStatus({
+        storedStatus: item.session.status,
+        scheduledStartAt: item.session.scheduled_start_at,
+        scheduledEndAt: item.session.scheduled_end_at,
+        durationSeconds: item.video?.duration_seconds ?? null,
+        nowMs,
+      });
+      if (effective === 'completed') ids.push(item.session.id);
+    }
+    return ids.sort().join(',');
+  }, [items, nowMs]);
+
+  useEffect(() => {
+    // State is set only inside the async callback below (never
+    // synchronously in the effect body — the set-state-in-effect
+    // rule): the empty case clears through the same path.
+    const ids = completedIdsKey ? completedIdsKey.split(',') : [];
+    let cancelled = false;
+    void (async () => {
+      if (ids.length === 0) {
+        if (!cancelled) {
+          setJoinTotals(new Map());
+          setTotalsVerified(false);
+          setMyJoinedIds(new Set());
+        }
+        return;
+      }
+      // RPC-first (migration 0017): verified totals are true totals
+      // for everyone — guests included — so the fetch runs without a
+      // signed-in user too. The fallback path keeps the roster gate,
+      // which needs the viewer's own joined set.
+      const res = await getSessionJoinTotals(ids);
+      if (cancelled) return;
+      setJoinTotals(res.totals);
+      setTotalsVerified(res.verified);
+      if (res.verified || !user) {
+        setMyJoinedIds(new Set());
+        return;
+      }
+      const mine = isAdmin
+        ? new Set<string>(ids)
+        : await getMyJoinedSessionIds(ids, user.id);
+      if (cancelled) return;
+      setMyJoinedIds(mine);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [completedIdsKey, user, isAdmin]);
+
   // Wide screens (audit sweep fix, 28 Nov 2026): SectionList has
   // no multi-column mode in this RN version, so the list instead
   // sits in a centred, width-capped column — session cards stop
@@ -233,9 +301,23 @@ export function SessionsListScreen({ navigation, route }: Props) {
         nowMs={nowMinute}
         onPress={handlePressSession}
         presenceKeyHint={presenceKeyHint}
+        totalJoined={
+          section.status === 'completed' &&
+          (totalsVerified || isAdmin || myJoinedIds.has(item.session.id))
+            ? (joinTotals.get(item.session.id) ?? null)
+            : undefined
+        }
       />
     ),
-    [nowMinute, handlePressSession, presenceKeyHint],
+    [
+      nowMinute,
+      handlePressSession,
+      presenceKeyHint,
+      isAdmin,
+      myJoinedIds,
+      joinTotals,
+      totalsVerified,
+    ],
   );
 
   const renderSectionFooter = useCallback(

@@ -262,6 +262,17 @@ export function SearchResultsScreen({ route, navigation }: Props) {
   // no counts.
   const { following, toggleFollow } = useChannelFollow(channelResult?.channelId ?? OFFICIAL_CHANNEL_ID);
   const youtubeSkipped = data?.youtubeSkipped ?? false;
+  // REAL failure vs stage-1 placeholder (APK v3 item 6, user report
+  // 30 Nov 2026): stage 1 (localOnly) returns youtubeSkipped: true
+  // as a PLACEHOLDER — "the YouTube leg has not run yet" — with
+  // youtubeError null. When stage 2 ran past the 6s pending cap,
+  // that placeholder was still on screen and the empty state read it
+  // as "the leg failed", showing the "YouTube limit may be reached"
+  // copy + Retry over a search that had never actually failed (the
+  // user's first "Shabd hzare" search; Retry then hit warm caches
+  // and returned 25 results). The scary surfaces below are gated on
+  // youtubeFailed — a leg that ran AND produced a classified error.
+  const youtubeFailed = youtubeSkipped && (data?.youtubeError ?? null) !== null;
   const didYouMean = data?.didYouMean ?? null;
 
   // "Latest videos" under the channel card belongs to the MATCHED
@@ -440,7 +451,7 @@ export function SearchResultsScreen({ route, navigation }: Props) {
         <Text style={styles.pendingNote}>
           {`Showing matches from the channels' latest uploads for "${query}".`}
         </Text>
-      ) : !remotePending && youtubeSkipped && allItems.length > 0 ? (
+      ) : !remotePending && youtubeFailed && allItems.length > 0 ? (
         <View style={styles.skippedRow}>
           <Text style={[styles.skippedNote, styles.skippedText]}>
             {degradedBannerText(data?.youtubeError ?? null)}
@@ -599,7 +610,7 @@ export function SearchResultsScreen({ route, navigation }: Props) {
       ) : null}
     </View>
     ),
-    [allItems.length, carouselCardWidth, channel, channelResult, colors, counts.all, data, didYouMean, filter, filterChips, following, hasExactMatch, latest, legRetrying, navigation, query, remoteCapped, remotePending, retryLeg, setFilter, shareVideo, styles, toggleFollow, youtubeSkipped],
+    [allItems.length, carouselCardWidth, channel, channelResult, colors, counts.all, data, didYouMean, filter, filterChips, following, hasExactMatch, latest, legRetrying, navigation, query, remoteCapped, remotePending, retryLeg, setFilter, shareVideo, styles, toggleFollow, youtubeFailed],
   );
 
   const navItems: BottomNavItem[] = [
@@ -701,12 +712,12 @@ export function SearchResultsScreen({ route, navigation }: Props) {
                   <EmptyState
                     title="No results found"
                     message={
-                      youtubeSkipped
+                      youtubeFailed
                         ? `Nothing in the published archive matches "${query}", and the channel search could not be completed — the YouTube limit may be reached, or the connection failed. Tap Retry to try again.`
                         : `Nothing in the archive or the sangat channels matches "${query}". Check the spelling, try fewer words, or search for part of the shabad title.`
                     }
                   />
-                  {youtubeSkipped ? (
+                  {youtubeFailed ? (
                     <Pressable
                       style={styles.actionPill}
                       onPress={retryLeg}

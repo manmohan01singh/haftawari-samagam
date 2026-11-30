@@ -49,6 +49,7 @@ async function apiGet<T>(path: string, fetchImpl: typeof fetch = fetch): Promise
   // Key pool: try each key in order; a quota-exhausted key is marked
   // dead and the next key takes over, so one project's daily cap no
   // longer takes the whole app down.
+  let lastWasQuota = false;
   for (const key of keys) {
     // 12s timeout (audit P2, 28 Nov 2026): this client previously
     // fetched with no abort at all, so a stalled connection hung a
@@ -60,6 +61,12 @@ async function apiGet<T>(path: string, fetchImpl: typeof fetch = fetch): Promise
       response = await fetchImpl(`${API_BASE}/${path}${separator}key=${encodeURIComponent(key)}`, {
         signal: controller.signal,
       });
+    } catch {
+      // Transient transport failure on THIS key (APK v3 item 6): a
+      // network drop or the 12s timeout used to escape the loop and
+      // fail the whole call while other keys sat idle. Fail over.
+      lastWasQuota = false;
+      continue;
     } finally {
       clearTimeout(timer);
     }
@@ -76,6 +83,7 @@ async function apiGet<T>(path: string, fetchImpl: typeof fetch = fetch): Promise
     const body = await response.text().catch(() => '');
     if (body.includes('quotaExceeded') || body.includes('dailyLimitExceeded')) {
       noteYouTubeKeyQuotaDead(key);
+      lastWasQuota = true;
       continue;
     }
     // Per-key failures (audit P1, 28 Nov 2026): an invalid key or a
@@ -89,12 +97,28 @@ async function apiGet<T>(path: string, fetchImpl: typeof fetch = fetch): Promise
       body.includes('refererBlocked')
     ) {
       noteYouTubeKeyQuotaDead(key);
+      lastWasQuota = false;
+      continue;
+    }
+    // Transient server-side failures (APK v3 item 6): a 429 rate
+    // burst or a 5xx on one project says nothing about the others —
+    // fail over before surfacing anything. The key is NOT marked
+    // dead (a burst is per-minute, not per-day).
+    if (response.status === 429 || response.status >= 500) {
+      lastWasQuota = false;
       continue;
     }
     throw new Error('YouTube could not be reached just now. Please try again in a little while.');
   }
+  // The honest end-of-pool message names the cause the pool actually
+  // died of: the daily-limit wording ONLY when the last failure was
+  // quota (previously it was claimed for every pool exhaustion,
+  // including pure network failures — a transient error mapped to
+  // the quota message, APK v3 item 6).
   throw new Error(
-    "YouTube's daily limit for this app has been reached. Please try again tomorrow.",
+    lastWasQuota
+      ? "YouTube's daily limit for this app has been reached. Please try again tomorrow."
+      : 'YouTube could not be reached just now. Please try again in a little while.',
   );
 }
 

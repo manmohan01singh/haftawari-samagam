@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState, type ElementRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type ElementRef } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -11,10 +11,12 @@ import {
   View,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { branding } from '../../config/branding';
 import { goBackOrTab } from '../../navigation/safeBack';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { useAuth } from '../../features/auth/AuthContext';
 import { GoogleSignInButton } from '../../features/auth/components/GoogleSignInButton';
 import { OrDivider } from '../../features/auth/components/OrDivider';
 import { authRedirectUrl, friendlyAuthError, MIN_PASSWORD_LENGTH } from '../../features/auth/authHelpers';
@@ -35,6 +37,28 @@ type Props = NativeStackScreenProps<RootStackParamList, 'SignUp'>;
 export function SignUpScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  const insets = useSafeAreaInsets();
+
+  // Leave-on-sign-in (APK v3 fix — same defect as SignIn): the
+  // Google button on this screen completes sign-in outside the
+  // submit path, so watch for the null → non-null user transition
+  // while mounted + focused and leave once. Already-signed-in at
+  // mount seeds the ref and never triggers; the email submit path
+  // routes through the same leaveOnce so they cannot double-pop.
+  const { user } = useAuth();
+  const leftRef = useRef(false);
+  const leaveOnce = () => {
+    if (leftRef.current) return;
+    leftRef.current = true;
+    goBackOrTab(navigation, 'Library');
+  };
+  const prevUserRef = useRef(user);
+  useEffect(() => {
+    const prev = prevUserRef.current;
+    prevUserRef.current = user;
+    if (!prev && user && navigation.isFocused()) leaveOnce();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, navigation]);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -109,7 +133,7 @@ export function SignUpScreen({ navigation }: Props) {
         return;
       }
       if (data.session) {
-        goBackOrTab(navigation, 'Library');
+        leaveOnce();
       } else {
         setNeedsConfirmation(true);
       }
@@ -148,7 +172,7 @@ export function SignUpScreen({ navigation }: Props) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-      <View style={styles.topRow}>
+      <View style={[styles.topRow, { paddingTop: insets.top + spacing.xl }]}>
         <Pressable onPress={() => goBackOrTab(navigation, 'Library')} hitSlop={10} accessibilityLabel="Back">
           <MaterialIcons name="arrow-back" size={24} color={colors.text} />
         </Pressable>

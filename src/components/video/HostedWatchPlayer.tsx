@@ -1,15 +1,12 @@
 import React, { forwardRef, useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
-import { useNavigation, type NavigationProp } from '@react-navigation/native';
 import { HostedPlayer, type HostedPlayerHandle } from './HostedPlayer';
 import {
   fetchHostedPlaybackUrl,
   HostedNotConfiguredError,
-  HostedSignInRequiredError,
   reportVideoDurationIfMissing,
 } from '../../features/hosted/hostedService';
-import type { RootStackParamList } from '../../navigation/types';
 import { layout, spacing, useTheme, type ThemeColors } from '../../theme';
 
 interface HostedWatchPlayerProps {
@@ -39,13 +36,14 @@ export type { HostedPlayerHandle };
  * Watch-screen host for a hosted video: mints the short-lived signed
  * playback URL (r2-playback Edge Function) and renders HostedPlayer.
  * Failure states are honest — a not-yet-configured backend says so,
- * and a signed-out member is told to sign in (the function requires
- * a member session), instead of showing a dead black box.
+ * and a failed mint offers Retry, instead of showing a dead black
+ * box. There is NO sign-in state here (standing rule, user 30 Nov
+ * 2026): watching is never blocked by sign-in; only commenting
+ * needs an account.
  */
 export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlayerProps>(
   function HostedWatchPlayer({ videoId, thumbnailUrl, title, startSeconds, autoplay = true, onPlayingChange, mini = false, onReady }, ref) {
   const { colors } = useTheme();
-  const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const styles = useMemo(() => createStyles(colors), [colors]);
   // State is keyed by videoId (same pattern as WatchScreen): a stale
   // entry for a previous video reads as 'loading', so the effect never
@@ -53,15 +51,13 @@ export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlaye
   const [stored, setStored] = useState<
     | { videoId: string; kind: 'ready'; url: string }
     | { videoId: string; kind: 'error'; message: string }
-    | { videoId: string; kind: 'signin' }
     | null
   >(null);
   const [mintAttempt, setMintAttempt] = useState(0);
   const state:
     | { kind: 'loading' }
     | { kind: 'ready'; url: string }
-    | { kind: 'error'; message: string }
-    | { kind: 'signin' } =
+    | { kind: 'error'; message: string } =
     stored && stored.videoId === videoId ? stored : { kind: 'loading' };
 
   useEffect(() => {
@@ -72,10 +68,10 @@ export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlaye
       })
       .catch((e: unknown) => {
         if (!active) return;
-        if (e instanceof HostedSignInRequiredError) {
-          setStored({ videoId, kind: 'signin' });
-          return;
-        }
+        // HostedSignInRequiredError lands here too (APK v3 item 11):
+        // it is a failed mint, not a gate — its message is neutral
+        // and the surface below offers Retry, never "sign in to
+        // watch".
         setStored({
           videoId,
           kind: 'error',
@@ -128,12 +124,6 @@ export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlaye
           contentFit="cover"
           cachePolicy="memory-disk"
         />
-      ) : state.kind === 'signin' ? (
-        // No poster: keep the gate clean. The brand mark is a play
-        // glyph — centred behind the message + Sign in pill it read
-        // as a second, dead play button (mobile sweep round 6
-        // verification, 28 Nov 2026).
-        <View style={styles.poster} />
       ) : (
         // No poster: the brand mark centred, like every card
         // fallback — a bare black void read as a broken page in
@@ -149,22 +139,6 @@ export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlaye
       <View style={styles.center}>
         {state.kind === 'loading' ? (
           <ActivityIndicator color="#FFFFFF" />
-        ) : state.kind === 'signin' ? (
-          <>
-            <Text style={styles.message}>Sign in to watch this recording.</Text>
-            <Text style={styles.subMessage}>
-              This recording is a sangat-hosted copy for signed-in members — there is no
-              YouTube version of it to offer instead.
-            </Text>
-            <Pressable
-              style={styles.signinButton}
-              onPress={() => navigation.navigate('SignIn')}
-              accessibilityRole="button"
-              accessibilityLabel="Sign in to watch"
-            >
-              <Text style={styles.signinButtonText}>Sign in</Text>
-            </Pressable>
-          </>
         ) : (
           <>
             <Text style={styles.message}>{state.message}</Text>
@@ -216,14 +190,6 @@ const createStyles = (colors: ThemeColors) =>
       padding: spacing.lg,
     },
     message: { color: '#FFFFFF', fontSize: 14, textAlign: 'center' },
-    subMessage: {
-      color: 'rgba(255,255,255,0.75)',
-      fontSize: 13,
-      textAlign: 'center',
-      marginTop: 6,
-      lineHeight: 18,
-      maxWidth: 300,
-    },
     signinButton: {
       marginTop: spacing.md,
       // Theme tokens (deepest-audit fix): the hard-coded white/black

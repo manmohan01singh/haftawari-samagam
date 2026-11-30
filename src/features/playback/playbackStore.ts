@@ -256,6 +256,19 @@ interface PlaybackState {
   coveredKey: string | null;
   setCoveredKey: (key: string | null) => void;
   /**
+   * The item key whose mini → full EXPAND is still settling
+   * (APK v3 item 3b): set by expand() (and by a same-item open()
+   * out of mini) to the item's key, cleared when the host reports
+   * the item covered in its full slot (setCoveredKey), on
+   * minimize/close, and when a different item opens. While it
+   * matches, the Watch/SessionWatch surfaces hold their meta
+   * content back and keep the slot an empty black box — the
+   * player lands FIRST, the title/thumbnail poster after — so an
+   * expand reads as one motion (YouTube) instead of the meta
+   * popping in ahead of the player (user report, 30 Nov 2026).
+   */
+  expandKey: string | null;
+  /**
    * The item key whose playback the Watch screen's rescue player
    * has taken over: the host must neither mount its own player for
    * it nor park-pause it while the rescue player is on screen.
@@ -301,7 +314,14 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
   updateItem: (patch) =>
     set((s) => (s.item ? { item: { ...s.item, ...patch } } : s)),
   coveredKey: null,
-  setCoveredKey: (coveredKey) => set({ coveredKey }),
+  expandKey: null,
+  setCoveredKey: (coveredKey) =>
+    set((s) => ({
+      coveredKey,
+      // The host landing in the full slot ENDS the expand settle.
+      expandKey:
+        coveredKey != null && coveredKey === s.expandKey ? null : s.expandKey,
+    })),
   suppressedKey: null,
   setSuppressedKey: (suppressedKey) => set({ suppressedKey }),
   // A restored dock ALWAYS hands back (fix round 6.1, #12):
@@ -339,18 +359,28 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
         slotRect: same || s.slotRect?.key === item.key ? s.slotRect : null,
         coveredKey: same ? s.coveredKey : null,
         rescuePosition: same ? s.rescuePosition : null,
+        // A same-item open() out of mini is an expand (the Watch
+        // focus hand-off): mark the settle so the surface holds
+        // its meta back until the host covers the slot. A new
+        // item clears any stale settle.
+        expandKey: same && s.mode === 'mini' ? item.key : same ? s.expandKey : null,
       };
     }),
   minimize: () =>
     set((s) => {
       if (!s.item) return s;
       if (s.item.kind === 'youtube') persistDock(s.item);
-      return { mode: 'mini' };
+      return { mode: 'mini', expandKey: null };
     }),
-  expand: () => set((s) => (s.item ? { mode: 'full' } : s)),
+  expand: () =>
+    set((s) =>
+      s.item
+        ? { mode: 'full', expandKey: s.mode === 'mini' ? s.item.key : s.expandKey }
+        : s,
+    ),
   close: () => {
     persistDock(null, null);
-    set({ item: null, mode: 'closed', playing: false, slotRect: null, coveredKey: null, suppressedKey: null, rescuePosition: null });
+    set({ item: null, mode: 'closed', playing: false, slotRect: null, coveredKey: null, suppressedKey: null, rescuePosition: null, expandKey: null });
   },
   setPlaying: (playing) => set({ playing }),
   setSlotRect: (slotRect) => set({ slotRect }),

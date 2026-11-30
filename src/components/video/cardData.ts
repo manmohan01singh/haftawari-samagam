@@ -1,4 +1,9 @@
 import { OFFICIAL_CHANNEL_HANDLE, OFFICIAL_CHANNEL_ID, type YouTubeVideoMetadata } from '../../lib/youtube';
+import {
+  ADMIN_PRESENTER_CHANNEL_ID,
+  ADMIN_PRESENTER_TITLE,
+  isAdminPresenter,
+} from '../../features/channel/presenter';
 import { formatCount, timeAgo } from '../../lib/format';
 import type { Video } from '../../types/database';
 
@@ -123,7 +128,12 @@ export function supabaseCardData(
     thumbnailUrl: listThumbnailUrl(video.youtube_video_id, video.thumbnail_url),
     durationSeconds: isLive ? null : video.duration_seconds,
     broadcastState: isLive ? 'live' : 'none',
-    channelLine: OFFICIAL_CHANNEL_HANDLE,
+    // Admin-presented recording (APK v3 item 10): the card says
+    // "Uploaded by Admin" (the sentinel channel_id on the row) and
+    // its channel tap is guarded by callers — never the official
+    // handle. channelAvatarUrl stays null, so the card shows the
+    // standard initial fallback ('U').
+    channelLine: isAdminPresenter(video.channel_id) ? ADMIN_PRESENTER_TITLE : OFFICIAL_CHANNEL_HANDLE,
     // Reference correction (screenshot 01): recorded-item metadata
     // lines open with the ▷ glyph ("▷ 12K · 21 hr ago"). Archive rows
     // carry no view count, so the real value shown after ▷ is the
@@ -149,7 +159,9 @@ export function supabaseCardData(
         })(),
     channelAvatarUrl,
     youtubeVideoId: video.youtube_video_id,
-    channelId: OFFICIAL_CHANNEL_ID,
+    channelId: isAdminPresenter(video.channel_id)
+      ? ADMIN_PRESENTER_CHANNEL_ID
+      : OFFICIAL_CHANNEL_ID,
   };
 }
 

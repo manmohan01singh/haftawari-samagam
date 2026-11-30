@@ -1342,6 +1342,105 @@ export function PlaybackHost({
     [miniDrag, miniOffset, windowWidth, windowHeight, insets.bottom, insets.top],
   );
 
+  // ── YouTube dock swipe (APK v3 item 3a, NATIVE ONLY) ─────────────
+  // The v83 removal took ALL gestures off the YouTube dock (a phone
+  // stall traced to the old drag-transform dock) and left web-style
+  // Back-only docking everywhere. The user's v3 order restores
+  // swipe on the APK: drag the dock UP (or flick up) to expand,
+  // drag/flick DOWN to dismiss. Web keeps Back-only docking exactly
+  // as ordered in v83 — dockPan is null there and nothing renders
+  // differently. The gesture layer follows the house rules:
+  //  - it claims a move ONLY after clear vertical travel (> 8px and
+  //    dominantly vertical), so plain taps still reach the expand
+  //    Pressable / transport buttons, and horizontal scrolls are
+  //    never stolen;
+  //  - it drives ONE Animated.Value (dockDragY) applied as a
+  //    translateY to BOTH the dock strip and the dock window, so
+  //    picture and bar travel together;
+  //  - it never resizes or transforms the STAGE — the clipped-window
+  //    dock's constant-stage rule (the actual v83 stall fix) is
+  //    untouched; only the window/strip containers translate;
+  //  - TERMINATE settles exactly like a sub-threshold release
+  //    (spring back, no action) — the v92 rule: threshold actions
+  //    fire only on a genuine release, never on an interruption.
+  const [dockDragY] = useState(() => new Animated.Value(0));
+  const dockActionsRef = useRef<{ expand: () => void; close: () => void }>({
+    expand: () => {},
+    close: () => {},
+  });
+  const dockPan = useMemo(() => {
+    if (Platform.OS === 'web') return null;
+    const springBack = () => {
+      Animated.spring(dockDragY, {
+        toValue: 0,
+        useNativeDriver: false,
+        friction: 8,
+        tension: 60,
+      }).start();
+    };
+    // The release handler reads dockActionsRef (filled by the
+    // effect below) — that read happens only on a real gesture
+    // release, long after render, but the refs rule cannot prove a
+    // PanResponder created in useMemo is never read during render,
+    // so it is silenced for this one call (same pattern as
+    // SwipeableRow / SessionChat in this codebase).
+    // eslint-disable-next-line react-hooks/refs
+    return PanResponder.create({
+      onMoveShouldSetPanResponderCapture: (_e, g) =>
+        Math.abs(g.dy) > 8 && Math.abs(g.dy) > Math.abs(g.dx),
+      onPanResponderMove: Animated.event([null, { dy: dockDragY }], {
+        useNativeDriver: false,
+      }),
+      onPanResponderRelease: (_e, g) => {
+        if (g.dy <= -56 || g.vy < -0.5) {
+          dockDragY.setValue(0);
+          dockActionsRef.current.expand();
+        } else if (g.dy >= 56 || g.vy > 0.5) {
+          dockDragY.setValue(0);
+          dockActionsRef.current.close();
+        } else {
+          springBack();
+        }
+      },
+      onPanResponderTerminate: () => {
+        springBack();
+      },
+      onPanResponderTerminationRequest: () => false,
+    });
+  }, [dockDragY]);
+
+  // expandToWatch lives up here (not beside the other navigation
+  // helpers below): the dock-gesture effect below must sit above
+  // the component's early return (hooks-first), and it hands this
+  // function to the responder through dockActionsRef.
+  const expandToWatch = () => {
+    // Moved above the early return (item is still nullable here —
+    // the old site sat below the `if (!item ...) return null`).
+    if (!item) return;
+    expand();
+    // A docked SESSION returns to its Session page, not the plain
+    // Watch page (session docking, 29 Nov 2026): the session
+    // screen re-derives the synced position from the schedule, so
+    // the viewer lands back in the samagam at the live point,
+    // with presence and chat, exactly where the dock took over.
+    if (item.sessionId) {
+      navigationRef.current?.navigate('SessionWatch', { sessionId: item.sessionId });
+      return;
+    }
+    navigationRef.current?.navigate('Watch', {
+      videoRowId: item.videoRowId ?? undefined,
+      youtubeVideoId: item.youtubeVideoId ?? undefined,
+    });
+  };
+
+  // The native dock gesture (item 3a) acts through this ref. This
+  // effect MUST sit above the component's early return (hooks-first)
+  // — it runs every render so the ref always holds the current
+  // expand/close pair.
+  useEffect(() => {
+    dockActionsRef.current = { expand: expandToWatch, close };
+  });
+
   // CONSTANT STAGE (phone-stall fix, 29 Nov 2026): the YouTube
   // iframe fills its stage at 100%×100%, so every layout resize
   // of the stage is a resize of the player's own viewport — and
@@ -1874,23 +1973,6 @@ export function PlaybackHost({
   const sessionHideControls =
     item.sessionId != null && ((item.hideControls ?? false) || (item.sessionLive ?? false));
 
-  const expandToWatch = () => {
-    expand();
-    // A docked SESSION returns to its Session page, not the plain
-    // Watch page (session docking, 29 Nov 2026): the session
-    // screen re-derives the synced position from the schedule, so
-    // the viewer lands back in the samagam at the live point,
-    // with presence and chat, exactly where the dock took over.
-    if (item.sessionId) {
-      navigationRef.current?.navigate('SessionWatch', { sessionId: item.sessionId });
-      return;
-    }
-    navigationRef.current?.navigate('Watch', {
-      videoRowId: item.videoRowId ?? undefined,
-      youtubeVideoId: item.youtubeVideoId ?? undefined,
-    });
-  };
-
   // Player placement ------------------------------------------------
   // YouTube items are placed by the CONSTANT STAGE rules (see the
   // stageSize note above) PLUS the clipped-window dock (phone-stall
@@ -2040,7 +2122,13 @@ export function PlaybackHost({
   return (
     <>
       {miniCardVisible ? (
-        <View style={[styles.miniDock, { bottom: bottomOffset - 8 }]}>
+        <Animated.View
+          style={[
+            styles.miniDock,
+            { bottom: bottomOffset - 8, transform: [{ translateY: dockDragY }] },
+          ]}
+          {...(dockPan ? dockPan.panHandlers : {})}
+        >
           <View style={styles.miniDockSpacer} />
           <Pressable
             style={styles.miniDockText}
@@ -2073,7 +2161,7 @@ export function PlaybackHost({
           >
             <MaterialIcons name="close" size={24} color={colors.text} />
           </Pressable>
-        </View>
+        </Animated.View>
       ) : null}
       {item.kind === 'youtube' ? (
         // The CLIPPED-WINDOW structure (phone-stall fix — see the
@@ -2086,7 +2174,18 @@ export function PlaybackHost({
         // transitions. box-none: the viewport box itself never
         // eats a tap; its children (the player, the expand layer)
         // stay hittable exactly as before.
-        <View style={viewportStyle} pointerEvents="box-none">
+        <Animated.View
+          style={[
+            viewportStyle,
+            miniCardVisible || bridgeYouTubeVisible
+              ? { transform: [{ translateY: dockDragY }] }
+              : null,
+          ]}
+          pointerEvents="box-none"
+          {...(dockPan && (miniCardVisible || bridgeYouTubeVisible)
+            ? dockPan.panHandlers
+            : {})}
+        >
           <Animated.View
             style={stageStyle}
             pointerEvents={playerVisible ? 'auto' : 'none'}
@@ -2261,7 +2360,7 @@ export function PlaybackHost({
               pointerEvents="none"
             />
           ) : null}
-        </View>
+        </Animated.View>
       ) : (
         <Animated.View
           style={playerStyle}
