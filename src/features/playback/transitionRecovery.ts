@@ -19,8 +19,10 @@
  *   only when the video was playing at the moment the transition
  *   began. A video the user had already paused never arms, so a
  *   deliberate pause can never be overridden.
- * - While armed, two checks run (the host schedules them at
- *   RECOVERY_CHECK_DELAYS_MS after the transition). A check acts
+ * - While armed, checks run (the host schedules them at
+ *   RECOVERY_CHECK_DELAYS_MS after the transition — three since
+ *   SW v108, the last at 2400 ms for slow-device late stalls).
+ *   A check acts
  *   only if the embed reports NOT playing, the item is still the
  *   armed one, the window has not expired, and NO host pause
  *   command has been stamped at or after the arm instant — every
@@ -28,8 +30,8 @@
  *   enforcement, rescue suppression, the session overlay) stamps
  *   one, so a deliberate pause after the transition always wins
  *   over a pending recovery.
- * - The first acting check re-issues a plain play. The second
- *   escalates — for the plain Watch player only — to the muted
+ * - The first acting check re-issues a plain play. Later acting
+ *   checks escalate — for the plain Watch player only — to the muted
  *   pattern the codebase already uses for Shorts autoplay (mute,
  *   play, unmute once playing reports back): on Android Chrome a
  *   bare programmatic play() with sound can be refused outside a
@@ -41,7 +43,16 @@
  */
 
 export const RECOVERY_WINDOW_MS = 2800;
-export const RECOVERY_CHECK_DELAYS_MS: readonly number[] = [450, 1400];
+// SW v108: a third, late check at 2400 ms. The expand bridge
+// drops at ~1.6 s; on a slow device (the TV class) the embed's
+// transition self-pause can land after the 1400 ms check yet
+// inside the window — previously nothing was scheduled to catch
+// it, and the park-pause (whose deadline now sits beyond the
+// window) no longer covers it either. 2400 ms is still inside
+// the 2800 ms window, so the decision rules below are unchanged:
+// a late acting check escalates like the second (checksActed
+// >= 1 → 'play-muted' where available).
+export const RECOVERY_CHECK_DELAYS_MS: readonly number[] = [450, 1400, 2400];
 
 export interface TransitionRecovery {
   /** PlaybackItem key the recovery was armed for. */
@@ -97,8 +108,8 @@ export interface RecoveryCheckInput {
 /**
  * Decide what a scheduled check should do. Pure: the host passes
  * the world in and executes the answer. Acting consumes the
- * check (checksActed advances) so the two scheduled checks map
- * to: first → 'play', second → 'play-muted' when available.
+ * check (checksActed advances) so the scheduled checks map
+ * to: first → 'play', later → 'play-muted' when available.
  */
 export function nextRecoveryAction(
   recovery: TransitionRecovery | null,

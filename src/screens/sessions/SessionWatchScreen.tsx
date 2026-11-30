@@ -33,6 +33,7 @@ import {
   leavePresence,
   type PresenceHandle,
 } from '../../features/presence/presenceService';
+import { getGuestPresenceId } from '../../features/presence/presenceIdentity';
 import { useOfficialChannel } from '../../features/channel';
 import { getChannelInfoCached } from '../../features/channels/channelCache';
 import { OFFICIAL_CHANNEL_ID, type YouTubeChannelInfo } from '../../lib/youtube';
@@ -977,9 +978,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // the key if they sign in mid-visit, so the count never doubles).
   const presenceUserId = user?.userId;
   const presenceDisplayName = user?.displayName;
-  const [guestPresenceId] = useState(
-    () => `guest-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`,
-  );
+  // SW v108: the guest id is the SHARED app-level identity
+  // (presenceIdentity), not a screen-private mint — PlaybackHost
+  // joins under the same key while the session is docked, so the
+  // viewer stays ONE entry in the count across dock/expand.
+  const [guestPresenceId] = useState(getGuestPresenceId);
   useEffect(() => {
     // A finished or cancelled session has no live room (N8): do
     // not join presence for it at all — the viewer themselves

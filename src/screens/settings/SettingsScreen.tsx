@@ -6,6 +6,7 @@ import {
   StyleSheet,
   Switch,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -95,6 +96,10 @@ export function SettingsScreen({ navigation }: Props) {
   const { toast, showToast } = useToast();
   const { colors, preference, setPreference, uiMode, setUiMode } = useTheme();
   const dockInset = useDockInset();
+  // SW v108 (TV): cap the settings column on wide screens (see
+  // styles.contentWide). Phones never reach the breakpoint.
+  const { width: windowWidth } = useWindowDimensions();
+  const wideContent = windowWidth >= 1024;
   const autoplay = usePreferencesStore((s) => s.autoplay);
   const setAutoplay = usePreferencesStore((s) => s.setAutoplay);
   const hostedSpeed = usePreferencesStore((s) => s.hostedSpeed);
@@ -165,7 +170,7 @@ export function SettingsScreen({ navigation }: Props) {
     <View style={styles.container}>
       <StackHeader title="Settings" onBack={() => goBackOrTab(navigation, 'Library')} />
 
-      <ScrollView contentContainerStyle={[styles.content, dockInset ? { paddingBottom: dockInset + spacing.xxl } : null]}>
+      <ScrollView contentContainerStyle={[styles.content, wideContent ? styles.contentWide : null, dockInset ? { paddingBottom: dockInset + spacing.xxl } : null]}>
         <Text style={styles.sectionLabel}>Account</Text>
         {user && !profile ? (
           // Profile still loading (deepest-audit fix): the row used
@@ -592,6 +597,10 @@ const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background },
     content: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl },
+    // SW v108 (TV): centred settings column on wide screens —
+    // uncapped, a row's label and its switch sat ~1900px apart on
+    // the TV. Only applied >=1024 (see wideContent below).
+    contentWide: { width: '100%', maxWidth: 860, alignSelf: 'center' },
     sectionLabel: {
       fontSize: 14,
       fontWeight: '600',

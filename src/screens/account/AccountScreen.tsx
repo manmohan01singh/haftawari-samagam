@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { goBackOrTab } from '../../navigation/safeBack';
@@ -23,6 +23,10 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Account'>;
 export function AccountScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // SW v108 (TV): cap the page column on wide screens (see
+  // styles.contentWide). Phones never reach the breakpoint.
+  const { width: windowWidth } = useWindowDimensions();
+  const wideContent = windowWidth >= 1024;
   const { user, profile, isAdmin, loading, signOut } = useAuth();
   // Own DP: a built-in pick, when set, shows here too (29 Nov 2026).
   const builtInSource = useOwnBuiltInAvatarSource();
@@ -65,7 +69,7 @@ export function AccountScreen({ navigation }: Props) {
   return (
     <View style={styles.container}>
       <StackHeader title="Account" onBack={() => goBackOrTab(navigation, 'Library')} />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={[styles.content, wideContent ? styles.contentWide : null]}>
         {loading ? (
           // Page-mirroring skeleton (deepest-audit fix): the bare
           // "Loading…" text left a blank page that jumped when the
@@ -185,6 +189,9 @@ export function AccountScreen({ navigation }: Props) {
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   content: { padding: spacing.lg },
+  // SW v108 (TV): centred page column on wide screens — see
+  // SettingsScreen. Only applied >=1024.
+  contentWide: { width: '100%', maxWidth: 860, alignSelf: 'center' },
   profileBlock: { alignItems: 'center', paddingVertical: spacing.lg },
   avatarWrap: { marginBottom: spacing.md },
   name: { fontSize: 20, fontWeight: '700', color: colors.text, textAlign: 'center' },

@@ -9,6 +9,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -59,8 +60,11 @@ type Props = CompositeScreenProps<
   NativeStackScreenProps<LibraryRootStackParamList>
 >;
 
-/** Reference §4: History shelf cards ≈36% of the screen width. */
-const HISTORY_CARD_WIDTH = Math.round(Dimensions.get('window').width * 0.36);
+/** Reference §4: History shelf cards ≈36% of the screen width.
+ *  SW v108 (TV): the 36% is a phone proportion — at 1920 it made
+ *  ~690px shelf cards. Capped at 300px; phone values (36% of
+ *  <=480 ≈ <=173) never reach the cap. */
+const HISTORY_CARD_WIDTH = Math.min(300, Math.round(Dimensions.get('window').width * 0.36));
 
 /**
  * "You" / Library page (reference §4): Accounts pill header, profile
@@ -76,6 +80,10 @@ export function LibraryScreen({ navigation }: Props) {
   const { colors, uiMode } = useTheme();
   const advanced = uiMode === 'advanced';
   const dockInset = useDockInset();
+  // SW v108 (TV): cap the page column on wide screens (see
+  // styles.contentWide). Phones never reach the breakpoint.
+  const { width: windowWidth } = useWindowDimensions();
+  const wideContent = windowWidth >= 1024;
   // This tab has its own header row (not AppHeader): it must carry
   // the top inset itself, and the scroll content must clear the
   // overlay bottom bar INCLUDING the device inset (first-APK fix).
@@ -303,7 +311,7 @@ export function LibraryScreen({ navigation }: Props) {
         ref={scrollRef}
         {...ptr.listProps}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: layout.bottomNavHeight + insets.bottom + 24 + dockInset }]}
+        contentContainerStyle={[styles.scrollContent, wideContent ? styles.contentWide : null, { paddingBottom: layout.bottomNavHeight + insets.bottom + 24 + dockInset }]}
       >
         {!isSupabaseConfigured ? (
           <Text style={styles.emptyLine}>
@@ -864,6 +872,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // Bottom clearance for the overlay blur bottom bar (was 32 —
   // the 56dp overlay bar would cover the last library rows).
   scrollContent: { paddingBottom: layout.bottomNavHeight + 24 },
+  // SW v108 (TV): centred page column on wide screens — uncapped,
+  // the hero and rows stretched the full 1920 TV width. Only
+  // applied >=1024 (see wideContent above).
+  contentWide: { width: '100%', maxWidth: 1100, alignSelf: 'center' },
   headerRow: {
     height: layout.headerHeight,
     flexDirection: 'row',

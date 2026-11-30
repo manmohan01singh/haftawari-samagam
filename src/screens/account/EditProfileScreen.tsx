@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -52,6 +53,10 @@ export const MAX_DISPLAY_NAME_LENGTH = 50;
 export function EditProfileScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // SW v108 (TV): cap the form column on wide screens (see
+  // styles.contentWide). Phones never reach the breakpoint.
+  const { width: windowWidth } = useWindowDimensions();
+  const wideContent = windowWidth >= 1024;
   const { user, profile, refreshProfile, isAdmin } = useAuth();
   const { toast, showToast } = useToast();
   // Own DP: a built-in pick, when set, is what this block shows
@@ -112,7 +117,7 @@ export function EditProfileScreen({ navigation }: Props) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <StackHeader title="Edit profile" onBack={() => goBackOrTab(navigation, 'Library')} />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.content, wideContent ? styles.contentWide : null]} keyboardShouldPersistTaps="handled">
         {!user ? (
           <>
             <Text style={styles.note}>
@@ -231,6 +236,9 @@ const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background },
     content: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl },
+    // SW v108 (TV): centred form column on wide screens — a form
+    // field spanning 1920px is unusable. Only applied >=1024.
+    contentWide: { width: '100%', maxWidth: 640, alignSelf: 'center' },
     avatarBlock: { alignItems: 'center', marginTop: spacing.xl, marginBottom: spacing.lg },
     avatarNote: {
       fontSize: 13,

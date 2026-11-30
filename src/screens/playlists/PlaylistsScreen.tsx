@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -32,6 +32,10 @@ type Props = NativeStackScreenProps<LibraryRootStackParamList, 'Playlists'>;
 export function PlaylistsScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // SW v108 (TV): cap the list column on wide screens (see
+  // styles.listWide). Phones never reach the breakpoint.
+  const { width: windowWidth } = useWindowDimensions();
+  const wideCap = windowWidth >= 1024;
   const { user, loading: authLoading } = useCurrentUser();
   const summaries = usePlaylistSummaries(user?.id ?? null);
   // Web pull-to-refresh (deepest-audit fix): RefreshControl is a
@@ -144,7 +148,7 @@ export function PlaylistsScreen({ navigation }: Props) {
           data={summaries.data}
           renderItem={renderItem}
           keyExtractor={keyExtractor}
-          contentContainerStyle={styles.listPad}
+          contentContainerStyle={[styles.listPad, wideCap ? styles.listWide : null]}
           refreshControl={<RefreshControl refreshing={summaries.refreshing} onRefresh={summaries.refresh} />}
           ListHeaderComponent={
             actionError || summaries.error ? (
@@ -212,5 +216,8 @@ export function PlaylistsScreen({ navigation }: Props) {
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   listPad: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, flexGrow: 1 },
+  // SW v108 (TV): centred list column on wide screens — see
+  // HistoryScreen. Only applied >=1024 (see wideCap above).
+  listWide: { width: '100%', maxWidth: 960, alignSelf: 'center' },
   errorLine: { color: colors.danger, fontSize: 13, paddingBottom: spacing.sm },
 });

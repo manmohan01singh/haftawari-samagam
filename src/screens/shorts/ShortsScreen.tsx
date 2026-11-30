@@ -232,9 +232,13 @@ function ShortRail({ item, onOpenFull, onSignIn, onRequireAuth, registerLike }: 
 function ShortProgressBar({
   readProgress,
   focused,
+  inset = 0,
 }: {
   readProgress: () => number | null;
   focused: boolean;
+  /** SW v108 (TV): horizontal inset so the bar spans the 9:16
+   *  column, not the whole window, on wide screens. */
+  inset?: number;
 }) {
   const { colors } = useTheme();
   const [progress, setProgress] = useState(0);
@@ -252,8 +256,8 @@ function ShortProgressBar({
       pointerEvents="none"
       style={{
         position: 'absolute',
-        left: 0,
-        right: 0,
+        left: inset,
+        right: inset,
         bottom: 0,
         height: 3,
         backgroundColor: 'rgba(255,255,255,0.25)',
@@ -388,6 +392,21 @@ export function ShortsScreen({ navigation }: Props) {
   const [rawH, setRawH] = useState(0);
   const dockInset = useDockInset();
   const itemH = rawH > 0 ? Math.max(0, rawH - layout.bottomNavHeight - dockInset) : 0;
+  // SW v108 (TV): on wide screens the slide's content — player,
+  // poster, tap layer, overlay, rail — sits in a centred 9:16
+  // column instead of spanning the window. Uncapped, at 1920 the
+  // 9:16 picture floated in the middle ~560px (the embed pillarboxes
+  // it) while the title sat at the far-left edge, the rail at the
+  // far-right edge, and the pre-play poster facade (cover) was
+  // zoom-cropped across the whole TV width. The column is exactly
+  // the picture's own width, so every layer hugs the video like
+  // YouTube-on-TV Shorts. Below 1024 the column IS the window
+  // width and the layout is the phone's, unchanged.
+  const shortsColW =
+    windowWidth >= 1024 && itemH > 0
+      ? Math.min(windowWidth, Math.round(itemH * (9 / 16)))
+      : windowWidth;
+  const shortsInset = Math.max(0, Math.round((windowWidth - shortsColW) / 2));
   const [activeIndex, setActiveIndex] = useState(0);
   const [userPaused, setUserPaused] = useState(false);
   // Muted-autoplay pattern (blueprint round 2, fault 22): browsers
@@ -685,6 +704,10 @@ export function ShortsScreen({ navigation }: Props) {
       const isActive = index === activeIndex;
       return (
         <View style={[styles.page, { height: itemH }]}>
+          {/* SW v108: the 9:16 column (see shortsColW above). At
+              phone widths the style below is width:'100%' only —
+              the exact box the page itself used to be. */}
+          <View style={[styles.slideCol, shortsColW < windowWidth ? { width: shortsColW } : null]}>
           {mounted ? (
             <View style={StyleSheet.absoluteFill}>
               <YouTubePlayer
@@ -813,10 +836,11 @@ export function ShortsScreen({ navigation }: Props) {
               />
             ) : null}
           </View>
+          </View>
         </View>
       );
     },
-    [activeIndex, itemH, userPaused, openRoot, styles, soundOn, playingIndex, autoplayEnabled, handleStageTap, heartBurst, registerLike],
+    [activeIndex, itemH, userPaused, openRoot, styles, soundOn, playingIndex, autoplayEnabled, handleStageTap, heartBurst, registerLike, shortsColW, windowWidth],
   );
 
   return (
@@ -866,10 +890,13 @@ export function ShortsScreen({ navigation }: Props) {
       {items ? (
         // Keyed by the active short: a page change remounts the bar
         // at 0 instead of an effect resetting shared state.
-        <ShortProgressBar key={activeIndex} readProgress={readActiveProgress} focused={isFocused} />
+        <ShortProgressBar key={activeIndex} readProgress={readActiveProgress} focused={isFocused} inset={shortsInset} />
       ) : null}
       {items && items.length > 1 && windowWidth >= 700 ? (
-        <View style={styles.navButtons} pointerEvents="box-none">
+        <View
+          style={[styles.navButtons, windowWidth >= 1024 ? { left: Math.max(8, shortsInset - 58) } : null]}
+          pointerEvents="box-none"
+        >
           <Pressable
             style={styles.navButton}
             onPress={() => goToShort(activeIndex - 1)}
@@ -942,6 +969,10 @@ const createStyles = (colors: ThemeColors) =>
       justifyContent: 'center',
     },
     page: { width: '100%', backgroundColor: colors.playerBackground, overflow: 'hidden' },
+    // SW v108: the centred 9:16 slide column (see shortsColW in
+    // the screen). flex:1 = the page's full height; width is the
+    // window's own below 1024, the column's on wide screens.
+    slideCol: { flex: 1, width: '100%', alignSelf: 'center' },
     heartBurst: {
       position: 'absolute',
       top: 0,

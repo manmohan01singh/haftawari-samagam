@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { FlatList, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -30,6 +30,10 @@ type Props = NativeStackScreenProps<LibraryRootStackParamList, 'Saved'>;
 export function SavedScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // SW v108 (TV): cap the list column on wide screens (see
+  // styles.listWide). Phones never reach the breakpoint.
+  const { width: windowWidth } = useWindowDimensions();
+  const wideCap = windowWidth >= 1024;
   const { user, loading: authLoading } = useCurrentUser();
   const saved = useSavedItems(user?.id ?? null);
   // Web pull-to-refresh (deepest-audit fix): RefreshControl is a
@@ -121,7 +125,7 @@ export function SavedScreen({ navigation }: Props) {
           data={saved.data}
           renderItem={renderItem}
           keyExtractor={keyExtractor}
-          contentContainerStyle={styles.listPad}
+          contentContainerStyle={[styles.listPad, wideCap ? styles.listWide : null]}
           refreshControl={<RefreshControl refreshing={saved.refreshing} onRefresh={saved.refresh} />}
           ListHeaderComponent={
             actionError || saved.error ? (
@@ -148,5 +152,8 @@ export function SavedScreen({ navigation }: Props) {
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   listPad: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, flexGrow: 1 },
+  // SW v108 (TV): centred list column on wide screens — see
+  // HistoryScreen. Only applied >=1024 (see wideCap above).
+  listWide: { width: '100%', maxWidth: 960, alignSelf: 'center' },
   errorLine: { color: colors.danger, fontSize: 13, paddingBottom: spacing.sm },
 });

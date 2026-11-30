@@ -281,7 +281,11 @@ export function HomeScreen({ navigation }: Props) {
   // screen the feed becomes a real grid instead of one giant
   // stretched column with pixelated thumbnails.
   const { width: windowWidth } = useWindowDimensions();
-  const columns = windowWidth >= 1024 ? 3 : windowWidth >= 640 ? 2 : 1;
+  // SW v108 (TV): a 4th column at TV widths — at 1920 the 3-column
+  // grid made ~630px cards (the user's "cards too big" TV report
+  // class); 4 across lands ~460px cards, the YouTube-on-TV density.
+  // Phone and tablet breakpoints are untouched.
+  const columns = windowWidth >= 1600 ? 4 : windowWidth >= 1024 ? 3 : windowWidth >= 640 ? 2 : 1;
   // Wide card cap (SW v107, TV ground truth): the header session
   // cards and the Sessions-chip list cards are FULL-WIDTH
   // FeedCards outside the grid — on a 1920 TV the live card's

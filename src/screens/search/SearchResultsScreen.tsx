@@ -102,7 +102,17 @@ export function SearchResultsScreen({ route, navigation }: Props) {
   const channel = useOfficialChannel();
   const { width: windowWidth } = useWindowDimensions();
   // Ref-3 carousel: card ≈78% of the screen width, next card peeking.
-  const carouselCardWidth = Math.round(windowWidth * nativeApp.shelfCard.carouselCardWidthRatio);
+  // SW v108 (TV): the 78% ratio is a phone proportion — at 1920 it
+  // produced ~1500px carousel cards. Cap the card at 560px; the
+  // phone value (78% of <=480) never reaches the cap.
+  const carouselCardWidth = Math.min(
+    560,
+    Math.round(windowWidth * nativeApp.shelfCard.carouselCardWidthRatio),
+  );
+  // SW v108 (TV): the results list gets the same centred 960 column
+  // the Search screen itself already uses — uncapped, result rows
+  // and their text lines ran the full 1920 TV width.
+  const wideList = windowWidth >= 1024;
   const { user, profile } = useAuth();
   const controllerRef = useRef<ReturnType<typeof createSearchController> | null>(null);
   if (controllerRef.current === null) {
@@ -694,7 +704,7 @@ export function SearchResultsScreen({ route, navigation }: Props) {
             renderItem={renderItem}
             keyExtractor={keyExtractor}
             ListHeaderComponent={header}
-            contentContainerStyle={styles.listPad}
+            contentContainerStyle={[styles.listPad, wideList ? styles.listWide : null]}
             ListEmptyComponent={
               channelMatches || allItems.length > 0 ? undefined : remotePending ? (
                 // Stage 2 (the channel scan) is still running: NEVER
@@ -800,6 +810,9 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   actionPillOutlineText: { ...typography.chip, color: colors.text },
   listPad: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.xl },
+  // SW v108 (TV): centred results column on wide screens — the
+  // SessionsList contentWide pattern. Only applied >=1024.
+  listWide: { width: '100%', maxWidth: 960, alignSelf: 'center' },
   didYouMeanRow: { paddingVertical: spacing.sm },
   didYouMeanText: { ...typography.body, fontSize: 15, color: colors.textSecondary },
   didYouMeanStrong: { color: colors.text, fontWeight: '600', textDecorationLine: 'underline' },
