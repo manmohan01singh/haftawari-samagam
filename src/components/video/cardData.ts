@@ -194,7 +194,11 @@ export function apiCardData(
   } else {
     const parts: string[] = [];
     const views = overrides?.viewCount ?? meta.viewCount;
-    if (views != null) parts.push(`▷ ${formatCount(views)}`);
+    // SW v109 (#3): the word "views" belongs to the count everywhere —
+    // supabaseCardData, Watch and Search already say "▷ N views"; this
+    // builder used to drop the word, so the same video read "▷ 67.8K"
+    // on one page and "▷ 67.8K views" on another.
+    if (views != null) parts.push(`▷ ${formatCount(views)} views`);
     const ago = timeAgo(meta.publishedAt);
     if (ago) parts.push(ago);
     metaLine = parts.join('\u00A0·\u00A0');

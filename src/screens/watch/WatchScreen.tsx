@@ -44,7 +44,7 @@ import {
 } from '../../features/watch';
 import { sessionShareUrl, watchShareUrl } from '../../navigation/linking';
 import { useCurrentChatUser } from '../../features/chat/useSessionChat';
-import { joinPresence, leavePresence } from '../../features/presence/presenceService';
+import { useWatchingCount } from '../../features/presence/useWatchingCount';
 import { ensureDefaultFollowsSeeded, useChannelFollow, useOfficialChannel } from '../../features/channel';
 import {
   ADMIN_PRESENTER_TITLE,
@@ -267,35 +267,17 @@ export function WatchScreen({ route, navigation }: Props) {
   // its transport handles.
   const sessionYtRef = useRef<YouTubePlayerHandle>(null);
   const sessionHostedRef = useRef<HostedPlayerHandle>(null);
-  // Real sangat count for a session watch: Supabase Realtime Presence
-  // on the session's room (same service SessionWatchScreen uses).
-  // Only signed-in viewers can be tracked, so signed-out watches show
-  // no count — hidden, never invented.
+  // Real sangat count for a session watch, for the chat card /
+  // sheet headers. SW v109 (presence ownership): this screen no
+  // longer JOINS presence — a /watch?sessionId= landing converges
+  // to SessionWatch within a mount, and PlaybackHost owns the one
+  // join for as long as the item plays (full screen or docked).
+  // The old screen-owned join was vestigial at best and a
+  // dock-drop at worst. Observation never tracks, so it is safe
+  // for guests too: the count shows whenever the room reports
+  // one — hidden until then, never invented.
   const { user: chatUser } = useCurrentChatUser();
-  const [presenceCount, setPresenceCount] = useState<number | null>(null);
-  // Depend on PRIMITIVES, not the chatUser object (audit P0, 28 Nov
-  // 2026): useCurrentChatUser recreates the object on every profile
-  // resolve and every auth-state change (incl. the hourly token
-  // refresh), which tore down and re-created the presence
-  // subscription each time — churn at best, the .on()-after-
-  // subscribe throw at worst, potentially mid-samagam.
-  const presenceUserId = chatUser?.id;
-  const presenceDisplayName = chatUser?.displayName;
-  useEffect(() => {
-    if (!sessionId || !isSupabaseConfigured || !presenceUserId) return;
-    const handle = joinPresence(
-      sessionId,
-      {
-        userId: presenceUserId,
-        displayName: presenceDisplayName ?? '',
-        onlineAt: new Date().toISOString(),
-      },
-      (snapshot) => setPresenceCount(snapshot.participantCount),
-    );
-    return () => {
-      void leavePresence(handle);
-    };
-  }, [sessionId, presenceUserId, presenceDisplayName]);
+  const presenceCount = useWatchingCount(sessionId ?? null, chatUser?.id ?? null);
   // Comments + like engagement for THIS video (Phase 13): keyed by
   // the resolved YouTube id, so catalogue rows and API-only videos
   // behave identically. Identity comes from the chat user resolution

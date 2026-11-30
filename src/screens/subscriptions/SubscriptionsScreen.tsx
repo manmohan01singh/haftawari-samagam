@@ -70,12 +70,13 @@ const FILTERS: { key: UploadFilter; label: string }[] = [
  *    one-time per channel, only fills an absent follow key).
  *    Unfollowing a channel on its Channel page demotes it in
  *    the rail order here; it is never re-seeded.
- *  - Rail: one avatar per followed channel (ref-2 pattern), with a
- *    red live dot ONLY when YouTube itself reports that channel as
- *    live right now (cached live check, 5 min). Tapping an avatar
- *    filters the feed to that channel; tapping the selected avatar
- *    again opens its Channel page. "All" merges every followed
- *    channel's uploads.
+ *  - Rail: one avatar per channel in the panel (SW v98: all 9,
+ *    followed first), with a red live dot ONLY when YouTube itself
+ *    reports that channel as live right now (cached live check,
+ *    5 min). SW v109 (#42): tapping an AVATAR opens its Channel
+ *    page (YouTube parity); tapping a NAME filters the feed to
+ *    that channel, and tapping the selected name again clears
+ *    back to all. "All" merges every channel's uploads.
  *  - Feed: each followed channel's uploads (Shorts filtered OUT —
  *    user ban), de-duplicated and date-ordered; the Live filter
  *    shows only what the API reports as live/upcoming.
@@ -417,21 +418,22 @@ export function SubscriptionsScreen({ navigation }: Props) {
           const isSelected = activeSelected === c.youtubeChannelId;
           const avatar = avatarFor(c);
           return (
-            <Pressable
-              key={c.youtubeChannelId}
-              style={styles.railItem}
-              onPress={() => {
-                if (isSelected) {
-                  navigation.navigate('Channel', { channelId: c.youtubeChannelId });
-                } else {
-                  setSelected(c.youtubeChannelId);
-                }
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={isSelected ? `${c.title} — open channel page` : `Show uploads from ${c.title}`}
-              accessibilityState={{ selected: isSelected }}
-            >
-              <View style={[styles.railAvatarWrap, isSelected && styles.railAvatarSelected]}>
+            // SW v109 (#42): the rail item is TWO targets now, the
+            // way YouTube's own rail behaves — the AVATAR opens the
+            // channel page (that is what a viewer tapping a
+            // channel's face means), and the NAME filters the feed
+            // to that channel (tapping the selected name again
+            // clears back to all). Until now one Pressable did
+            // both by state — first tap filtered, second tap
+            // opened — which the catalogue flagged as wrong:
+            // nobody expects a channel avatar to be a filter.
+            <View key={c.youtubeChannelId} style={styles.railItem}>
+              <Pressable
+                style={[styles.railAvatarWrap, isSelected && styles.railAvatarSelected]}
+                onPress={() => navigation.navigate('Channel', { channelId: c.youtubeChannelId })}
+                accessibilityRole="button"
+                accessibilityLabel={`Open channel page for ${c.title}`}
+              >
                 {/* Clip wrapper: expo-image's own borderRadius does
                     not reliably clip on Android (first-APK report:
                     a wide channel logo rendered square with a square
@@ -447,18 +449,27 @@ export function SubscriptionsScreen({ navigation }: Props) {
                   )}
                 </View>
                 {isLiveNow ? <View style={styles.liveDot} /> : null}
-              </View>
-              <Text style={styles.railName} numberOfLines={2}>
-                {/* Rail labels elide a trailing parenthetical
-                    ("(OFFICIAL CHANNEL)") before truncating: at 76dp
-                    the raw title cut to "BHAI GURS…" in the live
-                    mobile check, hiding the actual name. The main
-                    part of the channel's real title is shown; the
-                    full title is on the channel page and in the
-                    accessibility label above. */}
-                {c.title.split(' (')[0]}
-              </Text>
-            </Pressable>
+              </Pressable>
+              <Pressable
+                onPress={() => setSelected(isSelected ? 'all' : c.youtubeChannelId)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  isSelected ? `Show uploads from all channels` : `Show uploads from ${c.title}`
+                }
+                accessibilityState={{ selected: isSelected }}
+              >
+                <Text style={styles.railName} numberOfLines={2}>
+                  {/* Rail labels elide a trailing parenthetical
+                      ("(OFFICIAL CHANNEL)") before truncating: at 76dp
+                      the raw title cut to "BHAI GURS…" in the live
+                      mobile check, hiding the actual name. The main
+                      part of the channel's real title is shown; the
+                      full title is on the channel page and in the
+                      accessibility label above. */}
+                  {c.title.split(' (')[0]}
+                </Text>
+              </Pressable>
+            </View>
           );
         })}
       </ScrollView>
@@ -472,8 +483,8 @@ export function SubscriptionsScreen({ navigation }: Props) {
       <View style={styles.headingRow}>
         {selectedChannel ? (
           // The labelled path to the channel page (fault 26): the
-          // rail tap filters (its accessibility label says so);
-          // the selected channel's heading opens its page.
+          // rail avatar and this heading both open the page; the
+          // rail NAME is the filter target (SW v109, #42).
           <Pressable
             style={styles.headingTap}
             onPress={() => navigation.navigate('Channel', { channelId: selectedChannel.youtubeChannelId })}

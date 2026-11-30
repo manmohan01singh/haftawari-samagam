@@ -68,8 +68,14 @@ import { serverClock } from '../../features/sessions/serverClock';
 import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { useAuth } from '../../features/auth';
-import { recordLocalWatch } from '../../features/library/localHistory';
-import { recordWatchHistory } from '../../lib/videos';
+import { recordLocalWatch, updateLocalWatchProgress } from '../../features/library/localHistory';
+import { recordWatchHistory, updateWatchHistoryPosition } from '../../lib/videos';
+import { joinSession, leaveSession } from '../../features/sessions/sessionService';
+import {
+  isSessionRosterJoined,
+  markSessionRosterLeft,
+} from '../../features/sessions/sessionRoster';
+import { fetchVideosMetadata } from '../../lib/youtube';
 import { layout, typography, useTheme, type ThemeColors } from '../../theme';
 import type { RootStackParamList } from '../../navigation/types';
 
@@ -248,6 +254,7 @@ function SessionLiveOverlay({
   onGoLive,
   onFullscreen,
   isFullscreen,
+  activityRef,
 }: {
   playing: boolean;
   startedAt: string | null;
@@ -268,6 +275,12 @@ function SessionLiveOverlay({
    *  state on native (SW v107): the persistent exit chip renders
    *  regardless of the auto-hiding controls. */
   isFullscreen: boolean;
+  /** SW v109: the host writes this overlay's show + keep-alive
+   *  into the ref while mounted, and feeds it pointer movement
+   *  over the stage — aiming at a control now keeps the control
+   *  row alive instead of racing its auto-hide (see the host's
+   *  overlayActivityRef note). */
+  activityRef: RefObject<(() => void) | null>;
 }) {
   const [visible, setVisible] = useState(true);
   // "Watch on YouTube" overlap (SW v107): in its CUED pre-play
@@ -301,6 +314,22 @@ function SessionLiveOverlay({
     hideDeadlineRef.current = null;
     setAliveTick((t) => t + 1);
   }, []);
+
+  // Pointer activity (SW v109): register show + keep-alive with
+  // the host for as long as this overlay is mounted. A pointer
+  // moving over the stage — a TV remote aiming, a mouse, an
+  // automation locating the button before it clicks — re-shows
+  // the controls if hidden and restarts the hide window, so a
+  // control can never unmount in the middle of being aimed at.
+  useEffect(() => {
+    activityRef.current = () => {
+      setVisible(true);
+      keepAlive();
+    };
+    return () => {
+      activityRef.current = null;
+    };
+  }, [activityRef, keepAlive]);
 
   const [livePos, setLivePos] = useState(0);
   const [liveEdge, setLiveEdge] = useState(0);
@@ -1344,6 +1373,7 @@ export function PlaybackHost({
   const autoplayEnabled = usePreferencesStore((s) => s.autoplay);
   const item = usePlaybackStore((s) => s.item);
   const mode = usePlaybackStore((s) => s.mode);
+  const dockRestored = usePlaybackStore((s) => s.dockRestored);
   const playing = usePlaybackStore((s) => s.playing);
   const slotRect = usePlaybackStore((s) => s.slotRect);
   const routeName = usePlaybackStore((s) => s.routeName);
@@ -1378,6 +1408,43 @@ export function PlaybackHost({
   // wrap pattern; native keeps the embed handle's fullscreen.
   const stageViewportRef = useRef<unknown>(null);
   const [stageFs, setStageFs] = useState(false);
+  // Pointer-activity channel into the live overlay (SW v109):
+  // the overlay registers its show + keep-alive here while it is
+  // mounted; the document-level listener below feeds it every
+  // mouse move that lands inside the stage viewport. Until v109
+  // the overlay's visibility was toggled ONLY by clicks, so its
+  // ~3 s auto-hide ran while the viewer was still AIMING at a
+  // control — a TV remote crossing a 55″ screen, or any
+  // automation that locates a button and then clicks it, takes
+  // longer than the hide window; the row unmounted mid-aim and
+  // the click landed on the toggle shield (which merely re-shows
+  // the controls) or on the iframe. That race — not the
+  // fullscreen machinery — is what the repeated "dead fullscreen
+  // click" sweeps kept hitting: play/pause, clicked immediately
+  // after a re-show, passed; fullscreen, attempted after slower
+  // steps, lost the race every time. YouTube keeps controls alive
+  // on pointer movement; now so do we.
+  const overlayActivityRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    type WebDoc = {
+      addEventListener?: (t: string, f: (e: { target?: unknown }) => void) => void;
+      removeEventListener?: (t: string, f: (e: { target?: unknown }) => void) => void;
+    };
+    const doc = (globalThis as { document?: WebDoc }).document;
+    if (!doc?.addEventListener) return;
+    const onMove = (e: { target?: unknown }) => {
+      const vp = stageViewportRef.current as { contains?: (n: unknown) => boolean } | null;
+      if (!vp?.contains || e.target == null) return;
+      if (vp.contains(e.target)) overlayActivityRef.current?.();
+    };
+    doc.addEventListener('mousemove', onMove);
+    doc.addEventListener('pointermove', onMove);
+    return () => {
+      doc.removeEventListener?.('mousemove', onMove);
+      doc.removeEventListener?.('pointermove', onMove);
+    };
+  }, []);
   // Native fullscreen (SW v107): there is no browser fullscreen
   // on native and the session embed's handle implements no
   // goFullscreen there, so the host carries an app-level
@@ -1392,7 +1459,26 @@ export function PlaybackHost({
   const [nativeFsKey, setNativeFsKey] = useState<string | null>(null);
   const nativeFs =
     nativeFsKey != null && item != null && item.key === nativeFsKey && mode === 'full';
-  const stageFsActive = stageFs || nativeFs;
+  // Web app-level fullscreen (SW v109): the same app-level state
+  // on WEB, as the last resort of the toggle's fallback chain
+  // (viewport element → embed wrap/iframe → this state). Some
+  // engines reject every requestFullscreen — no transient
+  // activation on a synthetic/CDP-dispatched click, old webOS
+  // policy quirks — and until v109 such a tap produced literally
+  // nothing (the v105–v107 sweeps' dead clicks; the catalogue's
+  // #15 three more). With this state the tap ALWAYS lands: the
+  // stage renders the fsFit geometry and the Exit chip shows,
+  // exactly as on native. Item-keyed + full-mode derived like
+  // nativeFs, so it can never be inherited by a docked, closed
+  // or replaced item.
+  const [webFsKey, setWebFsKey] = useState<string | null>(null);
+  const webAppFs =
+    Platform.OS === 'web' &&
+    webFsKey != null &&
+    item != null &&
+    item.key === webFsKey &&
+    mode === 'full';
+  const stageFsActive = stageFs || nativeFs || webAppFs;
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     type WebDoc = {
@@ -1425,25 +1511,42 @@ export function PlaybackHost({
         void doc.exitFullscreen?.().catch(() => undefined);
         return;
       }
+      // The app-level fallback is up: this tap is its exit.
+      if (webFsKey != null) {
+        setWebFsKey(null);
+        return;
+      }
+      const itemKey = usePlaybackStore.getState().item?.key ?? null;
       const el = stageViewportRef.current as WebEl | null;
       if (el?.requestFullscreen) {
-        // SW v107 hardening: until v106 a rejection here was
-        // swallowed whole (.catch(() => undefined)) and the tap
-        // read as "the button does nothing" — the failure mode
-        // the user hit on his TV. A rejected viewport request
-        // now falls back to the embed wrap's own fullscreen
+        // Fallback chain (v107, completed in v109): a rejected
+        // viewport request tries the embed wrap's own fullscreen
         // (YouTubeEmbed.web's goFullscreen tries its wrap, then
-        // the iframe itself), so the tap still produces a
-        // fullscreen picture instead of silence. State follows
-        // the fullscreenchange EVENT (the listener above), never
-        // the call, so a fallback engagement can never fake the
-        // stageFs geometry or the Exit chip.
+        // the iframe itself). Until v109 a rejection of BOTH —
+        // an engine that demands transient activation a
+        // synthetic click never supplies, an old webOS policy —
+        // still read as "the button does nothing": the embed's
+        // goFullscreen swallows its own rejection, so the chain
+        // ended in silence (the sweeps' and the catalogue's dead
+        // fullscreen clicks). The chain now ends in the host's
+        // app-level fullscreen state: if no real fullscreen
+        // element has engaged a beat later, the stage takes the
+        // fsFit geometry itself and the Exit chip shows — the
+        // tap ALWAYS produces the fullscreen picture. State for
+        // the REAL paths still follows the fullscreenchange
+        // EVENT (the listener above), never the call.
         void el.requestFullscreen().catch(() => {
           sessionEmbedRef.current?.goFullscreen?.();
+          setTimeout(() => {
+            const d = (globalThis as { document?: WebDoc }).document;
+            if (!d?.fullscreenElement && itemKey != null) setWebFsKey(itemKey);
+          }, 350);
         });
         return;
       }
-      sessionEmbedRef.current?.goFullscreen?.();
+      // No requestFullscreen on the viewport at all (very old
+      // engine): straight to the app-level state.
+      if (itemKey != null) setWebFsKey(itemKey);
       return;
     }
     // Native (SW v107): no browser fullscreen exists and the
@@ -1455,7 +1558,7 @@ export function PlaybackHost({
     // stage full-window while set (see nativeFsKey above).
     const key = usePlaybackStore.getState().item?.key ?? null;
     setNativeFsKey((cur) => (key != null && cur === key ? null : key));
-  }, []);
+  }, [webFsKey]);
   // The hosted instance's last reported position, mirrored from
   // its onTimeUpdate (the bridge handle's getCurrentTime reads
   // it — same pattern as sessionTimeRef for the embed).
@@ -2125,22 +2228,22 @@ export function PlaybackHost({
   }, [barHidden, item, mode, commandPause]);
 
   // PRESENCE (SW v108 — the mini-player watching-count hole, the
-  // user's direct report): session presence used to be joined
-  // ONLY by SessionWatchScreen (and Watch-with-sessionId), so the
-  // moment the viewer docked the session into the mini player the
-  // screen unmounted, its cleanup left presence, and the viewer
-  // vanished from the live "X watching" count on every surface —
-  // while still watching. The count is now owned by the thing
-  // that actually plays: this host joins presence for the live
-  // session item it holds, in 'full' and 'mini' alike, under the
-  // SAME key the screens use (member: auth user id; guest: the
-  // shared presenceIdentity id). presenceService keys the count
-  // by that identity and its settle step stands down while any
-  // joined subscriber for the key remains, so screen + host
-  // joined together are still ONE viewer — no double count on
-  // expand, no drop on dock. The screens keep their own joins
-  // (they also drive the on-page count display); this join is
-  // the one that survives navigation.
+  // user's direct report; ownership COMPLETED in SW v109):
+  // session presence used to be joined ONLY by SessionWatchScreen
+  // (and Watch-with-sessionId), so the moment the viewer docked
+  // the session into the mini player the screen unmounted, its
+  // cleanup left presence, and the viewer vanished from the live
+  // "X watching" count on every surface — while still watching.
+  // v108 added this host join alongside the screens'; v109 makes
+  // it the ONLY join: the screens no longer join at all (they
+  // observe for their on-page displays), so the count is owned
+  // end-to-end by the thing that actually plays — this host, for
+  // the live session item it holds, in 'full' and 'mini' alike,
+  // under the key the screens used (member: auth user id; guest:
+  // the shared presenceIdentity id). presenceService keys the
+  // count by that identity, so expand/dock cycles can neither
+  // double-count nor drop the viewer: there is exactly one join,
+  // and it lives exactly as long as the item does.
   //
   // The item's sessionLive is a dock-time snapshot: when the
   // session's known end (start + real duration — the app's
@@ -2172,7 +2275,19 @@ export function PlaybackHost({
         displayName: presenceDisplayName,
         onlineAt: new Date().toISOString(),
       },
-      () => undefined,
+      // SW v109: the host OWNS this count now — it publishes every
+      // sync into the held item, which is what the overlay's
+      // top-left eye chip renders (SessionWatch used to patch it
+      // in from its own screen-owned join; that join is gone, so
+      // without this the chip would freeze at its last patched
+      // value while docked). Guarded by the item still being this
+      // session's, and written only on change.
+      (snapshot) => {
+        const st = usePlaybackStore.getState();
+        if (st.item?.sessionId !== presenceSessionId) return;
+        if (st.item.sessionWatchingCount === snapshot.participantCount) return;
+        st.updateItem({ sessionWatchingCount: snapshot.participantCount });
+      },
     );
     const endTimer =
       endMs != null
@@ -2191,6 +2306,67 @@ export function PlaybackHost({
     presenceDisplayName,
   ]);
 
+  // ROSTER CONTINUITY (SW v109): the participants roster is the
+  // other half of the count story. A signed-in viewer auto-joins
+  // the roster on the session page; the page's unmount cleanup
+  // used to leave it unconditionally, so docking dropped the
+  // viewer from the "alive joined" count (state='joined' with a
+  // fresh last_seen_at) while the mini kept playing, and nothing
+  // refreshed the row again. The page now leaves on unmount ONLY
+  // when the player no longer holds the session; while the host
+  // holds the item and the sessionRoster marker says this client
+  // joined, the host keeps the 60 s heartbeat alive and performs
+  // the leave itself when the item closes or is replaced.
+  // While the SessionWatch surface is up (activeSessionId ===
+  // this session) the page's own heartbeat runs and the host
+  // stands down — the two never beat at once for long, and a
+  // doubled beat would be a harmless upsert anyway. The roster
+  // TOTAL ("N joined") counts rows in any state, so the eventual
+  // leave never shrinks history; only the alive window cares.
+  const rosterUserId = user?.id ?? null;
+  React.useEffect(() => {
+    if (!presenceSessionId || !presenceSessionLive || !rosterUserId) return;
+    if (activeSessionId === presenceSessionId) return;
+    if (!isSessionRosterJoined(presenceSessionId)) return;
+    let endMs: number | null = null;
+    if (presenceStartedAt && presenceDurationSeconds) {
+      const startMs = Date.parse(presenceStartedAt);
+      if (!Number.isNaN(startMs)) endMs = startMs + presenceDurationSeconds * 1000;
+    }
+    if (endMs != null && Date.now() >= endMs) return;
+    const beat = () => {
+      void joinSession(presenceSessionId, rosterUserId).catch(() => undefined);
+    };
+    beat();
+    const iv = setInterval(beat, 60_000);
+    // Stop beating at the session's known end (same rule as the
+    // presence join above): past the end the row is history, and
+    // the alive window expires it on its own.
+    const endTimer =
+      endMs != null
+        ? setTimeout(() => clearInterval(iv), endMs - Date.now())
+        : null;
+    return () => {
+      clearInterval(iv);
+      if (endTimer) clearTimeout(endTimer);
+      // Leave ONLY when the player no longer holds this session
+      // (closed or replaced). If the item is still held, the
+      // cleanup fired because the surface took over
+      // (activeSessionId changed) or the item flipped to replay —
+      // either way the membership itself has not ended.
+      if (usePlaybackStore.getState().item?.sessionId === presenceSessionId) return;
+      markSessionRosterLeft(presenceSessionId);
+      void leaveSession(presenceSessionId, rosterUserId).catch(() => undefined);
+    };
+  }, [
+    presenceSessionId,
+    presenceSessionLive,
+    presenceStartedAt,
+    presenceDurationSeconds,
+    rosterUserId,
+    activeSessionId,
+  ]);
+
   // Dock position writer (fix round 6, R5-7): while the dock
   // plays, note the position every 5 s so a full page load can
   // restore the dock where the listener actually was.
@@ -2202,6 +2378,48 @@ export function PlaybackHost({
     }, 5000);
     return () => clearInterval(t);
   }, [mode, item?.kind, item?.key, playing, activePlayerTime]);
+
+  // HISTORY POSITION WRITER (SW v109, catalogue #53): while a
+  // plain (non-session) YouTube recording plays — full screen or
+  // docked — write the REAL reported position every 5 s to the
+  // history stores, so History/Library cards can show the
+  // progress bar + "Left at m:ss" they already render from a
+  // stored position. Until now nothing ever wrote a position:
+  // the account row kept the 0 that recordWatchHistory seeds and
+  // the device-local entry had no position field at all, so the
+  // (working) resume had nothing to SHOW. Both writers are
+  // update-only — the 5 s history gate above owns row creation,
+  // and neither touches watched_at. Session items are excluded:
+  // a session's position is an offset into the broadcast window,
+  // not a place in the viewer's history of the recording. The
+  // duration rides along once per item (the local entry is
+  // recorded with durationSeconds: null; the shared metadata
+  // cache makes the lookup free after the first).
+  const historyPositionUserId = user?.id ?? null;
+  React.useEffect(() => {
+    if (!item || item.kind !== 'youtube' || !item.youtubeVideoId) return;
+    if (item.sessionId != null || !playing) return;
+    const ytId = item.youtubeVideoId;
+    const rowId = item.videoRowId;
+    const progress: { duration: number | null } = { duration: null };
+    void fetchVideosMetadata([ytId])
+      .then((metas) => {
+        progress.duration = metas[0]?.durationSeconds ?? null;
+      })
+      .catch(() => undefined);
+    const t = setInterval(() => {
+      const seconds = activePlayerTime();
+      if (seconds == null || seconds <= 1) return;
+      const whole = Math.floor(seconds);
+      void updateLocalWatchProgress(ytId, whole, progress.duration).catch(() => undefined);
+      if (historyPositionUserId && rowId) {
+        void updateWatchHistoryPosition(historyPositionUserId, rowId, whole).catch(
+          () => undefined,
+        );
+      }
+    }, 5000);
+    return () => clearInterval(t);
+  }, [item, playing, historyPositionUserId, activePlayerTime]);
 
   // Live-edge discipline for a DOCKED session (session docking,
   // 29 Nov 2026): a session that was NOW PLAYING when it docked
@@ -2845,7 +3063,12 @@ export function PlaybackHost({
               {item.title}
             </Text>
             <Text style={styles.miniDockChannel} numberOfLines={1}>
-              {item.channelLine}
+              {/* SW v109 (#2): a dock restored from the persisted
+                  store at launch says so — an unlabelled player
+                  already sitting in the corner on first load read
+                  as a bug. The label clears on the first
+                  deliberate open/expand (store.dockRestored). */}
+              {dockRestored ? `Resumed · ${item.channelLine}` : item.channelLine}
             </Text>
           </Pressable>
           <Pressable
@@ -3077,6 +3300,7 @@ export function PlaybackHost({
                 onGoLive={() => emitSessionResyncRequest(item.key)}
                 onFullscreen={toggleStageFullscreen}
                 isFullscreen={stageFsActive}
+                activityRef={overlayActivityRef}
               />
             ) : null}
           </Animated.View>

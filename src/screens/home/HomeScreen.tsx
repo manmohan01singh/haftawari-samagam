@@ -1416,6 +1416,74 @@ export function HomeScreen({ navigation }: Props) {
     allSessions.upcoming.length === 0 &&
     allSessions.completed.length === 0;
 
+  // The per-section empty line, shared by both Sessions lists.
+  const sessionEmptyLine = (status: HomeSessionEntry['status']): string =>
+    status === 'now_playing'
+      ? 'No samagam is playing right now.'
+      : status === 'upcoming'
+        ? 'No samagam is scheduled right now — new sessions appear here when they are announced.'
+        : 'No finished samagams yet.';
+
+  // One session card, shared by the phone SectionList and the
+  // wide grid below — the wrappers differ, the card never does.
+  const renderSessionCard = useCallback(
+    (entry: { sessionId: string; card: CardVideoData }) => (
+      <FeedCard
+        data={entry.card}
+        presenceKeyHint={presenceKeyHint}
+        onPress={() => navigation.navigate('SessionWatch', { sessionId: entry.sessionId })}
+        onChannelPress={() => {
+          // Admin-presented sessions have no channel page.
+          if (isAdminPresenter(entry.card.channelId)) return;
+          navigation.navigate('Channel', { channelId: entry.card.channelId });
+        }}
+      />
+    ),
+    [navigation, presenceKeyHint],
+  );
+
+  // SW v109 (#10): on wide screens the Sessions list renders as a
+  // GRID, not one full-width card per screen. The SectionList
+  // below is single-column by construction — v107 capped its
+  // cards at 1060 centred, which fixed the giant-card fault but
+  // still showed ONE ~1060×590 card per TV screen with the title
+  // below the fold. For columns > 1 the sections are flattened
+  // into rows (header / a row of up to `columns` cards / the
+  // section's empty line) and rendered by a plain FlatList whose
+  // card rows reuse the feed grid's cell contract (flexBasis /
+  // maxWidth percentages, never bare flex:1). Phone (1 column)
+  // keeps the SectionList exactly as before.
+  type SessionRow =
+    | { kind: 'header'; key: string; status: HomeSessionEntry['status']; title: string; count: number }
+    | { kind: 'cards'; key: string; cards: { sessionId: string; card: CardVideoData }[] }
+    | { kind: 'empty'; key: string; status: HomeSessionEntry['status'] };
+  const sessionRows = useMemo<SessionRow[]>(() => {
+    if (columns <= 1) return [];
+    const rows: SessionRow[] = [];
+    for (const section of sessionsSections) {
+      rows.push({
+        kind: 'header',
+        key: `sh-${section.status}`,
+        status: section.status,
+        title: section.title,
+        count: section.data.length,
+      });
+      if (section.data.length === 0) {
+        rows.push({ kind: 'empty', key: `se-${section.status}`, status: section.status });
+        continue;
+      }
+      for (let i = 0; i < section.data.length; i += columns) {
+        const chunk = section.data.slice(i, i + columns);
+        rows.push({
+          kind: 'cards',
+          key: `sc-${section.status}-${chunk[0].card.key}`,
+          cards: chunk,
+        });
+      }
+    }
+    return rows;
+  }, [sessionsSections, columns]);
+
   // Mirror of savedIds for the stable toggle handler below.
   const savedIdsRef = useRef(savedIds);
   useEffect(() => {
@@ -1706,22 +1774,66 @@ export function HomeScreen({ navigation }: Props) {
             title="No samagam sessions yet"
             message="Samagam Sessions are scheduled group playbacks — when one is announced it will appear here, play live for everyone together, and stay listed after it finishes."
           />
+        ) : columns > 1 ? (
+          // Wide grid (SW v109, #10): sections flattened into
+          // header / card-row / empty-line rows (sessionRows);
+          // cards sit in the feed grid's cells, so a TV shows a
+          // real grid of sessions instead of one giant card.
+          <FlatList
+            key={`sessions-grid-${columns}`}
+            data={sessionRows}
+            keyExtractor={(row) => row.key}
+            renderItem={({ item: row }) => {
+              if (row.kind === 'header') {
+                return (
+                  <View style={styles.sectionHeader}>
+                    <Text
+                      style={[
+                        styles.sectionTitle,
+                        row.status === 'now_playing' && styles.sectionTitlePlaying,
+                      ]}
+                    >
+                      {row.title}
+                    </Text>
+                    <Text style={styles.sectionCount}>{row.count}</Text>
+                  </View>
+                );
+              }
+              if (row.kind === 'empty') {
+                return (
+                  <View style={styles.sectionEmpty}>
+                    <Text style={styles.sectionEmptyText}>{sessionEmptyLine(row.status)}</Text>
+                  </View>
+                );
+              }
+              return (
+                <View style={styles.sessionsGridRow}>
+                  {row.cards.map((entry) => (
+                    <View
+                      key={entry.card.key}
+                      style={[
+                        styles.gridCell,
+                        { flexBasis: `${100 / columns}%`, maxWidth: `${100 / columns}%` },
+                      ]}
+                    >
+                      {renderSessionCard(entry)}
+                    </View>
+                  ))}
+                </View>
+              );
+            }}
+            contentContainerStyle={{
+              paddingBottom: layout.bottomNavHeight + insets.bottom + 24 + dockInset,
+            }}
+            {...FEED_LIST_PERF}
+          />
         ) : (
           <SectionList
             sections={sessionsSections}
             keyExtractor={(item) => item.card.key}
             renderItem={({ item }) => (
               <View style={wideCards ? styles.wideCardCap : undefined}>
-              <FeedCard
-                data={item.card}
-                presenceKeyHint={presenceKeyHint}
-                onPress={() => navigation.navigate('SessionWatch', { sessionId: item.sessionId })}
-                onChannelPress={() => {
-                  // Admin-presented sessions have no channel page.
-                  if (isAdminPresenter(item.card.channelId)) return;
-                  navigation.navigate('Channel', { channelId: item.card.channelId });
-                }}
-              />
+                {renderSessionCard(item)}
               </View>
             )}
             renderSectionHeader={({ section }) => (
@@ -1739,15 +1851,9 @@ export function HomeScreen({ navigation }: Props) {
             )}
             renderSectionFooter={({ section }) => {
               if (section.data.length > 0) return null;
-              const line =
-                section.status === 'now_playing'
-                  ? 'No samagam is playing right now.'
-                  : section.status === 'upcoming'
-                    ? 'No samagam is scheduled right now — new sessions appear here when they are announced.'
-                    : 'No finished samagams yet.';
               return (
                 <View style={styles.sectionEmpty}>
-                  <Text style={styles.sectionEmptyText}>{line}</Text>
+                  <Text style={styles.sectionEmptyText}>{sessionEmptyLine(section.status)}</Text>
                 </View>
               );
             }}
@@ -1939,6 +2045,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // percentages are applied inline from the live column count.
   gridCell: { flexGrow: 0, flexShrink: 0, paddingHorizontal: 6 },
   gridRow: { paddingHorizontal: 10 },
+  // Sessions wide grid (SW v109): a row of session cards laid out
+  // with the same horizontal padding as the feed grid's rows; the
+  // cells inside carry gridCell + percentage basis/maxWidth.
+  sessionsGridRow: { flexDirection: 'row', paddingHorizontal: 10 },
   footerSpinner: { paddingVertical: spacing.lg },
   endOfFeed: {
     flexDirection: 'row',

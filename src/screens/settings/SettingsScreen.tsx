@@ -13,6 +13,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import appJson from '../../../app.json';
 import { branding } from '../../config/branding';
+import { WEB_BUILD_VERSION } from '../../config/buildInfo';
 import { useAuth } from '../../features/auth';
 import { useDockInset } from '../../features/playback/useDockInset';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
@@ -527,6 +528,12 @@ export function SettingsScreen({ navigation }: Props) {
           <View style={styles.profileLines}>
             <Text style={styles.aboutName}>{branding.appName}</Text>
             {APP_VERSION ? <Text style={styles.profileMeta}>Version {APP_VERSION}</Text> : null}
+            {/* SW v109 (#56): the exact web build, so a tester on
+                any device can read out which ship is on screen —
+                the app.json version alone never changes between
+                web builds. Kept in lockstep with public/sw.js by
+                the verify gate (src/config/buildInfo.ts). */}
+            <Text style={styles.profileMeta}>Build {WEB_BUILD_VERSION}</Text>
           </View>
         </View>
         <Text style={styles.aboutNote}>
