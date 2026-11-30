@@ -147,6 +147,15 @@ export const HostedPlayer = memo(
   ) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
+    // Settings → Playback → Video scale (player-system fix,
+    // 30 Nov 2026): ONE place reads the preference and BOTH
+    // surfaces (full + mini) take their fit from it, on native and
+    // web alike. Default 'fit' = contain = the whole frame, which
+    // is also what expo-video's web <video> maps contentFit to
+    // (object-fit) — the preference is now the single source of
+    // truth instead of a literal buried in two JSX spots.
+    const videoScale = usePreferencesStore((s) => s.videoScale);
+    const contentFit = videoScale === 'fill' ? 'cover' : 'contain';
     const viewRef = useRef<VideoView>(null);
     // Fullscreen (web): expo-video's own fullscreen hands the
     // <video> element to the browser, and Android Chrome then
@@ -618,7 +627,7 @@ export const HostedPlayer = memo(
             ref={viewRef}
             player={player}
             style={styles.video}
-            contentFit="contain"
+            contentFit={contentFit}
             nativeControls={false}
             allowsPictureInPicture
           />
@@ -632,7 +641,7 @@ export const HostedPlayer = memo(
           ref={viewRef}
           player={player}
           style={styles.video}
-          contentFit="contain"
+          contentFit={contentFit}
           nativeControls={false}
           allowsPictureInPicture
         />
@@ -987,14 +996,20 @@ const createStyles = (colors: ThemeColors) =>
     // Pin the surface to the wrap's exact box instead of flex
     // sizing: a flex-sized replaced element can still grow to its
     // intrinsic height on web; an absolutely-pinned one cannot,
-    // and contentFit="contain" then letterboxes the frame inside
-    // the box exactly like YouTube.
+    // and contentFit then letterboxes (fit) or covers (fill) the
+    // frame inside the box exactly like YouTube. The explicit
+    // 100% × 100% is defence in depth (player-system fix,
+    // 30 Nov 2026): if absolute positioning is ever lost in the
+    // web style flatten, the <video> element still cannot fall
+    // back to its intrinsic size and overflow the stage.
     video: {
       position: 'absolute',
       top: 0,
       left: 0,
       right: 0,
       bottom: 0,
+      width: '100%',
+      height: '100%',
       backgroundColor: colors.playerBackground,
     },
     buffering: {

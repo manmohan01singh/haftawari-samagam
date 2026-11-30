@@ -99,6 +99,8 @@ export function SettingsScreen({ navigation }: Props) {
   const setAutoplay = usePreferencesStore((s) => s.setAutoplay);
   const hostedSpeed = usePreferencesStore((s) => s.hostedSpeed);
   const setHostedSpeed = usePreferencesStore((s) => s.setHostedSpeed);
+  const videoScale = usePreferencesStore((s) => s.videoScale);
+  const setVideoScale = usePreferencesStore((s) => s.setVideoScale);
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
   // Destructive clears confirm first (deepest-audit fix): they
@@ -404,6 +406,45 @@ export function SettingsScreen({ navigation }: Props) {
               </Text>
             </Pressable>
           ))}
+        </View>
+        {/* Video scale (player-system fix, 30 Nov 2026): the user
+            asked for this choice after the PWA read as zoomed. It
+            drives the hosted player's contentFit on every platform
+            — Fit shows the whole frame, Fill zooms to cover. The
+            YouTube player's own frame is YouTube's and cannot be
+            changed by any app setting; the copy says so plainly. */}
+        <View style={styles.row}>
+          <MaterialIcons name="aspect-ratio" size={24} color={colors.text} />
+          <View style={styles.profileLines}>
+            <Text style={styles.rowText}>Video scale</Text>
+            <Text style={styles.profileMeta}>
+              How hosted recordings fit the player. YouTube videos keep YouTube&apos;s own frame.
+            </Text>
+          </View>
+        </View>
+        <View style={styles.speedChips}>
+          <Pressable
+            style={[styles.speedChip, videoScale === 'fit' && styles.speedChipActive]}
+            onPress={() => setVideoScale('fit')}
+            accessibilityRole="button"
+            accessibilityState={{ selected: videoScale === 'fit' }}
+            accessibilityLabel="Fit — whole video"
+          >
+            <Text style={[styles.speedChipText, videoScale === 'fit' && styles.speedChipTextActive]}>
+              Fit — whole video
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.speedChip, videoScale === 'fill' && styles.speedChipActive]}
+            onPress={() => setVideoScale('fill')}
+            accessibilityRole="button"
+            accessibilityState={{ selected: videoScale === 'fill' }}
+            accessibilityLabel="Fill — fill the screen (zoomed)"
+          >
+            <Text style={[styles.speedChipText, videoScale === 'fill' && styles.speedChipTextActive]}>
+              Fill — fill the screen (zoomed)
+            </Text>
+          </Pressable>
         </View>
         <Text style={styles.sectionLabel}>Library</Text>
         {libraryRows.map((row) => (

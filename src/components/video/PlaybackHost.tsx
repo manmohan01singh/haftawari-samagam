@@ -24,6 +24,10 @@ import {
   type YouTubeEmbedHandle,
 } from '../../features/sessions/components/YouTubeEmbed';
 import {
+  emitHostedPlayerPlaying,
+  emitHostedPlayerReady,
+  emitHostedPlayerTime,
+  emitHostedUserSeek,
   emitSessionPlayerPlaying,
   emitSessionPlayerReady,
   emitSessionPlayerTime,
@@ -34,11 +38,14 @@ import {
   getSessionPlayer,
   onSessionQualityState,
   onSessionVolumeState,
+  registerHostedPlayer,
   registerSessionPlayer,
+  unregisterHostedPlayer,
   unregisterSessionPlayer,
   type SessionQualityState,
   type SessionVolumeState,
 } from '../../features/playback/playerBridge';
+import { ownerOf } from '../../features/playback/playerOwnership';
 import { formatClock } from '../../features/library/format';
 import { persistDockPosition, usePlaybackStore } from '../../features/playback/playbackStore';
 import { planOverlayHide } from '../../features/playback/overlayAutoHide';
@@ -108,11 +115,27 @@ import type { RootStackParamList } from '../../navigation/types';
  * dock in mini mode. Leaving the session and returning to it are
  * therefore geometry changes of one element: no reload, no
  * position hand-off. The screen drives the instance through
- * playerBridge.ts. Hosted sessions are the one exception left:
- * their in-screen HostedPlayer carries session chrome the host's
- * hosted player does not (live-edge-capped scrubber, signed-URL
- * refresh, duration reporting), so a hosted session still hands
- * its position to the host's hosted player on leave.
+ * playerBridge.ts.
+ *
+ * Hosted sessions joined the same arrangement in the
+ * player-system fix (30 Nov 2026). Before it, SessionWatch
+ * mounted its OWN HostedPlayer for a hosted session while this
+ * host mounted a second one for the dock — and the two could
+ * play the same item at once: the user's screenshot showed a
+ * hosted LIVE session full-screen AND in the floating mini
+ * simultaneously, each with its own red progress line (the
+ * mini's visibility algebra counted the SessionWatch route as
+ * "owned" for the item and un-hid the mini there). A hosted
+ * session item is now opened in the store by SessionWatch
+ * exactly like a YouTube one; this host's hosted player renders
+ * it over the screen's slot in full mode and as the floating
+ * mini in mini mode — ONE instance, geometry changes only. The
+ * session presentation the in-screen player used to receive
+ * directly (live-edge cap, admin pause hold, rate lock, drift
+ * reports) travels on the item and over the bridge's hosted
+ * side. The single-instance rule is additionally enforced by
+ * the ownership registry (playerOwnership.ts): every item key
+ * has at most one owner allowed to be audible/visible.
  */
 
 // Routes where no mini may show. 'Shorts' joined the set on the
@@ -1102,7 +1125,9 @@ export function PlaybackHost({
   const expand = usePlaybackStore((s) => s.expand);
   const close = usePlaybackStore((s) => s.close);
   const setCoveredKey = usePlaybackStore((s) => s.setCoveredKey);
-  const suppressedKey = usePlaybackStore((s) => s.suppressedKey);
+  const ownerByKey = usePlaybackStore((s) => s.ownerByKey);
+  const claimOwnership = usePlaybackStore((s) => s.claimOwnership);
+  const releaseOwnership = usePlaybackStore((s) => s.releaseOwnership);
   const { user } = useAuth();
 
   const ytRef = useRef<YouTubePlayerHandle>(null);
@@ -1115,6 +1140,10 @@ export function PlaybackHost({
   // it has no getCurrentTime of its own).
   const sessionEmbedRef = useRef<YouTubeEmbedHandle>(null);
   const sessionTimeRef = useRef<number | null>(null);
+  // The hosted instance's last reported position, mirrored from
+  // its onTimeUpdate (the bridge handle's getCurrentTime reads
+  // it — same pattern as sessionTimeRef for the embed).
+  const hostedTimeRef = useRef<number | null>(null);
 
   // Transport dispatch for the CURRENT item's ONE player instance
   // (seamless-player fix): a session YouTube item's instance is
@@ -1394,45 +1423,92 @@ export function PlaybackHost({
     [miniDrag, miniOffset, windowWidth, windowHeight, insets.bottom, insets.top],
   );
 
-  // ── YouTube dock swipe (APK v3 item 3a, NATIVE ONLY) ─────────────
+  // ── YouTube dock gestures (APK v3 item 3a + drag-to-reposition,
+  // player-system fix 30 Nov 2026, NATIVE ONLY) ──────────────────
   // The v83 removal took ALL gestures off the YouTube dock (a phone
   // stall traced to the old drag-transform dock) and left web-style
-  // Back-only docking everywhere. The user's v3 order restores
-  // swipe on the APK: drag the dock UP (or flick up) to expand,
-  // drag/flick DOWN to dismiss. Web keeps Back-only docking exactly
-  // as ordered in v83 — dockPan is null there and nothing renders
-  // differently. The gesture layer follows the house rules:
+  // Back-only docking everywhere. The v3 order restored swipe on
+  // the APK; the user then asked to also GRAB the mini and move it
+  // up/down like real YouTube. The final gesture map:
+  //  - TAP the picture/title → expand (the Pressables; the
+  //    responder only claims after clear vertical travel, so taps
+  //    are never stolen);
+  //  - FLICK/drag UP past threshold (dy ≤ −56 or vy < −0.5) →
+  //    expand;
+  //  - FLICK/drag DOWN past threshold (dy ≥ 56 or vy > 0.5) →
+  //    dismiss (close);
+  //  - SLOW DRAG (below the flick thresholds) → the dock FOLLOWS
+  //    the finger vertically and STAYS where it is dropped,
+  //    clamped between its home above the bottom nav and a top
+  //    stop below the status bar (dockHomeY). A short slow drag
+  //    (< 10px) springs back home instead.
+  //  - TERMINATE settles exactly like a slow release (stay at the
+  //    clamped drop point, no threshold action) — the v92 rule:
+  //    threshold actions fire only on a genuine release.
+  // Web keeps Back-only docking exactly as ordered in v83 —
+  // dockPan is null there and nothing renders differently.
+  // The gesture layer follows the house rules:
   //  - it claims a move ONLY after clear vertical travel (> 8px and
   //    dominantly vertical), so plain taps still reach the expand
   //    Pressable / transport buttons, and horizontal scrolls are
   //    never stolen;
   //  - it drives ONE Animated.Value (dockDragY) applied as a
   //    translateY to BOTH the dock strip and the dock window, so
-  //    picture and bar travel together;
+  //    picture and bar travel together — the value carries the
+  //    resting offset (dockHomeY) plus the live drag delta;
   //  - it never resizes or transforms the STAGE — the clipped-window
   //    dock's constant-stage rule (the actual v83 stall fix) is
-  //    untouched; only the window/strip containers translate;
-  //  - TERMINATE settles exactly like a sub-threshold release
-  //    (spring back, no action) — the v92 rule: threshold actions
-  //    fire only on a genuine release, never on an interruption.
+  //    untouched; only the window/strip containers translate.
   const [dockDragY] = useState(() => new Animated.Value(0));
+  // The dock's resting translateY (≤ 0: it can rest anywhere from
+  // its home above the bottom nav UP to the top stop). A ref, not
+  // state: the responder reads/writes it inside gesture callbacks,
+  // and the Animated value mirrors it — no re-render is needed for
+  // a position the animation already shows.
+  const dockHomeRef = useRef(0);
   const dockActionsRef = useRef<{ expand: () => void; close: () => void }>({
     expand: () => {},
     close: () => {},
   });
+  // A new item docks at home; a closed item forgets its rest spot.
+  const dockItemKey = item?.key ?? null;
+  useEffect(() => {
+    dockHomeRef.current = 0;
+    dockDragY.setValue(0);
+  }, [dockItemKey, dockDragY]);
   const dockPan = useMemo(() => {
     if (Platform.OS === 'web') return null;
-    const springBack = () => {
+    // The strip's geometry, from the same formula as the render's
+    // bottomOffset: bottom edge at bottomOffset − 8, 64 tall.
+    const bottomOffset = layout.bottomNavHeight + Math.max(insets.bottom, 12) + 8;
+    const maxUp = Math.max(
+      0,
+      windowHeight - insets.top - 8 - (bottomOffset - 8) - 64,
+    );
+    const clampDockY = (y: number) => Math.min(0, Math.max(-maxUp, y));
+    const springHome = () => {
       Animated.spring(dockDragY, {
-        toValue: 0,
+        toValue: dockHomeRef.current,
         useNativeDriver: false,
         friction: 8,
         tension: 60,
       }).start();
     };
-    // The release handler reads dockActionsRef (filled by the
-    // effect below) — that read happens only on a real gesture
-    // release, long after render, but the refs rule cannot prove a
+    const settle = (dy: number) => {
+      // A slow drag's ending (release or terminate): the dock
+      // stays where it was dropped (clamped); a sub-10px drift
+      // springs back to the resting spot instead.
+      if (Math.abs(dy) > 10) {
+        const next = clampDockY(dockHomeRef.current + dy);
+        dockHomeRef.current = next;
+        dockDragY.setValue(next);
+      } else {
+        springHome();
+      }
+    };
+    // The handlers read dockHomeRef (filled long before any real
+    // gesture lands) — that read happens only on a gesture event,
+    // never during render, but the refs rule cannot prove a
     // PanResponder created in useMemo is never read during render,
     // so it is silenced for this one call (same pattern as
     // SwipeableRow / SessionChat in this codebase).
@@ -1440,26 +1516,29 @@ export function PlaybackHost({
     return PanResponder.create({
       onMoveShouldSetPanResponderCapture: (_e, g) =>
         Math.abs(g.dy) > 8 && Math.abs(g.dy) > Math.abs(g.dx),
-      onPanResponderMove: Animated.event([null, { dy: dockDragY }], {
-        useNativeDriver: false,
-      }),
+      onPanResponderMove: (_e, g) => {
+        dockDragY.setValue(clampDockY(dockHomeRef.current + g.dy));
+      },
       onPanResponderRelease: (_e, g) => {
         if (g.dy <= -56 || g.vy < -0.5) {
-          dockDragY.setValue(0);
+          // Expand: the dock hands its resting offset back so a
+          // later re-dock of the same item starts where it was.
+          dockDragY.setValue(dockHomeRef.current);
           dockActionsRef.current.expand();
         } else if (g.dy >= 56 || g.vy > 0.5) {
+          dockHomeRef.current = 0;
           dockDragY.setValue(0);
           dockActionsRef.current.close();
         } else {
-          springBack();
+          settle(g.dy);
         }
       },
-      onPanResponderTerminate: () => {
-        springBack();
+      onPanResponderTerminate: (_e, g) => {
+        settle(g.dy);
       },
       onPanResponderTerminationRequest: () => false,
     });
-  }, [dockDragY]);
+  }, [dockDragY, windowHeight, insets.bottom, insets.top]);
 
   // expandToWatch lives up here (not beside the other navigation
   // helpers below): the dock-gesture effect below must sit above
@@ -1602,8 +1681,21 @@ export function PlaybackHost({
       !sessionRouteOwns) ||
     (isWatchRoute && watchKind === 'session') ||
     foreignToActiveSession;
-  const miniCardVisible = mode === 'mini' && item?.kind === 'youtube' && !barHidden;
-  const hostedMiniVisible = mode === 'mini' && item?.kind === 'hosted' && !barHidden;
+  // A mini NEVER renders on the SessionWatch surface for the
+  // surface's OWN session (player-system fix, 30 Nov 2026): that
+  // session's player belongs in the slot — SessionWatch's focus
+  // hand-off flips the mode to 'full' and the bridge below holds
+  // the geometry until the slot lands. Before this guard, a
+  // hosted item still in 'mini' mode counted the route as owned,
+  // un-hid the bar, and the floating hosted mini rendered AND
+  // PLAYED over the session screen while the screen's own
+  // in-screen player played the same item full-screen — the
+  // double-playback screenshot. A one-frame park while the mode
+  // flips is the correct worst case; a duplicate mini never is.
+  const miniCardVisible =
+    mode === 'mini' && item?.kind === 'youtube' && !barHidden && !sessionRouteOwns;
+  const hostedMiniVisible =
+    mode === 'mini' && item?.kind === 'hosted' && !barHidden && !sessionRouteOwns;
   // Bridge (Part D-N4 smoothness): expanding the mini flips the
   // store to 'full' at once, but the Watch slot only measures a few
   // hundred ms later — until then fullVisible is false and the
@@ -1627,12 +1719,35 @@ export function PlaybackHost({
     ((isWatchRoute && watchKind === 'plain') || sessionRouteOwns || expandBridgeActive);
   const bridgeYouTubeVisible = bridging && item?.kind === 'youtube';
   const bridgeHostedVisible = bridging && item?.kind === 'hosted';
-  // A rescue player on the Watch screen owns this item right now:
-  // the host instance stays MOUNTED (seamless-player fix — it used
-  // to unmount, which made every rescue hand-back a cold reload)
-  // but it is not VISIBLE: it parks, and the suppression effect
-  // below pauses it, until the hand-back seek lands on it warm.
-  const suppressed = item != null && suppressedKey === item.key;
+  // OWNERSHIP (player-system fix, 30 Nov 2026): the host claims
+  // its item's key whenever no one else holds it — on open, and
+  // again the moment a rescue/session/shorts claim is released
+  // (the hand-back). It NEVER displaces another owner: a claim
+  // that finds the key held leaves the registry untouched, and
+  // the host's instance is then the standby (see `suppressed`
+  // below). The claim is released when the item closes or
+  // changes; close() in the store releases it too.
+  const itemKeyForOwnership = item?.key ?? null;
+  React.useEffect(() => {
+    if (!itemKeyForOwnership || mode === 'closed') return;
+    const current = ownerOf(usePlaybackStore.getState().ownerByKey, itemKeyForOwnership);
+    if (current == null) claimOwnership(itemKeyForOwnership, 'host');
+  }, [itemKeyForOwnership, mode, ownerByKey, claimOwnership]);
+  React.useEffect(() => {
+    return () => {
+      if (itemKeyForOwnership) releaseOwnership(itemKeyForOwnership, 'host');
+    };
+  }, [itemKeyForOwnership, releaseOwnership]);
+
+  // A non-host owner holds this item right now (the Watch
+  // screen's rescue player, a Watch session watch, the active
+  // Short): the host instance stays MOUNTED (seamless-player
+  // fix — it used to unmount, which made every rescue hand-back
+  // a cold reload) but it is not VISIBLE: it parks, and the
+  // suppression effect below pauses it, until the hand-back
+  // seek lands on it warm.
+  const itemOwner = item ? ownerOf(ownerByKey, item.key) : null;
+  const suppressed = item != null && itemOwner != null && itemOwner !== 'host';
   const playerVisible =
     !suppressed &&
     (fullVisible || miniCardVisible || hostedMiniVisible || bridgeYouTubeVisible || bridgeHostedVisible);
@@ -1641,14 +1756,15 @@ export function PlaybackHost({
   // pad their scroll content by the dock height while it shows.
   const setDockVisible = usePlaybackStore((s) => s.setDockVisible);
   const rescuePosition = usePlaybackStore((s) => s.rescuePosition);
-  const setSuppressedKey = usePlaybackStore((s) => s.setSuppressedKey);
-  // Suppression hygiene (fix round 6, R5-2): a rescue suppression
-  // is only meaningful while a Watch screen is on top. Any other
-  // route means the rescue is gone or buried — clear the flag so
-  // it can never mute the host's own pause logic elsewhere.
+  // Suppression hygiene (fix round 6, R5-2): a rescue claim is
+  // only meaningful while a Watch screen is on top. Any other
+  // route means the rescue is gone or buried — release its claim
+  // so it can never mute the host's own pause logic elsewhere.
   React.useEffect(() => {
-    if (routeName !== 'Watch' && suppressedKey) setSuppressedKey(null);
-  }, [routeName, suppressedKey, setSuppressedKey]);
+    if (routeName !== 'Watch' && item && itemOwner === 'watch-rescue') {
+      releaseOwnership(item.key, 'watch-rescue');
+    }
+  }, [routeName, item, itemOwner, releaseOwnership]);
 
   // Bar-hidden enforcement (fix round 6.1, R5-2 remainder): the
   // one-shot pause on entering a session/admin/auth page can be
@@ -1807,6 +1923,29 @@ export function PlaybackHost({
     });
     return () => unregisterSessionPlayer(key);
   }, [sessionItemKey, sessionEpoch]);
+
+  // Hosted bridge registration (player-system fix): while a
+  // hosted item's player is mounted here, SessionWatch drives it
+  // through the bridge's hosted side (seek/play/pause/rate +
+  // ready, time and playing reports) — the same wire the session
+  // embed uses, so the screen's drift correction and sync logic
+  // address exactly one instance. Registration follows the item
+  // AND its presentation epoch, like the embed side: an epoch
+  // remount (the live→replay flip) unregisters first.
+  const hostedItemKey = item?.kind === 'hosted' ? item.key : null;
+  React.useEffect(() => {
+    if (!hostedItemKey) return;
+    const key = hostedItemKey;
+    hostedTimeRef.current = null;
+    registerHostedPlayer(key, {
+      play: () => hostedRef.current?.play(),
+      pause: () => hostedRef.current?.pause(),
+      seekTo: (seconds) => hostedRef.current?.seekTo(seconds),
+      setRate: (rate) => hostedRef.current?.setRate(rate),
+      getCurrentTime: () => hostedTimeRef.current,
+    });
+    return () => unregisterHostedPlayer(key);
+  }, [hostedItemKey, sessionEpoch]);
   useEffect(() => {
     if (usePlaybackStore.getState().dockVisible !== miniCardVisible) {
       setDockVisible(miniCardVisible);
@@ -2444,16 +2583,31 @@ export function PlaybackHost({
           <View style={styles.stageFill}>
             {mountPlayer && item.videoRowId ? (
             <HostedWatchPlayer
-              key={item.key}
+              // Session items key by presentation epoch like the
+              // session embed: the live→replay flip remounts with
+              // the new presentation (startSeconds, rate lock).
+              // Plain hosted items keep the plain item key.
+              key={
+                item.sessionId != null
+                  ? `${item.key}:${item.playerEpoch ?? 0}`
+                  : item.key
+              }
               ref={hostedRef}
               videoId={item.videoRowId}
               thumbnailUrl={item.thumbnailUrl}
-              // Docked session (29 Nov 2026): continue at the
-              // session's position — the derived live offset for a
-              // still-live session, the handed-off position for a
-              // completed one — never a restart from 0.
+              title={item.title}
+              // Session item: SessionWatch froze the join offset
+              // on the item when it opened it (the live offset for
+              // a NOW PLAYING join, 0 for a replay) — that value
+              // wins. The derivations below remain only for an
+              // item that reached the host without one (a dock
+              // race): continue at the session's position — the
+              // derived live offset for a still-live session, the
+              // handed-off position for a completed one — never a
+              // restart from 0.
               startSeconds={
-                item.sessionId && item.sessionStartedAt
+                item.startSeconds ??
+                (item.sessionId && item.sessionStartedAt
                   ? item.sessionLive
                     ? deriveOffsetSeconds({
                         scheduledStartAt: item.sessionStartedAt,
@@ -2463,13 +2617,50 @@ export function PlaybackHost({
                     : rescuePosition?.key === item.key
                       ? rescuePosition.seconds
                       : undefined
+                  : undefined)
+              }
+              autoplay={
+                // Session presentation (player-system fix): a
+                // live session starts (the samagam is playing
+                // NOW) unless an admin pause already holds it;
+                // a completed-session replay follows the autoplay
+                // preference like any other video. Plain hosted
+                // items keep the preference exactly as before.
+                item.sessionId != null
+                  ? item.sessionLive
+                    ? !(item.hostedSessionPaused ?? false)
+                    : autoplayEnabled
+                  : autoplayEnabled
+              }
+              mini={mode === 'mini'}
+              // Session presentation forwarded (player-system
+              // fix): the live-edge cap, the admin pause hold and
+              // the rate lock the in-screen player used to get
+              // from SessionWatch directly now arrive via the
+              // item; position and committed-seek reports feed
+              // the bridge's hosted side for the screen's sync
+              // logic, and the store's playing flag as before.
+              sessionPaused={
+                item.sessionId != null ? (item.hostedSessionPaused ?? false) : undefined
+              }
+              liveEdgeSeconds={
+                item.sessionId != null && item.sessionLive
+                  ? (item.hostedLiveEdgeSeconds ?? null)
                   : undefined
               }
-              autoplay={autoplayEnabled}
-              mini={mode === 'mini'}
-              onPlayingChange={setPlaying}
+              lockRate={item.sessionId != null ? (item.sessionLive ?? false) : undefined}
+              onTimeUpdate={(seconds) => {
+                hostedTimeRef.current = seconds;
+                emitHostedPlayerTime(item.key, seconds);
+              }}
+              onUserSeek={(seconds) => emitHostedUserSeek(item.key, seconds)}
+              onPlayingChange={(p) => {
+                setPlaying(p);
+                emitHostedPlayerPlaying(item.key, p);
+              }}
               onReady={() => {
                 setHostedReadyKey(item.key);
+                emitHostedPlayerReady(item.key);
               }}
             />
           ) : null}

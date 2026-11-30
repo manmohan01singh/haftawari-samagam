@@ -383,17 +383,35 @@ export function WatchScreen({ route, navigation }: Props) {
     st.minimize();
   }, [sessionId, isFocused]);
 
+  // OWNERSHIP (player-system fix, 30 Nov 2026): while this session
+  // watch is focused, its in-screen player CLAIMS the item key —
+  // the registry then names it the one owner allowed to be
+  // audible/visible, and the host's instance for the same key (a
+  // plain watch of the same video underneath) stands by parked +
+  // paused instead of relying on the watchKind flag alone. The
+  // claim is released on blur/unmount, handing the key back.
+  useEffect(() => {
+    if (!sessionId || !isFocused || !playerKey) return;
+    const key = playerKey;
+    usePlaybackStore.getState().claimOwnership(key, 'watch-session');
+    return () => {
+      usePlaybackStore.getState().releaseOwnership(key, 'watch-session');
+    };
+  }, [sessionId, isFocused, playerKey]);
+
   // RESCUE PLAYER (fix round 4, Chat 2 #44/#10): if the root host
   // has not visibly covered this slot within 3 s of the hand-off —
   // whatever the cause — mount a plain in-screen player here
-  // instead of leaving a dead poster that ignores taps. The host
-  // is told to suppress its own player for this item; leaving the
-  // screen releases the suppression and the host takes over (mini)
-  // with a fresh player — SEE the hand-back below: the rescue
-  // leaves its reached position in the store and the host's fresh
-  // player seeks to it on ready, so minimising never restarts a
-  // recording from 0 (and a live stream keeps its place as far as
-  // the embed allows).
+  // instead of leaving a dead poster that ignores taps. The rescue
+  // CLAIMS the item in the ownership registry (player-system fix,
+  // 30 Nov 2026 — this claim is what the old bare suppressedKey
+  // flag recorded): the host keeps its instance mounted as a
+  // parked, paused standby; leaving the screen releases the claim
+  // and the host takes over (mini) warm — SEE the hand-back below:
+  // the rescue leaves its reached position in the store and the
+  // host seeks to it, so minimising never restarts a recording
+  // from 0 (and a live stream keeps its place as far as the embed
+  // allows).
   const [rescueKey, setRescueKey] = useState<string | null>(null);
   const rescueRef = useRef<YouTubePlayerHandle>(null);
   // Whether the current rescue mount has EVER reported playing:
@@ -408,7 +426,7 @@ export function WatchScreen({ route, navigation }: Props) {
     const t = setTimeout(() => {
       const st = usePlaybackStore.getState();
       if (st.item?.key === playerKey && st.coveredKey !== playerKey) {
-        st.setSuppressedKey(playerKey);
+        st.claimOwnership(playerKey, 'watch-rescue');
         setRescueKey(playerKey);
       }
     }, 4500);
@@ -421,7 +439,7 @@ export function WatchScreen({ route, navigation }: Props) {
         if (seconds !== null && seconds > 1) {
           usePlaybackStore.getState().setRescuePosition({ key: rescueKey, seconds });
         }
-        usePlaybackStore.getState().setSuppressedKey(null);
+        usePlaybackStore.getState().releaseOwnership(rescueKey, 'watch-rescue');
       }
     };
   }, [rescueKey]);
@@ -440,7 +458,7 @@ export function WatchScreen({ route, navigation }: Props) {
     if (seconds !== null && seconds > 1) {
       usePlaybackStore.getState().setRescuePosition({ key: rescueKey, seconds });
     }
-    usePlaybackStore.getState().setSuppressedKey(null);
+    usePlaybackStore.getState().releaseOwnership(rescueKey, 'watch-rescue');
     setRescueKey(null);
   }, [isFocused, rescueKey]);
 
@@ -1371,15 +1389,15 @@ export function WatchScreen({ route, navigation }: Props) {
                 // until its IFrame API registers; one delayed
                 // retry covers the native command race, firing
                 // only while this rescue still owns the item
-                // (suppression is its ownership flag) and the
-                // mount has never reported playing.
+                // (its registry claim is its ownership proof) and
+                // the mount has never reported playing.
                 if (!autoplayEnabled) return;
                 rescuePlayedRef.current = false;
                 rescueRef.current?.play();
                 const key = playerKey;
                 setTimeout(() => {
                   if (rescuePlayedRef.current) return;
-                  if (usePlaybackStore.getState().suppressedKey === key) {
+                  if (usePlaybackStore.getState().ownerByKey[key] === 'watch-rescue') {
                     rescueRef.current?.play();
                   }
                 }, 900);

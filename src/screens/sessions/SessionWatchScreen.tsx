@@ -41,21 +41,17 @@ import {
 import { formatCount } from '../../lib/format';
 import { SessionStatusBadge } from '../../features/sessions/components/SessionStatusBadge';
 import {
-  HostedPlayer,
-  type HostedPlayerHandle,
-} from '../../components/video/HostedPlayer';
-import {
+  getHostedPlayer,
   getSessionPlayer,
+  onHostedPlayerPlaying,
+  onHostedPlayerReady,
+  onHostedPlayerTime,
+  onHostedUserSeek,
   onSessionPlayerReady,
   onSessionPlayerTime,
   onSessionResyncRequest,
   onSessionUserSeek,
 } from '../../features/playback/playerBridge';
-import {
-  fetchHostedPlaybackUrl,
-  HostedNotConfiguredError,
-  reportVideoDurationIfMissing,
-} from '../../features/hosted/hostedService';
 import {
   formatCountdown,
   formatSessionDateTime,
@@ -253,22 +249,26 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     });
   }, [item, sessionId, showToast]);
 
-  const hostedRef = useRef<HostedPlayerHandle>(null);
-  // The YouTube surface's player lives in PlaybackHost now; this
-  // screen reaches it through playerBridge under the item key
-  // (the video's YouTube id — the same key dockSession always
-  // used). itemKeyRef keeps the current key available to the
-  // stable callbacks below.
+  // BOTH surfaces' players live in PlaybackHost now (YouTube
+  // since the seamless-player fix; hosted since the
+  // player-system fix, 30 Nov 2026 — the in-screen hosted player
+  // that used to sit here was the second owner in the
+  // double-playback fault). This screen reaches the one instance
+  // through playerBridge under the item key (the video's YouTube
+  // id, else the row key — the same key dockSession always used).
+  // itemKeyRef keeps the current key available to the stable
+  // callbacks below.
   const itemKeyRef = useRef<string | null>(null);
-  // Hosted sessions mint their signed playback URL per video (member
-  // session required — the r2-playback function rejects anonymous
-  // callers, unlike the public YouTube embed).
-  const [hostedPlayback, setHostedPlayback] = useState<
-    | { videoId: string; kind: 'ready'; url: string }
-    | { videoId: string; kind: 'error'; message: string }
-    | null
-  >(null);
   const playerTimeRef = useRef<number | null>(null);
+  // Current-value mirrors for the once-registered hosted bridge
+  // subscriptions (player-system fix): the committed-seek handler
+  // must judge "behind live" against the session as it is NOW,
+  // not as it was when the subscription was registered. Synced
+  // by the effects beside offsetRef below.
+  const statusRef = useRef<string | null>(null);
+  const sessionRef = useRef<SessionWithVideo['session'] | null>(null);
+  const durationRef = useRef<number | null>(null);
+  const controlRef = useRef<ReturnType<typeof sessionControlOf> | null>(null);
   // Which session the one-time initial join sync (below) has run for.
   const initialSyncForRef = useRef<string | null>(null);
   const presenceChannelRef = useRef<PresenceHandle | null>(null);
@@ -349,24 +349,25 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     '';
   const durationSeconds = video?.duration_seconds ?? null;
   const isHosted = (video?.source ?? 'youtube') === 'hosted';
-  // Unified seek/play dispatch: session sync talks to whichever
-  // player is mounted for this video's source.
+  // Unified seek/play dispatch: session sync talks to the ONE
+  // host instance for this session's source, through the bridge
+  // side that instance registered under (hosted vs session
+  // embed). A missing handle reads as "no player mounted yet",
+  // exactly like a null ref did when a player lived in-screen.
   const activeSeekTo = (seconds: number) => {
-    // Whichever player is actually mounted wins — this also covers
-    // the completed-session guest fallback, where a hosted video's
-    // YouTube embed is what is on screen. The hosted player is
-    // still in-screen; the YouTube player is PlaybackHost's single
-    // instance, reached through the bridge.
-    if (hostedRef.current) hostedRef.current.seekTo(seconds);
-    else if (itemKeyRef.current) getSessionPlayer(itemKeyRef.current)?.seekTo(seconds);
+    if (!itemKeyRef.current) return;
+    if (isHosted) getHostedPlayer(itemKeyRef.current)?.seekTo(seconds);
+    else getSessionPlayer(itemKeyRef.current)?.seekTo(seconds);
   };
   const activePlay = () => {
-    if (hostedRef.current) hostedRef.current.play();
-    else if (itemKeyRef.current) getSessionPlayer(itemKeyRef.current)?.play();
+    if (!itemKeyRef.current) return;
+    if (isHosted) getHostedPlayer(itemKeyRef.current)?.play();
+    else getSessionPlayer(itemKeyRef.current)?.play();
   };
   const activePause = () => {
-    if (hostedRef.current) hostedRef.current.pause();
-    else if (itemKeyRef.current) getSessionPlayer(itemKeyRef.current)?.pause();
+    if (!itemKeyRef.current) return;
+    if (isHosted) getHostedPlayer(itemKeyRef.current)?.pause();
+    else getSessionPlayer(itemKeyRef.current)?.pause();
   };
   // Admin live control (Phase 6 §C, migration 0015): the control
   // columns are consumed ONLY for hosted sessions — the YouTube
@@ -413,19 +414,19 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // persistent dock as a session item, and the dock's expand
   // returns here, to the session, not to the plain Watch page.
   //
-  // YouTube source (seamless-player fix): the player NEVER changes
-  // hands — the surface effect below already opened this session
-  // in the host, so docking is only a minimize: the same instance
-  // shrinks into the dock at whatever position it holds (a live
-  // session's edge is policed by the host from the schedule; a
-  // completed session simply keeps playing from where the viewer
-  // is). Only a leave that raced ahead of the surface open (still
-  // loading / join gate) opens the item here, as the old hand-off
-  // did. Hosted source keeps the position hand-off: its in-screen
-  // player is a different component from the host's (see the fix
-  // report), so a COMPLETED session hands over where this viewer
-  // actually is, and a NOW PLAYING one lets the host re-derive
-  // the synced offset from the schedule at mount.
+  // BOTH sources (player-system fix, 30 Nov 2026): the player
+  // NEVER changes hands — the surface effect below already opened
+  // this session in the host, so docking is only a minimize: the
+  // same instance shrinks into the dock at whatever position it
+  // holds (a live session's edge is policed by the host from the
+  // schedule; a completed session simply keeps playing from where
+  // the viewer is). Only a leave that raced ahead of the surface
+  // open (still loading / join gate) opens the item here, with
+  // the position frozen the same way the surface open freezes it.
+  // (Hosted used to hand its position over to a SECOND player
+  // here — its in-screen player was a different component from
+  // the host's — which is the split that produced the
+  // double-playback screenshot. That split is gone.)
   const dockSession = useCallback(() => {
     if (!session || !video) return;
     const live = status === 'now_playing';
@@ -436,57 +437,28 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     // guests and members alike. (The pre-rule guest YouTube-copy
     // fallback for completed hosted sessions is gone — guests now
     // play the hosted copy itself, like everyone else.)
-    const useHostedPlayer = isHosted;
-    const playerMounted = useHostedPlayer
-      ? hostedPlayback?.videoId === video.id && hostedPlayback.kind === 'ready'
-      : video.youtube_video_id != null;
+    const playerMounted = isHosted ? true : video.youtube_video_id != null;
     if (!playerMounted) return;
     const key = video.youtube_video_id ?? `row:${video.id}`;
     const st = usePlaybackStore.getState();
-    if (!useHostedPlayer) {
-      if (st.item?.sessionId === sessionId && st.item?.key === key) {
-        // The one instance is already this session's player: a
-        // stale hand-back for the same key must not linger (a
-        // future fresh mount would read it as a position/autoplay
-        // source), then simply shrink to the dock.
-        if (st.rescuePosition?.key === key) st.setRescuePosition(null);
-        st.minimize();
-        return;
-      }
-      const item: PlaybackItem = {
-        key,
-        kind: 'youtube',
-        youtubeVideoId: video.youtube_video_id ?? null,
-        videoRowId: video.id,
-        title: session.title?.trim() || video.title?.trim() || 'Samagam',
-        channelLine: presenterIsAdmin
-          ? ADMIN_PRESENTER_TITLE
-          : (session?.channel_title ?? video?.channel_title ?? officialChannel?.title ?? ''),
-        thumbnailUrl:
-          video.thumbnail_url ??
-          (video.youtube_video_id
-            ? `https://i.ytimg.com/vi/${video.youtube_video_id}/hqdefault.jpg`
-            : null),
-        sessionId,
-        sessionStartedAt: session.scheduled_start_at,
-        sessionLive: live,
-        startSeconds: live ? offsetSeconds : (playerTimeRef.current ?? 0),
-        hideControls: live,
-        playerEpoch: 0,
-      };
-      st.open(item);
+    if (st.item?.sessionId === sessionId && st.item?.key === key) {
+      // The one instance is already this session's player: a
+      // stale hand-back for the same key must not linger (a
+      // future fresh mount would read it as a position/autoplay
+      // source), then simply shrink to the dock.
+      if (st.rescuePosition?.key === key) st.setRescuePosition(null);
       st.minimize();
       return;
     }
     const item: PlaybackItem = {
       key,
-      kind: 'hosted',
+      kind: isHosted ? 'hosted' : 'youtube',
       youtubeVideoId: video.youtube_video_id ?? null,
       videoRowId: video.id,
       title: session.title?.trim() || video.title?.trim() || 'Samagam',
       channelLine: presenterIsAdmin
-          ? ADMIN_PRESENTER_TITLE
-          : (session?.channel_title ?? video?.channel_title ?? officialChannel?.title ?? ''),
+        ? ADMIN_PRESENTER_TITLE
+        : (session?.channel_title ?? video?.channel_title ?? officialChannel?.title ?? ''),
       thumbnailUrl:
         video.thumbnail_url ??
         (video.youtube_video_id
@@ -494,44 +466,45 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           : null),
       sessionId,
       sessionStartedAt: session.scheduled_start_at,
+      sessionDurationSeconds: durationSeconds,
       sessionLive: live,
+      startSeconds: live ? offsetSeconds : (playerTimeRef.current ?? 0),
+      hideControls: live,
+      playerEpoch: 0,
+      hostedLiveEdgeSeconds: live ? offsetSeconds : null,
+      hostedSessionPaused: live ? sessionPaused : false,
     };
-    if (!live) {
-      const pos = playerTimeRef.current;
-      if (pos != null && pos > 1) st.setRescuePosition({ key, seconds: pos });
-      else if (st.rescuePosition?.key === key) st.setRescuePosition(null);
-    } else if (st.rescuePosition?.key === key) {
-      // A live dock derives its position from the schedule; a
-      // stale hand-back for the same video must not linger (it
-      // would also flip the dock mount's autoplay source).
-      st.setRescuePosition(null);
-    }
     st.open(item);
     st.minimize();
-  }, [session, video, status, isHosted, hostedPlayback, officialChannel, presenterIsAdmin, sessionId, offsetSeconds]);
+  }, [session, video, status, isHosted, officialChannel, presenterIsAdmin, sessionId, offsetSeconds, durationSeconds, sessionPaused]);
 
-  // ── Seamless surface (seamless-player fix, 29 Nov 2026) ───────
-  // A YouTube session's player is PlaybackHost's single instance:
-  // this screen owns the session logic and a measured slot, and
-  // drives the instance through playerBridge. Docking/expanding
-  // are then geometry changes of one element — the reload
-  // hand-off between an in-screen embed and the host's player is
-  // gone. (Hosted sessions keep their in-screen player; see
-  // dockSession.)
+  // ── Seamless surface (seamless-player fix, 29 Nov 2026;
+  // player-system fix, 30 Nov 2026) ─────────────────────────────
+  // A session's player is PlaybackHost's single instance, for
+  // BOTH sources now: this screen owns the session logic and a
+  // measured slot, and drives the instance through playerBridge
+  // (the session-embed side for YouTube, the hosted side for
+  // hosted). Docking/expanding are then geometry changes of one
+  // element — the reload hand-off between an in-screen player
+  // and the host's player is gone for hosted too. (The old
+  // completed-session guest fallback, which opened a YouTube
+  // item for guests while the screen showed the hosted player,
+  // is gone with the split: a hosted session is hosted-driven
+  // for every viewer, per the never-gated watching rule.)
   const itemKey = video ? (video.youtube_video_id ?? `row:${video.id}`) : null;
   useEffect(() => {
     itemKeyRef.current = itemKey;
   }, [itemKey]);
-  // The completed-session guest fallback plays the video's YouTube
-  // copy — that surface is YouTube-driven too (same predicate the
-  // render uses for its player branch).
-  const guestFallbackNow =
-    status === 'completed' && isHosted && !user && video?.youtube_video_id != null;
-  const youtubeDriven = !isHosted || guestFallbackNow;
   const offsetRef = useRef(0);
   useEffect(() => {
     offsetRef.current = offsetSeconds;
   }, [offsetSeconds]);
+  useEffect(() => {
+    statusRef.current = status;
+    sessionRef.current = session;
+    durationRef.current = durationSeconds;
+    controlRef.current = control;
+  }, [status, session, durationSeconds, control]);
   const isFocused = useIsFocused();
   const slotRef = useRef<React.ElementRef<typeof View>>(null);
 
@@ -543,15 +516,79 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     return () => usePlaybackStore.getState().setActiveSessionId(null);
   }, [sessionId]);
 
+  // Viewer-scrubbed-back state (hosted live sessions): the viewer
+  // may scrub back over the part already played; while they are
+  // intentionally behind, drift correction and reconnect re-seeks
+  // must NOT yank them forward — the LIVE pill in the player or the
+  // Sync pill below is how they return to the group position.
+  // Declared ABOVE the bridge subscriptions (player-system fix):
+  // the hosted seek subscription writes this state, and the
+  // hooks compiler requires declaration before that access.
+  const [behindLive, setBehindLive] = useState(false);
+  const behindLiveRef = useRef(false);
+  useEffect(() => {
+    behindLiveRef.current = behindLive;
+  }, [behindLive]);
+  // Hosted drift-policy wiring (features/sessions/
+  // hostedDriftPolicy.ts): the hosted player's own transport
+  // report (a network stall must never read as drift), the
+  // policy's state between checks, and the previous reported
+  // position the advancing test compares against. A manual seek
+  // (scrub / LIVE pill) re-baselines the policy — see the hosted
+  // user-seek subscription below and the drift effect further
+  // down. (The in-screen player's onPlayingChange handler is gone
+  // with that player: the bridge's hosted playing subscription
+  // writes hostedPlayingRef directly.)
+  const hostedPlayingRef = useRef(false);
+  const hostedDriftStateRef = useRef<HostedDriftState>({ ...initialHostedDriftState });
+  const hostedLastReportedRef = useRef<number | null>(null);
+
   // Bridge subscriptions: the host instance's reports become this
   // screen's player state — the ready gate and the position ref
   // the drift checks read. (The overlay's transport state is the
   // host's own store flag; it needs no wire back.) Subscribing
   // catches up instantly when returning from the dock: the
   // instance never unmounted, so the bridge replays its last
-  // ready report from memory.
+  // ready report from memory. Each source subscribes on its own
+  // bridge side — the hosted side additionally carries the
+  // transport state the drift policy reads and the committed
+  // scrubs from the hosted chrome, which re-baseline the policy
+  // exactly as the in-screen player's onUserSeek used to.
   useEffect(() => {
-    if (!itemKey || !youtubeDriven) return;
+    if (!itemKey) return;
+    if (isHosted) {
+      const offTime = onHostedPlayerTime(itemKey, (seconds) => {
+        playerTimeRef.current = seconds;
+      });
+      const offReady = onHostedPlayerReady(itemKey, () => setPlayerReady(true));
+      const offPlaying = onHostedPlayerPlaying(itemKey, (playing) => {
+        hostedPlayingRef.current = playing;
+      });
+      const offSeek = onHostedUserSeek(itemKey, (target) => {
+        // A manual seek re-baselines the drift policy: any
+        // catch-up nudge comes off and the strike/cooldown state
+        // starts fresh from the position the viewer chose — the
+        // policy must never "correct" on top of a deliberate
+        // scrub with stale state.
+        hostedDriftStateRef.current = { ...initialHostedDriftState };
+        hostedLastReportedRef.current = null;
+        getHostedPlayer(itemKey)?.setRate(1);
+        if (statusRef.current !== 'now_playing') return;
+        const edge = deriveOffsetSeconds({
+          scheduledStartAt: sessionRef.current?.scheduled_start_at ?? '',
+          durationSeconds: durationRef.current,
+          nowMs: serverClock.nowMs(),
+          control: controlRef.current,
+        });
+        setBehindLive(target < edge - 2);
+      });
+      return () => {
+        offTime();
+        offReady();
+        offPlaying();
+        offSeek();
+      };
+    }
     const offTime = onSessionPlayerTime(itemKey, (seconds) => {
       playerTimeRef.current = seconds;
     });
@@ -560,17 +597,17 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       offTime();
       offReady();
     };
-  }, [itemKey, youtubeDriven]);
+  }, [itemKey, isHosted]);
 
   // Surface open: hand the session to the host in full mode. The
-  // gate is exactly where the in-screen embed's mount used to be:
-  // NOW PLAYING waits for joinReady so the frozen ?start= is the
-  // true live offset; COMPLETED opens at once, from 0, with the
+  // gate is exactly where the in-screen player's mount used to be:
+  // NOW PLAYING waits for joinReady so the frozen start offset is
+  // the true live offset; COMPLETED opens at once, from 0, with the
   // default controls. While the store already holds THIS session's
   // item the effect is a no-op — returning from the dock
   // re-attaches to the warm instance, no open and no remount.
   useEffect(() => {
-    if (!session || !video || !itemKey || !youtubeDriven) return;
+    if (!session || !video || !itemKey) return;
     if (status !== 'now_playing' && status !== 'completed') return;
     if (status === 'now_playing' && !joinReady) return;
     const st = usePlaybackStore.getState();
@@ -581,7 +618,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     const live = status === 'now_playing';
     st.open({
       key: itemKey,
-      kind: 'youtube',
+      kind: isHosted ? 'hosted' : 'youtube',
       youtubeVideoId: video.youtube_video_id ?? null,
       videoRowId: video.id,
       title: session.title?.trim() || video.title?.trim() || 'Samagam',
@@ -600,8 +637,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       startSeconds: live ? offsetRef.current : 0,
       hideControls: live,
       playerEpoch: 0,
+      hostedLiveEdgeSeconds: live ? offsetRef.current : null,
+      hostedSessionPaused: live ? sessionPaused : false,
     });
-  }, [session, video, itemKey, youtubeDriven, status, joinReady, sessionId, officialChannel, presenterIsAdmin, durationSeconds]);
+  }, [session, video, itemKey, isHosted, status, joinReady, sessionId, officialChannel, presenterIsAdmin, durationSeconds, sessionPaused]);
 
   // Live → completed while watching: the presentation flips with
   // the Samagam (chromeless live → replay with controls, from 0).
@@ -892,34 +931,6 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     };
   }, [status, user, amParticipant, sessionId]);
 
-  // Viewer-scrubbed-back state (hosted live sessions): the viewer
-  // may scrub back over the part already played; while they are
-  // intentionally behind, drift correction and reconnect re-seeks
-  // must NOT yank them forward — the LIVE pill in the player or the
-  // Sync pill below is how they return to the group position.
-  const [behindLive, setBehindLive] = useState(false);
-  const behindLiveRef = useRef(false);
-  useEffect(() => {
-    behindLiveRef.current = behindLive;
-  }, [behindLive]);
-  // Hosted drift-policy wiring (features/sessions/
-  // hostedDriftPolicy.ts): the hosted player's own transport
-  // report (a network stall must never read as drift), the
-  // policy's state between checks, and the previous reported
-  // position the advancing test compares against. A manual seek
-  // (scrub / LIVE pill) re-baselines the policy — see onUserSeek
-  // in the render and the drift effect below.
-  const hostedPlayingRef = useRef(false);
-  const hostedDriftStateRef = useRef<HostedDriftState>({ ...initialHostedDriftState });
-  const hostedLastReportedRef = useRef<number | null>(null);
-  const handleHostedPlayingChange = useCallback((playing: boolean) => {
-    hostedPlayingRef.current = playing;
-  }, []);
-  // The live edge (seconds of the Samagam played so far), ticking
-  // every 1 s while NOW PLAYING — the hosted player's seek cap.
-  // (The embed overlay derives its OWN edge inside PlaybackHost,
-  // from the item's sessionStartedAt + sessionDurationSeconds.)
-  const [liveEdge, setLiveEdge] = useState(0);
   // ── Live transport state (embed NOW PLAYING) ─────────────────────
   // The embed loads with controls=0, so the app draws the live
   // transport itself — in PlaybackHost's on-picture overlay
@@ -958,7 +969,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     // this seek establishes, at 1.0×.
     hostedDriftStateRef.current = { ...initialHostedDriftState };
     hostedLastReportedRef.current = null;
-    if (isHosted) hostedRef.current?.setRate(1);
+    if (isHosted && itemKeyRef.current) getHostedPlayer(itemKeyRef.current)?.setRate(1);
     const target = deriveOffsetSeconds({
       scheduledStartAt: session?.scheduled_start_at ?? '',
       durationSeconds,
@@ -1089,15 +1100,29 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     };
   }, []);
 
-  // ── Live edge ticker (NOW PLAYING, hosted source) ────────────────
-  // The hosted scrubber cap reads this state. The embed overlay
-  // derives its OWN edge inside PlaybackHost, so this ticker runs
-  // for hosted sessions only — embed sessions no longer re-render
-  // the screen once a second for the edge.
+  // ── Hosted session presentation patches (player-system fix) ─────
+  // The hosted player's live-edge cap and admin pause hold used to
+  // be props on this screen's own player; now they travel on the
+  // store item to PlaybackHost's instance, patched WITHOUT an epoch
+  // bump (neither is mount-captured) — the edge at the same 1 s
+  // cadence the in-screen ticker used, the pause flag whenever it
+  // flips. (The embed overlay derives its OWN edge inside
+  // PlaybackHost, so these patches run for hosted sessions only.)
   useEffect(() => {
-    if (status !== 'now_playing' || !isHosted) return;
+    if (!isHosted || !itemKey) return;
+    const patch = (edge: number | null) => {
+      const st = usePlaybackStore.getState();
+      if (st.item?.key !== itemKey || st.item?.sessionId !== sessionId) return;
+      if ((st.item.hostedLiveEdgeSeconds ?? null) !== edge) {
+        st.updateItem({ hostedLiveEdgeSeconds: edge });
+      }
+    };
+    if (status !== 'now_playing') {
+      patch(null);
+      return;
+    }
     const update = () =>
-      setLiveEdge(
+      patch(
         deriveOffsetSeconds({
           scheduledStartAt: session?.scheduled_start_at ?? '',
           durationSeconds,
@@ -1108,7 +1133,14 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     update();
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
-  }, [status, session, durationSeconds, isHosted, control]);
+  }, [status, session, durationSeconds, isHosted, control, itemKey, sessionId]);
+  useEffect(() => {
+    if (!isHosted || !itemKey) return;
+    const st = usePlaybackStore.getState();
+    if (st.item?.key !== itemKey || st.item?.sessionId !== sessionId) return;
+    if ((st.item.hostedSessionPaused ?? false) === sessionPaused) return;
+    st.updateItem({ hostedSessionPaused: sessionPaused });
+  }, [isHosted, itemKey, sessionId, sessionPaused]);
 
   // ── Drift correction while playing ──────────────────────────────────
   useEffect(() => {
@@ -1148,7 +1180,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         });
         hostedDriftStateRef.current = decision.state;
         if (decision.action === 'set-rate') {
-          hostedRef.current?.setRate(decision.rate);
+          if (itemKeyRef.current) getHostedPlayer(itemKeyRef.current)?.setRate(decision.rate);
         } else if (decision.action === 'seek') {
           activeSeekTo(decision.toSeconds);
           // Every policy seek restores 1.0× alongside it, and the
@@ -1158,7 +1190,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           // position ref is deliberately NOT optimistically
           // overwritten — the player's own next report is the
           // truth about where it is.
-          hostedRef.current?.setRate(1);
+          if (itemKeyRef.current) getHostedPlayer(itemKeyRef.current)?.setRate(1);
           hostedLastReportedRef.current = null;
         }
       }, HOSTED_DRIFT_CHECK_MS);
@@ -1244,7 +1276,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // A resync is exactly the sheet's Sync button: clear behind,
   // force-seek through the path that remounts when far.
   useEffect(() => {
-    if (!itemKey || !youtubeDriven) return;
+    if (!itemKey || isHosted) return;
     const offSeek = onSessionUserSeek(itemKey, (seconds) => {
       playerTimeRef.current = seconds;
       const edge = deriveOffsetSeconds({
@@ -1262,44 +1294,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       offSeek();
       offResync();
     };
-  }, [itemKey, youtubeDriven, session, durationSeconds, seekToSessionPosition]);
+  }, [itemKey, isHosted, session, durationSeconds, seekToSessionPosition]);
 
-  // ── Hosted playback URL (signed, short-lived) ─────────────────────
-  // Minted for EVERY viewer — watching is never sign-in gated
-  // (standing rule, user 30 Nov 2026). The service awaits the auth
-  // restore before minting (the signed-in gate bug, APK v3 item 11);
-  // `user` is also a dep so a sign-in completing on this screen
-  // re-mints with the member token.
-  useEffect(() => {
-    if (!isHosted || !video) return;
-    const videoId = video.id;
-    let active = true;
-    fetchHostedPlaybackUrl(videoId)
-      .then((url) => {
-        if (active) setHostedPlayback({ videoId, kind: 'ready', url });
-      })
-      .catch((e: unknown) => {
-        if (!active) return;
-        setHostedPlayback({
-          videoId,
-          kind: 'error',
-          message:
-            e instanceof HostedNotConfiguredError
-              ? 'Hosted playback is not configured yet, so this Samagam cannot be played yet.'
-              : e instanceof Error
-                ? e.message
-                : 'This Samagam is not available right now.',
-        });
-      });
-    return () => {
-      active = false;
-    };
-  }, [isHosted, video, user]);
-
-  const handlePlayerReady = useCallback(() => setPlayerReady(true), []);
-  const handleTimeUpdate = useCallback((seconds: number) => {
-    playerTimeRef.current = seconds;
-  }, []);
+  // (The hosted playback URL is minted by PlaybackHost's
+  // HostedWatchPlayer now — player-system fix: this screen no
+  // longer mints or mounts anything. Its error + Retry surface
+  // renders over this screen's slot in the host's player, and
+  // the ready/time reports arrive over the hosted bridge.)
 
   const onToggleJoin = useCallback(async () => {
     if (!user || joinBusy) return;
@@ -1480,15 +1481,12 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   const isPlaying = status === 'now_playing';
   const isCompleted = status === 'completed';
   const showEmbed = (isPlaying || isCompleted) && video;
-  const hostedForThisVideo =
-    hostedPlayback && video && hostedPlayback.videoId === video.id ? hostedPlayback : null;
-  const hostedUrl = hostedForThisVideo?.kind === 'ready' ? hostedForThisVideo.url : null;
-  const hostedError = hostedForThisVideo?.kind === 'error' ? hostedForThisVideo.message : null;
-  // Player actions only work when a player is actually mounted:
-  // until the hosted mint lands there is no player to seek/play, so
-  // "Watch again" / "Sync" would silently do nothing (hostedRef is
-  // null). YouTube embeds mount from the video id directly.
-  const canControlPlayer = isHosted ? hostedUrl != null : video?.youtube_video_id != null;
+  // Player actions only work once the host's instance is mounted:
+  // for hosted sessions that is when this screen has handed the
+  // item over (the surface-open effect) — the bridge handle is
+  // null until then and the transport calls no-op, exactly like a
+  // null ref did. YouTube embeds mount from the video id directly.
+  const canControlPlayer = isHosted ? video != null : video?.youtube_video_id != null;
   return (
     <View style={styles.root}>
       {/* Player area (pinned at top, per reference). The marginTop
@@ -1505,74 +1503,18 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             the player, the third back placement in the app. */}
         <View>
           <View>
-        {showEmbed && isHosted ? (
-          hostedUrl ? (
-            <HostedPlayer
-              key={`hosted-${video.id}-${isPlaying ? 'playing' : 'replay'}`}
-              ref={hostedRef}
-              uri={hostedUrl}
-              title={title}
-              startSeconds={isPlaying ? offsetSeconds : 0}
-              autoplay={isPlaying && !sessionPaused}
-              sessionPaused={sessionPaused}
-              onReady={handlePlayerReady}
-              onTimeUpdate={handleTimeUpdate}
-              onPlayingChange={handleHostedPlayingChange}
-              onDuration={(seconds) => void reportVideoDurationIfMissing(video.id, seconds)}
-              onRefreshUri={async () => {
-                try {
-                  return await fetchHostedPlaybackUrl(video.id);
-                } catch {
-                  return null;
-                }
-              }}
-              showScrubber
-              liveEdgeSeconds={isPlaying ? liveEdge : null}
-              lockRate={isPlaying}
-              onUserSeek={(target) => {
-                // A manual seek re-baselines the drift policy: any
-                // catch-up nudge comes off and the strike/cooldown
-                // state starts fresh from the position the viewer
-                // chose — the policy must never "correct" on top of
-                // a deliberate scrub with stale state.
-                hostedDriftStateRef.current = { ...initialHostedDriftState };
-                hostedLastReportedRef.current = null;
-                hostedRef.current?.setRate(1);
-                if (!isPlaying) return;
-                const edge = deriveOffsetSeconds({
-                  scheduledStartAt: session?.scheduled_start_at ?? '',
-                  durationSeconds,
-                  nowMs: serverClock.nowMs(),
-                  control,
-                });
-                setBehindLive(target < edge - 2);
-              }}
-            />
-          ) : (
-            <View style={styles.thumbnailWrap}>
-              {thumbnailUrl ? (
-                <Image source={{ uri: thumbnailUrl }} style={styles.thumbnail} contentFit="cover" cachePolicy="memory-disk" />
-              ) : (
-                <View style={[styles.thumbnail, styles.thumbnailEmpty]}>
-                  <Image source={require('../../../assets/icon.png')} style={styles.thumbnailFallbackMark} contentFit="contain" />
-                </View>
-              )}
-              {hostedError ? (
-                <View style={styles.thumbnailBadge}>
-                  <Text style={styles.hostedErrorText}>{hostedError}</Text>
-                </View>
-              ) : null}
-            </View>
-          )
-        ) : showEmbed && video.youtube_video_id && (!isPlaying || joinReady) ? (
-          // Seamless surface (seamless-player fix): a measured
-          // SLOT, not a player — PlaybackHost's single instance
-          // covers it, and keeps covering it (shrunk) when this
-          // screen docks. The poster + spinner inside are the
-          // loading face until the host lands, exactly like the
-          // plain Watch slot. The surface-open effect above hands
-          // the session to the host under the same gate this
-          // branch renders by.
+        {showEmbed && (isHosted || video.youtube_video_id) && (!isPlaying || joinReady) ? (
+          // Seamless surface (seamless-player fix; hosted joined
+          // in the player-system fix): a measured SLOT, not a
+          // player — PlaybackHost's single instance covers it, and
+          // keeps covering it (shrunk) when this screen docks. The
+          // poster + spinner inside are the loading face until the
+          // host lands, exactly like the plain Watch slot. The
+          // surface-open effect above hands the session to the
+          // host under the same gate this branch renders by. For a
+          // hosted session the host's player also carries the
+          // mint error + Retry face over this slot — no error
+          // state of this screen's own is needed here any more.
           <View ref={slotRef} onLayout={measureSlot} style={styles.slotBox}>
             {settling ? null : thumbnailUrl ? (
               <Image source={{ uri: thumbnailUrl }} style={styles.thumbnail} contentFit="cover" cachePolicy="memory-disk" />
@@ -1615,9 +1557,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             picture's bottom edge, scrub capped at the live edge.
             The overlay's scrubs/resyncs report back over the
             bridge (see the overlay-transport subscription
-            above). Hosted sessions keep the HostedPlayer's own
-            in-player controls. The sheet below therefore starts
-            directly under the player. */}
+            above). Hosted sessions keep the hosted player's own
+            in-player controls — rendered by PlaybackHost's single
+            instance over the slot above, like everything else on
+            this surface since the player-system fix. The sheet
+            below therefore starts directly under the player. */}
       </View>
 
       {/* Below the player: EITHER the info sheet (title, meta,
@@ -2079,7 +2023,6 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   thumbnailFallbackMark: { width: 72, height: 72, opacity: 0.9 },
   thumbnailBadge: { position: 'absolute', left: spacing.sm, bottom: spacing.sm },
-  hostedErrorText: { ...typography.body, color: '#FFFFFF', backgroundColor: 'rgba(0,0,0,0.65)', paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radii.badge, overflow: 'hidden' },
   sheet: {
     flex: 1,
     backgroundColor: colors.surface,
