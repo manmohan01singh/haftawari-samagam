@@ -241,6 +241,20 @@ export const HostedPlayer = memo(
     const player = useVideoPlayer(uri, (p) => {
       p.timeUpdateEventInterval = 1;
       p.loop = false;
+      // Buffer for a fluctuating network (hosted-live stutter fix,
+      // 30 Nov 2026): a hosted file is ONE fixed-bitrate rendition
+      // — there is no lower quality to step down to — so the
+      // defence against a dipping connection is buffered headroom.
+      // The defaults (20 s forward, resume after just 2 s buffered)
+      // made a stall-prone line flicker: resume on a sip of buffer,
+      // stall again a breath later. Buffer further ahead (30 s)
+      // and, after a rebuffer, wait for a real cushion (4 s)
+      // before resuming. iOS honours preferredForwardBufferDuration
+      // via AVPlayerItem; waitsToMinimizeStalling stays default.
+      p.bufferOptions = {
+        preferredForwardBufferDuration: 30,
+        minBufferForPlayback: 4,
+      };
     });
 
     // The one signed-URL refresh path (proactive timer, error
@@ -282,15 +296,24 @@ export const HostedPlayer = memo(
     // long live session never actually hits an expired URL. The
     // swap is silent (no spinner state; the player's own loading
     // status covers any real gap) and position-exact.
+    // The effect keys on the BOOLEAN, not the callback: callers
+    // pass an inline closure whose identity changes on every
+    // render (the session screen re-renders at least once a
+    // second), which used to reset this interval on every render
+    // so it NEVER fired — a >15-minute session then met the
+    // expired signature as a hard error + visible reload instead.
+    // runRefresh reads the current callback from the callbacks
+    // ref, so the stable interval always uses the latest one.
+    const hasRefreshUri = onRefreshUri != null;
     useEffect(() => {
-      if (!onRefreshUri) return;
+      if (!hasRefreshUri) return;
       const iv = setInterval(() => {
         if (refreshingRef.current || scrubbingRef.current) return;
         if (statusRef.current !== 'readyToPlay') return;
         void runRefreshRef.current({ silent: true });
       }, 10 * 60 * 1000);
       return () => clearInterval(iv);
-    }, [onRefreshUri]);
+    }, [hasRefreshUri]);
 
     const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
     const { status } = useEvent(player, 'statusChange', { status: player.status });
