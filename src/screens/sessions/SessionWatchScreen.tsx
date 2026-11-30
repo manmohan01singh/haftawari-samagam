@@ -2120,6 +2120,15 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             and no longer substitute for each other in this slot;
             the roster count has its own chip above). SessionChat self-resolves the
             current user (incl. admin role) from Supabase Auth. */}
+        {/* SW v107: on the wide layout the mounted chat RAIL is
+            the one chat surface — while it is up, this collapsed
+            preview strip below the title is suppressed (the
+            sweep photographed both at once: rail on the right,
+            a second "Live chat · NOW PLAYING" strip in the
+            sheet). With the rail closed the strip stays — it is
+            how the rail is opened on wide, and it remains the
+            phone layout's only chat entry. */}
+        {wideSession && chatOpen ? null : (
         <View style={styles.chatCardWrap}>
           <ChatPreviewCard
             sessionId={sessionId}
@@ -2134,6 +2143,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             prominent={isPlaying}
           />
         </View>
+        )}
 
         {/* Description BELOW the chat (user's standing preference:
             comments/chat first, description after — same as Watch),

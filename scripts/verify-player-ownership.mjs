@@ -218,6 +218,47 @@ check(
   hostSrc.includes('!barHidden && !sessionRouteOwns'),
   true,
 );
+// SW v107 fullscreen + dock wiring: the live overlay's
+// fullscreen control exists on native too (the host carries an
+// app-level fullscreen state there), a rejected web
+// requestFullscreen falls back to the embed instead of being
+// swallowed, the wide full-frame dock cannot be defeated by a
+// narrow window snapshot when the stage itself measured wide,
+// and a stale watch-session claim is released on the session
+// surface so it can never leave a dead black stage.
+check(
+  'SW v107: native fullscreen toggles the host app-level state',
+  hostSrc.includes('setNativeFsKey((cur) =>'),
+  true,
+);
+check(
+  'SW v107: fullscreen geometry/overlay consume the unified stageFsActive',
+  hostSrc.includes('const stageFsActive = stageFs || nativeFs') &&
+    hostSrc.includes('isFullscreen={stageFsActive}'),
+  true,
+);
+check(
+  'SW v107: a rejected requestFullscreen falls back to the embed fullscreen',
+  hostSrc.includes('requestFullscreen().catch(() => {') &&
+    hostSrc.includes('sessionEmbedRef.current?.goFullscreen?.()'),
+  true,
+);
+check(
+  'SW v107: wide full-frame mini also accepts a wide captured stage',
+  hostSrc.includes('windowWidth >= 1024 || stageW >= 1024'),
+  true,
+);
+check(
+  'SW v107: stale watch-session claims are released on the session surface',
+  hostSrc.includes("itemOwner === 'watch-session'") &&
+    hostSrc.includes("releaseOwnership(item.key, 'watch-session')"),
+  true,
+);
+check(
+  'SW v107: the wide session sheet suppresses the duplicate chat strip while the rail is up',
+  sessionWatchSrc.includes('wideSession && chatOpen ? null'),
+  true,
+);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

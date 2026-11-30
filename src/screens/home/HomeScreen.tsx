@@ -282,6 +282,15 @@ export function HomeScreen({ navigation }: Props) {
   // stretched column with pixelated thumbnails.
   const { width: windowWidth } = useWindowDimensions();
   const columns = windowWidth >= 1024 ? 3 : windowWidth >= 640 ? 2 : 1;
+  // Wide card cap (SW v107, TV ground truth): the header session
+  // cards and the Sessions-chip list cards are FULL-WIDTH
+  // FeedCards outside the grid — on a 1920 TV the live card's
+  // thumbnail rendered ~1900×1070, the whole screen ("the
+  // Evening Diwan card is far too big"). On wide screens those
+  // cards are capped to a centred 1060 column (the app's own
+  // stage fallback width); the grid cards already size by
+  // column and the phone layout is untouched.
+  const wideCards = windowWidth >= 1024;
   useScrollToTop(feedRef);
   const channel = useOfficialChannel();
   const { channels, loading: channelsLoading } = useActiveChannels();
@@ -1618,8 +1627,8 @@ export function HomeScreen({ navigation }: Props) {
         <View>
           {selectedChip === ALL_CHIP || selectedChip === 'Live'
             ? sessionCardsData.map((card) => (
+                <View key={card.key} style={wideCards ? styles.wideCardCap : undefined}>
                 <FeedCard
-                  key={card.key}
                   data={card}
                   presenceKeyHint={presenceKeyHint}
                   onPress={() =>
@@ -1632,9 +1641,11 @@ export function HomeScreen({ navigation }: Props) {
                     navigation.navigate('Channel', { channelId: card.channelId });
                   }}
                 />
+                </View>
               ))
             : null}
           {upcomingCardData && upcomingSession && selectedChip === ALL_CHIP ? (
+            <View style={wideCards ? styles.wideCardCap : undefined}>
             <FeedCard
               data={upcomingCardData}
               onPress={() => navigation.navigate('SessionWatch', { sessionId: upcomingSession.id })}
@@ -1643,13 +1654,14 @@ export function HomeScreen({ navigation }: Props) {
                 navigation.navigate('Channel', { channelId: upcomingCardData.channelId });
               }}
             />
+            </View>
           ) : null}
           {/* In grid mode the Sessions strip lives here
               (in 1-column mode it sits after the 2nd card). */}
           {columns > 1 ? feedStrip : null}
         </View>
       ) : undefined,
-    [sessionCardsData, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, presenceKeyHint],
+    [sessionCardsData, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, presenceKeyHint, wideCards, styles],
   );
 
   const initial = profile?.display_name?.charAt(0)?.toUpperCase() ?? user?.email?.charAt(0)?.toUpperCase() ?? null;
@@ -1695,6 +1707,7 @@ export function HomeScreen({ navigation }: Props) {
             sections={sessionsSections}
             keyExtractor={(item) => item.card.key}
             renderItem={({ item }) => (
+              <View style={wideCards ? styles.wideCardCap : undefined}>
               <FeedCard
                 data={item.card}
                 presenceKeyHint={presenceKeyHint}
@@ -1705,6 +1718,7 @@ export function HomeScreen({ navigation }: Props) {
                   navigation.navigate('Channel', { channelId: item.card.channelId });
                 }}
               />
+              </View>
             )}
             renderSectionHeader={({ section }) => (
               <View style={styles.sectionHeader}>
@@ -1864,6 +1878,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // migration, which left dark mode with a light-grey page behind
   // dark cards (the user's "dark mode bahut kharab" report).
   container: { flex: 1, backgroundColor: colors.pageGround },
+  wideCardCap: { width: '100%', maxWidth: 1060, alignSelf: 'center' },
   // Web pull-to-refresh wrapper: fills the feed area under the
   // header block; the indicator anchors to it.
   ptrWrap: { flex: 1 },

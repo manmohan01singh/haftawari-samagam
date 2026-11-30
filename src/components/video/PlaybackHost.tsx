@@ -259,12 +259,31 @@ function SessionLiveOverlay({
   onSeek: (seconds: number) => void;
   onGoLive: () => void;
   onFullscreen: () => void;
-  /** True while the stage is in browser fullscreen (web only):
-   *  the persistent exit chip renders regardless of the
-   *  auto-hiding controls. Always false on native. */
+  /** True while the stage is fullscreen — the browser's
+   *  fullscreen element on web, the host's app-level fullscreen
+   *  state on native (SW v107): the persistent exit chip renders
+   *  regardless of the auto-hiding controls. */
   isFullscreen: boolean;
 }) {
   const [visible, setVisible] = useState(true);
+  // "Watch on YouTube" overlap (SW v107): in its CUED pre-play
+  // state the embed paints its own chrome — title at the top,
+  // "Watch on YouTube" at the bottom-left — and this overlay's
+  // bottom control row sits in that same bottom strip, partly
+  // covering the branding text (browser-sweep sighting on the
+  // session page, where autoplay was blocked and the embed sat
+  // cued). The branding is YouTube's required attribution and is
+  // never to be covered by app chrome, so the bottom row (scrim,
+  // controls, raised line, scrub zone) holds back until playback
+  // has started once; from the first play report on, the latch
+  // keeps it for the rest of the mount (during playback the
+  // embed does not paint that text). The top badges and the
+  // centre cluster — including the big play toggle — render from
+  // the start, so the cued state keeps its play affordance. The
+  // latch is set from the position poll below (a guarded
+  // functional set in the interval callback, the same shape the
+  // volume-capability pickup already uses).
+  const [hasPlayed, setHasPlayed] = useState(false);
   // The auto-hide deadline for the current showing, planned by
   // planOverlayHide (pure, unit-verified): set once per showing,
   // preserved across playing-state flaps, cleared on hide.
@@ -383,11 +402,14 @@ function SessionLiveOverlay({
       // existing instead of gating the cluster on mount order.
       const capable = getSessionPlayer(playerKey)?.setVolume != null;
       setVolumeCapable((prev) => (prev === capable ? prev : capable));
+      // The "Watch on YouTube" latch (see hasPlayed above): the
+      // first playing report releases the bottom control row.
+      if (playing) setHasPlayed((prev) => (prev ? prev : true));
     };
     update();
     const timer = setInterval(update, 500);
     return () => clearInterval(timer);
-  }, [timeRef, playerKey]);
+  }, [timeRef, playerKey, playing]);
 
   useEffect(() => {
     if (!startedAt) return;
@@ -669,6 +691,7 @@ function SessionLiveOverlay({
               </Pressable>
             </View>
           </View>
+          {hasPlayed ? (
           <View pointerEvents="box-none" style={stylesLiveOverlay.bottomBlock}>
             <Svg
               style={stylesLiveOverlay.scrim}
@@ -811,23 +834,31 @@ function SessionLiveOverlay({
               >
                 <MaterialIcons name="settings" size={24} color="#FFFFFF" />
               </Pressable>
-              {Platform.OS === 'web' ? (
-                <Pressable
-                  ref={bindWebClickEl('fs')}
-                  onPress={() =>
-                    fireOnce('fs', () => {
-                      onFullscreen();
-                      keepAlive();
-                    })
-                  }
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Fullscreen"
-                  style={stylesLiveOverlay.rowButton}
-                >
-                  <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
-                </Pressable>
-              ) : null}
+              {/* Fullscreen (SW v107): rendered on EVERY platform.
+                  Until v106 this Pressable was web-only, so in the
+                  APK the live overlay had NO fullscreen control at
+                  all — the user's phone ground truth ("fullscreen
+                  option does not come in the APK"). The host's
+                  toggle handles the platform split: web enters
+                  browser fullscreen on the stage viewport; native
+                  flips the host's app-level fullscreen state (the
+                  native embed handle implements no goFullscreen —
+                  its useImperativeHandle omits it by design). */}
+              <Pressable
+                ref={bindWebClickEl('fs')}
+                onPress={() =>
+                  fireOnce('fs', () => {
+                    onFullscreen();
+                    keepAlive();
+                  })
+                }
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Fullscreen"
+                style={stylesLiveOverlay.rowButton}
+              >
+                <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
+              </Pressable>
             </View>
             {/* The live progress line, VISIBLE-controls state:
                 it hugs the control row — its bottom edge 50px
@@ -871,6 +902,7 @@ function SessionLiveOverlay({
               onResponderTerminate={cancelScrub}
             />
           </View>
+          ) : null}
           {/* Settings sheet (the HostedPlayer pattern): an
               absolute overlay INSIDE the player wrap, never a
               Modal — a Modal portals outside the element that
@@ -1342,6 +1374,21 @@ export function PlaybackHost({
   // wrap pattern; native keeps the embed handle's fullscreen.
   const stageViewportRef = useRef<unknown>(null);
   const [stageFs, setStageFs] = useState(false);
+  // Native fullscreen (SW v107): there is no browser fullscreen
+  // on native and the session embed's handle implements no
+  // goFullscreen there, so the host carries an app-level
+  // fullscreen state instead — while it is set, the placement
+  // machinery below renders the same full-window fsFit geometry
+  // the web fullscreenchange path produces, and the overlay's
+  // Exit chip (driven by stageFsActive) is the way back. The
+  // state is keyed to the item it was engaged for and the
+  // derivation also requires full mode, so a docked, closed or
+  // replaced item can never inherit it — no reset effect needed
+  // and none can strand the app covered.
+  const [nativeFsKey, setNativeFsKey] = useState<string | null>(null);
+  const nativeFs =
+    nativeFsKey != null && item != null && item.key === nativeFsKey && mode === 'full';
+  const stageFsActive = stageFs || nativeFs;
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     type WebDoc = {
@@ -1367,14 +1414,43 @@ export function PlaybackHost({
       };
       type WebEl = { requestFullscreen?: () => Promise<void> };
       const doc = (globalThis as { document?: WebDoc }).document;
-      const el = stageViewportRef.current as WebEl | null;
-      if (doc && el?.requestFullscreen) {
-        if (doc.fullscreenElement) void doc.exitFullscreen?.().catch(() => undefined);
-        else void el.requestFullscreen().catch(() => undefined);
+      // Exit is state-driven: whatever element the browser put
+      // in the top layer (the viewport, or the embed wrap when
+      // the fallback below engaged), exitFullscreen leaves it.
+      if (doc?.fullscreenElement) {
+        void doc.exitFullscreen?.().catch(() => undefined);
         return;
       }
+      const el = stageViewportRef.current as WebEl | null;
+      if (el?.requestFullscreen) {
+        // SW v107 hardening: until v106 a rejection here was
+        // swallowed whole (.catch(() => undefined)) and the tap
+        // read as "the button does nothing" — the failure mode
+        // the user hit on his TV. A rejected viewport request
+        // now falls back to the embed wrap's own fullscreen
+        // (YouTubeEmbed.web's goFullscreen tries its wrap, then
+        // the iframe itself), so the tap still produces a
+        // fullscreen picture instead of silence. State follows
+        // the fullscreenchange EVENT (the listener above), never
+        // the call, so a fallback engagement can never fake the
+        // stageFs geometry or the Exit chip.
+        void el.requestFullscreen().catch(() => {
+          sessionEmbedRef.current?.goFullscreen?.();
+        });
+        return;
+      }
+      sessionEmbedRef.current?.goFullscreen?.();
+      return;
     }
-    sessionEmbedRef.current?.goFullscreen?.();
+    // Native (SW v107): no browser fullscreen exists and the
+    // native embed handle has no goFullscreen to call — the old
+    // code called it anyway and silently did nothing, which is
+    // why the APK had no working fullscreen even behind the
+    // (then web-only) button. The host's app-level state is the
+    // native path: keyed to the current item, it renders the
+    // stage full-window while set (see nativeFsKey above).
+    const key = usePlaybackStore.getState().item?.key ?? null;
+    setNativeFsKey((cur) => (key != null && cur === key ? null : key));
   }, []);
   // The hosted instance's last reported position, mirrored from
   // its onTimeUpdate (the bridge handle's getCurrentTime reads
@@ -2006,6 +2082,27 @@ export function PlaybackHost({
     }
   }, [routeName, item, itemOwner, releaseOwnership]);
 
+  // Session-claim hygiene (SW v107, MINOR 2): the same stale-
+  // claim class for 'watch-session'. Landing on /watch?sessionId=
+  // mounts the Watch screen, which claims the session's key for
+  // its in-screen player while focused; the v106 convergence then
+  // replaces the route with SessionWatch, whose surface owns the
+  // item through THIS host instance. If the Watch screen's claim
+  // outlives it (cleanup ordering across the replace), the host's
+  // instance for the session's own item stays suppressed —
+  // parked, unpainted, its slot a dead black stage — until a
+  // reload clears the in-memory registry (the sweep's ~11 s
+  // black stage with dead centre clicks). On the session surface
+  // a 'watch-session' claim on the surface's own item has no
+  // living owner by construction, so release it on sight; the
+  // claim effect above then takes the key for the host and the
+  // hand-back proceeds warm.
+  React.useEffect(() => {
+    if (sessionRouteOwns && item && itemOwner === 'watch-session') {
+      releaseOwnership(item.key, 'watch-session');
+    }
+  }, [sessionRouteOwns, item, itemOwner, releaseOwnership]);
+
   // Bar-hidden enforcement (fix round 6.1, R5-2 remainder): the
   // one-shot pause on entering a session/admin/auth page can be
   // escaped by a pre-roll AD — the embed ignores pauseVideo while
@@ -2254,7 +2351,17 @@ export function PlaybackHost({
   // its src never change in either path — the no-reload dock
   // guarantee is untouched; only the stage's layout box moves,
   // once per dock/expand, on engines that ride it invisibly.
-  const wideFullFrameMini = Platform.OS === 'web' && windowWidth >= 1024;
+  // SW v107: the wide test ALSO accepts the frozen stage's own
+  // captured size — a stage that measured ≥1024 wide was
+  // captured on a wide surface by definition, so a momentarily
+  // narrow useWindowDimensions snapshot (a tab restored small
+  // then maximised, an engine that reports the window late)
+  // can no longer flip a wide dock back to the centre slice,
+  // which is what the v106 re-sweep photographed at 1919 wide.
+  // Phone/native are untouched: their stages never reach 1024
+  // wide in portrait use, and the platform gate stands.
+  const wideFullFrameMini =
+    Platform.OS === 'web' && (windowWidth >= 1024 || stageW >= 1024);
   const dockStageW = wideFullFrameMini ? MINI_BOX_WIDTH : stageW;
   const dockStageH = wideFullFrameMini ? MINI_BOX_VIDEO_HEIGHT : stageH;
   // A rescue player on the Watch screen has taken this item over.
@@ -2483,10 +2590,11 @@ export function PlaybackHost({
   let contentW = stageW;
   let contentH = stageH;
   if (item.kind === 'youtube' && fullVisible && slotRect) {
-    if (stageFs) {
-      // Fullscreen (SW v106): the viewport fills the screen and
-      // the stage is the largest centred 16:9 fit inside it —
-      // see the fsFit note at the derivations above.
+    if (stageFsActive) {
+      // Fullscreen (SW v106 web; SW v107 native app-level state):
+      // the viewport fills the screen and the stage is the
+      // largest centred 16:9 fit inside it — see the fsFit note
+      // at the derivations above.
       viewportStyle = {
         position: 'absolute',
         left: 0,
@@ -2872,7 +2980,7 @@ export function PlaybackHost({
                 }}
                 onGoLive={() => emitSessionResyncRequest(item.key)}
                 onFullscreen={toggleStageFullscreen}
-                isFullscreen={stageFs}
+                isFullscreen={stageFsActive}
               />
             ) : null}
           </Animated.View>
