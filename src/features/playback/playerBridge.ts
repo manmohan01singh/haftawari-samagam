@@ -295,3 +295,160 @@ export function onSessionQualityState(
     entry.qualityListeners.delete(fn);
   };
 }
+
+/**
+ * ── Hosted player bridge (player-system fix, 30 Nov 2026) ──────
+ *
+ * Hosted sessions used to be the ONE surface whose player lived
+ * in the screen (SessionWatch's own HostedPlayer) while
+ * PlaybackHost ALSO mounted a hosted player for the dock — two
+ * owners, coordinated by nothing, which produced the double-
+ * playback screenshot (full-screen live + floating mini, same
+ * item). Hosted session playback now lives in PlaybackHost
+ * exactly like the YouTube session embed does, and this is the
+ * same wire for it: the host registers the live handle and
+ * forwards ready / time / playing / user-seek reports;
+ * SessionWatch drives drift correction, the live-edge baseline
+ * and the admin pause/resume through the handle. Kept in a
+ * SEPARATE entry map from the session-embed side: the same
+ * video can exist as a YouTube session item and as a hosted
+ * session item under the same key in different sessions, and
+ * neither registration may clobber the other.
+ */
+
+export interface HostedBridgeHandle {
+  play: () => void;
+  pause: () => void;
+  seekTo: (seconds: number) => void;
+  /** Hosted drift correction closes moderate gaps by rate. */
+  setRate: (rate: number) => void;
+  /** Last position the player itself reported, or null. */
+  getCurrentTime: () => number | null;
+}
+
+interface HostedBridgeEntry {
+  handle: HostedBridgeHandle | null;
+  ready: boolean;
+  playing: boolean | null;
+  timeListeners: Set<(seconds: number) => void>;
+  readyListeners: Set<() => void>;
+  playingListeners: Set<(playing: boolean) => void>;
+  userSeekListeners: Set<(seconds: number) => void>;
+}
+
+const hostedEntries = new Map<string, HostedBridgeEntry>();
+
+function hostedEntryFor(key: string): HostedBridgeEntry {
+  let entry = hostedEntries.get(key);
+  if (!entry) {
+    entry = {
+      handle: null,
+      ready: false,
+      playing: null,
+      timeListeners: new Set(),
+      readyListeners: new Set(),
+      playingListeners: new Set(),
+      userSeekListeners: new Set(),
+    };
+    hostedEntries.set(key, entry);
+  }
+  return entry;
+}
+
+/** PlaybackHost: a hosted player instance mounted for this key. */
+export function registerHostedPlayer(key: string, handle: HostedBridgeHandle): void {
+  hostedEntryFor(key).handle = handle;
+}
+
+/** PlaybackHost: the hosted instance for this key unmounted (or
+ *  is about to remount under a new presentation epoch) — its
+ *  ready/playing reports belong to the dead instance. */
+export function unregisterHostedPlayer(key: string): void {
+  const entry = hostedEntries.get(key);
+  if (!entry) return;
+  entry.handle = null;
+  entry.ready = false;
+  entry.playing = null;
+}
+
+/** SessionWatch: the live hosted handle for this key, or null. */
+export function getHostedPlayer(key: string): HostedBridgeHandle | null {
+  return hostedEntries.get(key)?.handle ?? null;
+}
+
+/** PlaybackHost: the hosted instance reported ready. */
+export function emitHostedPlayerReady(key: string): void {
+  const entry = hostedEntryFor(key);
+  entry.ready = true;
+  for (const fn of entry.readyListeners) fn();
+}
+
+/** PlaybackHost: the hosted instance reported a position. */
+export function emitHostedPlayerTime(key: string, seconds: number): void {
+  const entry = hostedEntries.get(key);
+  if (!entry) return;
+  for (const fn of entry.timeListeners) fn(seconds);
+}
+
+/** PlaybackHost: the hosted instance reported a transport state. */
+export function emitHostedPlayerPlaying(key: string, playing: boolean): void {
+  const entry = hostedEntryFor(key);
+  entry.playing = playing;
+  for (const fn of entry.playingListeners) fn(playing);
+}
+
+/** PlaybackHost (hosted chrome): the viewer committed a scrub. */
+export function emitHostedUserSeek(key: string, seconds: number): void {
+  const entry = hostedEntries.get(key);
+  if (!entry) return;
+  for (const fn of entry.userSeekListeners) fn(seconds);
+}
+
+/** SessionWatch: hear hosted position reports for this key. */
+export function onHostedPlayerTime(
+  key: string,
+  fn: (seconds: number) => void,
+): () => void {
+  const entry = hostedEntryFor(key);
+  entry.timeListeners.add(fn);
+  return () => {
+    entry.timeListeners.delete(fn);
+  };
+}
+
+/** SessionWatch: hear the hosted ready report — fires at once
+ *  if the instance already reported ready (dock return). */
+export function onHostedPlayerReady(key: string, fn: () => void): () => void {
+  const entry = hostedEntryFor(key);
+  entry.readyListeners.add(fn);
+  if (entry.ready) fn();
+  return () => {
+    entry.readyListeners.delete(fn);
+  };
+}
+
+/** SessionWatch: hear hosted transport states — fires at once
+ *  with the last known state if one was reported. */
+export function onHostedPlayerPlaying(
+  key: string,
+  fn: (playing: boolean) => void,
+): () => void {
+  const entry = hostedEntryFor(key);
+  entry.playingListeners.add(fn);
+  if (entry.playing != null) fn(entry.playing);
+  return () => {
+    entry.playingListeners.delete(fn);
+  };
+}
+
+/** SessionWatch: hear committed scrubs from the hosted chrome. */
+export function onHostedUserSeek(
+  key: string,
+  fn: (seconds: number) => void,
+): () => void {
+  const entry = hostedEntryFor(key);
+  entry.userSeekListeners.add(fn);
+  return () => {
+    entry.userSeekListeners.delete(fn);
+  };
+}

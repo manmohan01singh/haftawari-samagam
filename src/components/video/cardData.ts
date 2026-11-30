@@ -42,6 +42,15 @@ export interface CardVideoData {
   metaLine: string;
   channelAvatarUrl: string | null;
   /**
+   * The presenter's BUILT-IN avatar pick (profiles.avatar_id) for
+   * an admin-presented session card (player-system fix item E):
+   * when set, card renderers draw the built-in avatar INSTEAD of
+   * channelAvatarUrl — the pick is the DP the app header shows
+   * for that user, and it outranks their photo URL everywhere.
+   * Unset for channel cards (a channel's logo is a photo).
+   */
+  channelAvatarBuiltInId?: string | null;
+  /**
    * The app session id when this card IS a Samagam session (live or
    * upcoming); unset for ordinary videos. A live session card uses it
    * to OBSERVE the session's real watching count for its meta line —

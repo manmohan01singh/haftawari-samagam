@@ -30,14 +30,30 @@
  * single player sits over it, so leaving (dock) and returning
  * (expand) are geometry changes of one instance, never a reload
  * hand-off between the screen's embed and the host's player. The
- * screen drives the instance through playerBridge.ts. Hosted
- * sessions keep the older arrangement (in-screen HostedPlayer;
- * on leave, a position hand-off to the host's hosted player) —
- * see the fix report for why.
+ * screen drives the instance through playerBridge.ts.
+ *
+ * Hosted sessions joined that arrangement in the player-system
+ * fix (30 Nov 2026): previously SessionWatch mounted its OWN
+ * HostedPlayer while the host mounted a second one for the dock,
+ * and the two could play the same item at once (full-screen live
+ * + floating mini in the user's screenshot). Now the screen owns
+ * only a measured slot for hosted sessions too, and drives the
+ * host's one instance through the bridge's hosted side.
+ *
+ * Ownership (playerOwnership.ts): every item key has at most one
+ * OWNER — the only mount allowed to be audible/visible. The host
+ * owns its items; the Watch rescue, Watch session watches and
+ * the active Short claim their keys and displace the host to a
+ * parked, paused standby for the duration.
  */
 import { create } from 'zustand';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  claimOwnership as claimOwnershipPure,
+  releaseOwnership as releaseOwnershipPure,
+  type PlayerOwnerId,
+} from './playerOwnership';
 
 /**
  * Dock persistence (fix round 6, R5-7): a full page load used to
@@ -194,6 +210,18 @@ export interface PlaybackItem {
   /** Chromeless embed (controls=0) — the NOW PLAYING presentation. */
   hideControls?: boolean;
   /**
+   * Hosted session presentation (player-system fix, 30 Nov
+   * 2026): the hosted player's live-edge cap and the admin
+   * pause hold travel on the item now that PlaybackHost owns
+   * the instance — SessionWatch patches them in at its existing
+   * cadence (the edge ticks once a second while NOW PLAYING;
+   * the pause flag changes rarely). Neither is mount-captured
+   * by the hosted player, so no epoch bump is needed for them.
+   */
+  hostedLiveEdgeSeconds?: number | null;
+  /** True while an admin pause holds the hosted session. */
+  hostedSessionPaused?: boolean;
+  /**
    * Presentation generation. The host keys a session item's player
    * by `key:playerEpoch`; SessionWatch bumps it ONLY when the
    * presentation itself must change — the live→replay flip when a
@@ -269,12 +297,19 @@ interface PlaybackState {
    */
   expandKey: string | null;
   /**
-   * The item key whose playback the Watch screen's rescue player
-   * has taken over: the host must neither mount its own player for
-   * it nor park-pause it while the rescue player is on screen.
+   * Playback ownership registry (player-system fix, 30 Nov
+   * 2026; playerOwnership.ts holds the pure semantics): item
+   * key → the ONE owner allowed to be audible/visible. This
+   * replaces the old bare `suppressedKey` flag, which recorded
+   * only the rescue case and left every other mount path to
+   * folklore. The host reads it to know when it has been
+   * displaced to standby (parked + paused) by the Watch rescue
+   * or a session watch; claiming is how a hand-off is declared,
+   * releasing is how it is handed back.
    */
-  suppressedKey: string | null;
-  setSuppressedKey: (key: string | null) => void;
+  ownerByKey: Record<string, PlayerOwnerId>;
+  claimOwnership: (key: string, owner: PlayerOwnerId) => void;
+  releaseOwnership: (key: string, owner: PlayerOwnerId) => void;
   /**
    * Rescue hand-back position: when the Watch screen's rescue
    * player unmounts, it leaves the position it had reached here;
@@ -322,8 +357,11 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
       expandKey:
         coveredKey != null && coveredKey === s.expandKey ? null : s.expandKey,
     })),
-  suppressedKey: null,
-  setSuppressedKey: (suppressedKey) => set({ suppressedKey }),
+  ownerByKey: {},
+  claimOwnership: (key, owner) =>
+    set((s) => ({ ownerByKey: claimOwnershipPure(s.ownerByKey, key, owner).owners })),
+  releaseOwnership: (key, owner) =>
+    set((s) => ({ ownerByKey: releaseOwnershipPure(s.ownerByKey, key, owner) })),
   // A restored dock ALWAYS hands back (fix round 6.1, #12):
   // with a rescuePosition on file, PlaybackHost's hand-back rule
   // mounts the player PAUSED (autoplay = the paused state) and
@@ -378,10 +416,17 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
         ? { mode: 'full', expandKey: s.mode === 'mini' ? s.item.key : s.expandKey }
         : s,
     ),
-  close: () => {
-    persistDock(null, null);
-    set({ item: null, mode: 'closed', playing: false, slotRect: null, coveredKey: null, suppressedKey: null, rescuePosition: null, expandKey: null });
-  },
+  close: () =>
+    set((s) => {
+      persistDock(null, null);
+      // Release the host's claim on the closing item — a claim
+      // must never outlive the item it names. Other owners'
+      // claims (a rescue mid-hand-back) are theirs to release.
+      const ownerByKey = s.item
+        ? releaseOwnershipPure(s.ownerByKey, s.item.key, 'host')
+        : s.ownerByKey;
+      return { item: null, mode: 'closed', playing: false, slotRect: null, coveredKey: null, ownerByKey, rescuePosition: null, expandKey: null };
+    }),
   setPlaying: (playing) => set({ playing }),
   setSlotRect: (slotRect) => set({ slotRect }),
   setRouteName: (routeName) => set({ routeName }),

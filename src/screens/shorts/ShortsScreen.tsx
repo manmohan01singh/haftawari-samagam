@@ -24,6 +24,7 @@ import {
   markShortWatched,
 } from '../../features/shorts/watchedShorts';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
+import { usePlaybackStore } from '../../features/playback/playbackStore';
 import { useDockInset } from '../../features/playback/useDockInset';
 import { useCurrentChatUser } from '../../features/chat/useSessionChat';
 import { useVideoEngagement } from '../../features/watch/useVideoEngagement';
@@ -453,6 +454,26 @@ export function ShortsScreen({ navigation }: Props) {
     const entry = itemsRef.current?.[activeIndex];
     if (entry) markShortWatched(entry.item.meta.youtubeVideoId);
   }, [activeIndex, items]);
+
+  // OWNERSHIP (player-system fix, 30 Nov 2026): the ACTIVE Short
+  // claims its video's key in the playback registry while this
+  // screen is focused. Shorts are different items from the dock
+  // almost always — the claim matters for the overlap case: the
+  // same video docked in the persistent player AND active here.
+  // The claim names this screen's player the owner, so the host
+  // stands its instance down (it already parks + pauses on this
+  // bar-hidden route; the registry makes that an ownership fact,
+  // not a route coincidence). Released on swipe-away, blur and
+  // unmount; non-active slides never claim (they never play).
+  const activeShortKey = items?.[activeIndex]?.item.meta.youtubeVideoId ?? null;
+  useEffect(() => {
+    if (!isFocused || !activeShortKey) return;
+    const key = activeShortKey;
+    usePlaybackStore.getState().claimOwnership(key, 'shorts');
+    return () => {
+      usePlaybackStore.getState().releaseOwnership(key, 'shorts');
+    };
+  }, [isFocused, activeShortKey]);
 
   const playerRefs = useRef(new Map<number, YouTubePlayerHandle>());
   const listRef = useRef<FlatList>(null);

@@ -24,6 +24,11 @@ import { useEvent, useEventListener } from 'expo';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { layout, radii, spacing, useTheme, type ThemeColors } from '../../theme';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
+import {
+  liveLineNextFloor,
+  liveLineRenderFraction,
+  liveLineSeekFloor,
+} from '../../features/playback/liveLineStability';
 
 export interface HostedPlayerHandle {
   /** Seek to an absolute position (seconds). */
@@ -147,6 +152,15 @@ export const HostedPlayer = memo(
   ) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
+    // Settings → Playback → Video scale (player-system fix,
+    // 30 Nov 2026): ONE place reads the preference and BOTH
+    // surfaces (full + mini) take their fit from it, on native and
+    // web alike. Default 'fit' = contain = the whole frame, which
+    // is also what expo-video's web <video> maps contentFit to
+    // (object-fit) — the preference is now the single source of
+    // truth instead of a literal buried in two JSX spots.
+    const videoScale = usePreferencesStore((s) => s.videoScale);
+    const contentFit = videoScale === 'fill' ? 'cover' : 'contain';
     const viewRef = useRef<VideoView>(null);
     // Fullscreen (web): expo-video's own fullscreen hands the
     // <video> element to the browser, and Android Chrome then
@@ -318,6 +332,10 @@ export const HostedPlayer = memo(
     const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
     const { status } = useEvent(player, 'statusChange', { status: player.status });
     const [currentTime, setCurrentTime] = useState(0);
+    // The live line's monotonic floor (item D — see the progress
+    // computation below): the highest fraction the line has
+    // rendered for this live session; deliberate seeks reset it.
+    const [lineFloor, setLineFloor] = useState(0);
     const duration = player.duration > 0 ? player.duration : 0;
     // Live-edge plumbing: while a session is NOW PLAYING, every seek
     // surface (scrub bar, ∓10 s, double-tap, the imperative handle)
@@ -433,6 +451,10 @@ export const HostedPlayer = memo(
               player.currentTime = target;
               positionRef.current = target;
               setCurrentTime(target);
+              // Deliberate scrub: the line's floor restarts from
+              // the committed target (item D — the one legitimate
+              // way the live line moves back).
+              setLineFloor(liveLineSeekFloor(target, seekCap));
               callbacks.current.onUserSeek?.(target);
             }
           },
@@ -441,7 +463,27 @@ export const HostedPlayer = memo(
     );
 
     const displayTime = scrubbing ?? currentTime;
-    const progress = seekCap > 0 ? Math.min(1, displayTime / seekCap) : 0;
+    // LINE STABILITY (player-system fix item D, 30 Nov 2026):
+    // in a LIVE session the raw progress (reported position /
+    // advancing edge) jittered back and forth — reports regress
+    // between polls, a stall or pause freezes the position while
+    // the edge runs on, so the fraction drained backward. While
+    // liveEdge is set, the line renders the MONOTONIC fraction
+    // from liveLineStability (never backward within the session;
+    // deliberate seeks reset the floor — see the scrub release,
+    // seekBy and goToLiveEdge below). Replay / plain playback is
+    // untouched: no edge, the raw fraction exactly as before.
+    // The elapsed text and the behind flag keep the RAW position
+    // — the line is steady, the numbers stay true.
+    const rawProgress = seekCap > 0 ? Math.min(1, displayTime / seekCap) : 0;
+    const lineActive = liveEdge != null;
+    const nextLineFloor = lineActive
+      ? liveLineNextFloor(lineFloor, rawProgress, scrubbing != null)
+      : lineFloor;
+    if (nextLineFloor !== lineFloor) setLineFloor(nextLineFloor);
+    const progress = lineActive
+      ? liveLineRenderFraction(lineFloor, rawProgress, scrubbing != null)
+      : rawProgress;
     const behindLive = liveEdge != null && seekCap - displayTime > 2;
     const buffering = status === 'loading' || refreshing;
 
@@ -476,6 +518,7 @@ export const HostedPlayer = memo(
         player.currentTime = target;
         positionRef.current = target;
         setCurrentTime(target);
+        setLineFloor(liveLineSeekFloor(target, seekCap));
         callbacks.current.onUserSeek?.(target);
       },
       [player, seekCap],
@@ -486,6 +529,7 @@ export const HostedPlayer = memo(
       player.currentTime = seekCap;
       positionRef.current = seekCap;
       setCurrentTime(seekCap);
+      setLineFloor(liveLineSeekFloor(seekCap, seekCap));
       callbacks.current.onUserSeek?.(seekCap);
       pokeControls();
     }, [player, seekCap, pokeControls]);
@@ -618,7 +662,7 @@ export const HostedPlayer = memo(
             ref={viewRef}
             player={player}
             style={styles.video}
-            contentFit="contain"
+            contentFit={contentFit}
             nativeControls={false}
             allowsPictureInPicture
           />
@@ -632,7 +676,7 @@ export const HostedPlayer = memo(
           ref={viewRef}
           player={player}
           style={styles.video}
-          contentFit="contain"
+          contentFit={contentFit}
           nativeControls={false}
           allowsPictureInPicture
         />
@@ -987,14 +1031,20 @@ const createStyles = (colors: ThemeColors) =>
     // Pin the surface to the wrap's exact box instead of flex
     // sizing: a flex-sized replaced element can still grow to its
     // intrinsic height on web; an absolutely-pinned one cannot,
-    // and contentFit="contain" then letterboxes the frame inside
-    // the box exactly like YouTube.
+    // and contentFit then letterboxes (fit) or covers (fill) the
+    // frame inside the box exactly like YouTube. The explicit
+    // 100% × 100% is defence in depth (player-system fix,
+    // 30 Nov 2026): if absolute positioning is ever lost in the
+    // web style flatten, the <video> element still cannot fall
+    // back to its intrinsic size and overflow the stage.
     video: {
       position: 'absolute',
       top: 0,
       left: 0,
       right: 0,
       bottom: 0,
+      width: '100%',
+      height: '100%',
       backgroundColor: colors.playerBackground,
     },
     buffering: {

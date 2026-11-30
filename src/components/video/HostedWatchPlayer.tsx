@@ -28,6 +28,20 @@ interface HostedWatchPlayerProps {
   mini?: boolean;
   /** The hosted player is loaded and controllable. */
   onReady?: () => void;
+  /**
+   * Session presentation (player-system fix, 30 Nov 2026):
+   * forwarded verbatim to HostedPlayer when PlaybackHost renders
+   * this for a SessionWatch item — the live-edge cap, the admin
+   * pause hold, the rate lock, and the position / committed-seek
+   * reports SessionWatch's sync logic consumes (through the
+   * hosted bridge). Plain Watch renders leave them unset.
+   */
+  sessionPaused?: boolean;
+  showScrubber?: boolean;
+  liveEdgeSeconds?: number | null;
+  lockRate?: boolean;
+  onTimeUpdate?: (seconds: number) => void;
+  onUserSeek?: (seconds: number) => void;
 }
 
 export type { HostedPlayerHandle };
@@ -42,7 +56,7 @@ export type { HostedPlayerHandle };
  * needs an account.
  */
 export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlayerProps>(
-  function HostedWatchPlayer({ videoId, thumbnailUrl, title, startSeconds, autoplay = true, onPlayingChange, mini = false, onReady }, ref) {
+  function HostedWatchPlayer({ videoId, thumbnailUrl, title, startSeconds, autoplay = true, onPlayingChange, mini = false, onReady, sessionPaused, showScrubber, liveEdgeSeconds, lockRate, onTimeUpdate, onUserSeek }, ref) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   // State is keyed by videoId (same pattern as WatchScreen): a stale
@@ -107,6 +121,12 @@ export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlaye
         startSeconds={startSeconds}
         autoplay={autoplay}
         mini={mini}
+        sessionPaused={sessionPaused}
+        showScrubber={showScrubber}
+        liveEdgeSeconds={liveEdgeSeconds}
+        lockRate={lockRate}
+        onTimeUpdate={onTimeUpdate}
+        onUserSeek={onUserSeek}
         onPlayingChange={onPlayingChange}
         onReady={onReady}
         onRefreshUri={refreshUri}

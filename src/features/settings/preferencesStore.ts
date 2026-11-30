@@ -14,8 +14,17 @@ import { create } from 'zustand';
  *   Default ON (the behaviour the app shipped with). Sessions are
  *   NOT governed by it: a Samagam Session is a synced group
  *   playback and always starts at its offset.
+ * - videoScale: how the HOSTED player fits a recording into its
+ *   16:9 stage. 'fit' (default) shows the WHOLE frame (contain);
+ *   'fill' zooms to cover the stage and crops the edges. The
+ *   official YouTube embed keeps its own frame — YouTube offers
+ *   embedders no crop control — so this governs hosted playback
+ *   only (player-system fix, 30 Nov 2026: the PWA read as zoomed
+ *   and the user asked for this choice in Settings).
  */
 const STORAGE_KEY = 'haftawari.preferences.v1';
+
+export type VideoScale = 'fit' | 'fill';
 
 interface PreferencesState {
   autoplay: boolean;
@@ -26,14 +35,21 @@ interface PreferencesState {
    * lock the rate to stay in sync — neither is governed by this).
    */
   hostedSpeed: number;
+  /** Hosted-player frame fit: 'fit' = whole video, 'fill' = zoomed. */
+  videoScale: VideoScale;
   hydrated: boolean;
   setAutoplay: (value: boolean) => void;
   setHostedSpeed: (value: number) => void;
+  setVideoScale: (value: VideoScale) => void;
   hydrate: () => Promise<void>;
 }
 
-function persist(state: { autoplay: boolean; hostedSpeed: number }): void {
+function persist(state: { autoplay: boolean; hostedSpeed: number; videoScale: VideoScale }): void {
   void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)).catch(() => undefined);
+}
+
+function parseVideoScale(value: unknown): VideoScale {
+  return value === 'fill' ? 'fill' : 'fit';
 }
 
 /**
@@ -45,19 +61,20 @@ function persist(state: { autoplay: boolean; hostedSpeed: number }): void {
  * had saved OFF — the toggle looked ignored. Native keeps the
  * async hydrate below; players there mount-capture the flag.
  */
-function initialFromWebStorage(): { autoplay: boolean; hostedSpeed: number } {
-  const fallback = { autoplay: true, hostedSpeed: 1 };
+function initialFromWebStorage(): { autoplay: boolean; hostedSpeed: number; videoScale: VideoScale } {
+  const fallback = { autoplay: true, hostedSpeed: 1, videoScale: 'fit' as VideoScale };
   try {
     if (typeof window === 'undefined' || !window.localStorage) return fallback;
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as { autoplay?: unknown; hostedSpeed?: unknown };
+    const parsed = JSON.parse(raw) as { autoplay?: unknown; hostedSpeed?: unknown; videoScale?: unknown };
     return {
       autoplay: typeof parsed.autoplay === 'boolean' ? parsed.autoplay : fallback.autoplay,
       hostedSpeed:
         typeof parsed.hostedSpeed === 'number' && parsed.hostedSpeed >= 0.25 && parsed.hostedSpeed <= 3
           ? parsed.hostedSpeed
           : fallback.hostedSpeed,
+      videoScale: parseVideoScale(parsed.videoScale),
     };
   } catch {
     return fallback;
@@ -69,24 +86,32 @@ const initial = initialFromWebStorage();
 export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   autoplay: initial.autoplay,
   hostedSpeed: initial.hostedSpeed,
+  videoScale: initial.videoScale,
   hydrated: false,
   setAutoplay: (value) => {
     set({ autoplay: value });
-    persist({ autoplay: value, hostedSpeed: get().hostedSpeed });
+    persist({ autoplay: value, hostedSpeed: get().hostedSpeed, videoScale: get().videoScale });
   },
   setHostedSpeed: (value) => {
     set({ hostedSpeed: value });
-    persist({ autoplay: get().autoplay, hostedSpeed: value });
+    persist({ autoplay: get().autoplay, hostedSpeed: value, videoScale: get().videoScale });
+  },
+  setVideoScale: (value) => {
+    set({ videoScale: value });
+    persist({ autoplay: get().autoplay, hostedSpeed: get().hostedSpeed, videoScale: value });
   },
   hydrate: async () => {
     if (get().hydrated) return;
     try {
       const raw = await AsyncStorage.getItem(STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as { autoplay?: unknown; hostedSpeed?: unknown };
+        const parsed = JSON.parse(raw) as { autoplay?: unknown; hostedSpeed?: unknown; videoScale?: unknown };
         if (typeof parsed.autoplay === 'boolean') set({ autoplay: parsed.autoplay });
         if (typeof parsed.hostedSpeed === 'number' && parsed.hostedSpeed >= 0.25 && parsed.hostedSpeed <= 3) {
           set({ hostedSpeed: parsed.hostedSpeed });
+        }
+        if (parsed.videoScale === 'fit' || parsed.videoScale === 'fill') {
+          set({ videoScale: parsed.videoScale });
         }
       }
     } catch {
