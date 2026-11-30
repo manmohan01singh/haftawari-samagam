@@ -13,7 +13,7 @@
         "EXPO_PUBLIC_SUPABASE_URL": "https://umbdfrjxcxootvshxveg.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_mHA7jCPuy2Uh1YgPjKY9mw_nLcxSU3E",
         "EXPO_PUBLIC_YOUTUBE_API_KEY": "AIzaSyC-qRrDR9UHufX5HCp-CDPbrMKGNQXbJfE",
-        "EXPO_PUBLIC_YOUTUBE_API_KEYS": "AIzaSyC-qRrDR9UHufX5HCp-CDPbrMKGNQXbJfE"
+        "EXPO_PUBLIC_YOUTUBE_API_KEYS": "AIzaSyC-qRrDR9UHufX5HCp-CDPbrMKGNQXbJfE,AIzaSyAdMXUQR09HYWvKt_8ZOPACNHxAoBqVCRQ,AIzaSyC_qAKmLcWbbM3koMbxy8OXHGQaAxi4uVc,AIzaSyD9SMWkletOVVDk1680or5YQywS6Bhi9Sk"
       }
     },
     "production": {
@@ -24,7 +24,7 @@
         "EXPO_PUBLIC_SUPABASE_URL": "https://umbdfrjxcxootvshxveg.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_mHA7jCPuy2Uh1YgPjKY9mw_nLcxSU3E",
         "EXPO_PUBLIC_YOUTUBE_API_KEY": "AIzaSyC-qRrDR9UHufX5HCp-CDPbrMKGNQXbJfE",
-        "EXPO_PUBLIC_YOUTUBE_API_KEYS": "AIzaSyC-qRrDR9UHufX5HCp-CDPbrMKGNQXbJfE"
+        "EXPO_PUBLIC_YOUTUBE_API_KEYS": "AIzaSyC-qRrDR9UHufX5HCp-CDPbrMKGNQXbJfE,AIzaSyAdMXUQR09HYWvKt_8ZOPACNHxAoBqVCRQ,AIzaSyC_qAKmLcWbbM3koMbxy8OXHGQaAxi4uVc,AIzaSyD9SMWkletOVVDk1680or5YQywS6Bhi9Sk"
       }
     }
   }
