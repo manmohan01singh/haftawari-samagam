@@ -24,6 +24,7 @@ import {
   getChannelInfoCached,
   getLiveCached,
   getUploadsCached,
+  subscribeToLiveUpdates,
   uploadsPlaylistIdFor,
   useActiveChannels,
   type AppChannel,
@@ -290,6 +291,23 @@ export function SubscriptionsScreen({ navigation }: Props) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [railIdsKey, reloadKey, focusPass]);
+
+  // SW v117 (Item 2): background live revalidations (kicked by
+  // getLiveCached when it serves a stale disk copy on a fresh
+  // load) replace the channel's live list in place — a stream
+  // discovered seconds after the fresh load flips its card to
+  // LIVE + number without navigation or reload.
+  useEffect(() => {
+    if (railChannels.length === 0) return;
+    const unsubs = railChannels.map((c) =>
+      subscribeToLiveUpdates(c.youtubeChannelId, (items) => {
+        setLiveByChannel((prev) => new Map(prev).set(c.youtubeChannelId, items));
+      }),
+    );
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [railChannels]);
 
   // Fill avatars the table snapshot lacks (e.g. the fallback channel)
   // from cached channel metadata (1 unit, 6h cache).

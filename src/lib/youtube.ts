@@ -432,6 +432,26 @@ function loadViewCountPins(): void {
 // first seed, not a tick later.
 loadViewCountPins();
 
+/**
+ * The durable view-count floor for a video (SW v117, Item 3):
+ * the highest recorded viewCount this device has EVER served
+ * for it, or null when never served. Card builders floor their
+ * displayed count with this at PAINT time — the funnel pinning
+ * above only governs copies that pass through the funnel, but a
+ * card's first paint can come from its own uploads-cache /
+ * search-cache snapshot while the funnel holds no copy yet, and
+ * those snapshots alternate between loads (the API's statistics
+ * pipeline serves older figures from later requests), which is
+ * how the v116 re-check still watched an SGPC card cycle
+ * 6.13 ↔ 6.18 lakh and a small card flip 402 → 582 mid-load.
+ * Flooring at the display choke point makes the highest served
+ * figure win on every surface, every load.
+ */
+export function pinnedViewCount(youtubeVideoId: string): number | null {
+  loadViewCountPins();
+  return viewCountPins.get(youtubeVideoId) ?? null;
+}
+
 /** Seed/refresh the shared cache with metadata obtained elsewhere. */
 export function noteVideosMetadata(metas: YouTubeVideoMetadata[]): void {
   noteVideosMetadataAt(metas, Date.now());
@@ -922,9 +942,28 @@ export async function fetchChannelLiveAndUpcoming(
   // the funnel carries their true state AND concurrentViewers.
   // When search is exhausted the uploads leg alone answers; when
   // both run, their results union.
-  const uploadsLeg = fetchChannelUploads(`UU${channelId.slice(2)}`, undefined, fetchImpl)
-    .then((page) => page.videos.filter((v) => v.liveBroadcastContent !== 'none'))
-    .catch(() => [] as YouTubeVideoMetadata[]);
+  // SW v117 (Item 2): the uploads leg scans TWO pages (50
+  // uploads). A long-running stream on a prolific channel —
+  // SGPC's audio stream is the standing example — falls off the
+  // first page within a day of uploads, and with the search leg
+  // quota-dead the leg then reported the channel as not live at
+  // all. Two pages cost one extra playlistItems + one batched
+  // videos.list (general bucket) per discovery, and discovery
+  // itself is cached/revalidated, not per-render.
+  const uploadsPlaylistId = `UU${channelId.slice(2)}`;
+  const uploadsLeg = (async (): Promise<YouTubeVideoMetadata[]> => {
+    const first = await fetchChannelUploads(uploadsPlaylistId, undefined, fetchImpl);
+    let videos = first.videos;
+    if (first.nextPageToken) {
+      const second = await fetchChannelUploads(
+        uploadsPlaylistId,
+        first.nextPageToken,
+        fetchImpl,
+      ).catch(() => null);
+      if (second) videos = [...videos, ...second.videos];
+    }
+    return videos.filter((v) => v.liveBroadcastContent !== 'none');
+  })().catch(() => [] as YouTubeVideoMetadata[]);
   let liveIds: string[];
   let upcomingIds: string[];
   try {

@@ -50,7 +50,7 @@ import {
 import { formatCount } from '../../lib/format';
 import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
 import { openVideoWithDockAwareness } from '../../features/playback/openVideo';
-import { getLiveCached, getLiveFresh, invalidateUploadsFirstPages } from '../../features/channels/channelCache';
+import { getLiveCached, getLiveFresh, invalidateUploadsFirstPages, subscribeToLiveUpdates } from '../../features/channels/channelCache';
 import { useDockInset } from '../../features/playback/useDockInset';
 import { fetchSavedVideoIds, setVideoSaved } from '../../lib/videos';
 import { FEED_LIST_PERF } from '../../lib/listPerf';
@@ -441,6 +441,36 @@ export function HomeScreen({ navigation }: Props) {
     } catch {
       // A failed live check leaves the last known map in place.
     }
+  }, [channels]);
+
+  // SW v117 (Item 2): background live revalidations (kicked by
+  // getLiveCached when it serves a stale disk copy on a fresh
+  // load) merge into the same map with the same count-preserving
+  // rule as refreshLive — a stream discovered seconds after the
+  // fresh load flips its card to LIVE + number in place, with
+  // no navigation or reload.
+  useEffect(() => {
+    if (!isYouTubeConfigured || channels.length === 0) return;
+    const unsubs = channels.map((c) =>
+      subscribeToLiveUpdates(c.youtubeChannelId, (metas) => {
+        setLiveMap((prev) => {
+          const next = new Map(prev);
+          for (const m of metas) {
+            const old = next.get(m.youtubeVideoId);
+            next.set(
+              m.youtubeVideoId,
+              m.concurrentViewers == null && old?.concurrentViewers != null
+                ? { ...m, concurrentViewers: old.concurrentViewers }
+                : m,
+            );
+          }
+          return next;
+        });
+      }),
+    );
+    return () => {
+      for (const u of unsubs) u();
+    };
   }, [channels]);
 
   // Live COUNT refresh (fix round 6, #5): discovery (which videos

@@ -60,6 +60,7 @@ import {
   usePlaybackStore,
   type PlaybackItem,
 } from '../../features/playback/playbackStore';
+import { writeHistoryProgressForItem } from '../../features/playback/historyWrite';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { AddToPlaylistSheet } from '../../features/library';
 import { formatCount } from '../../lib/format';
@@ -591,6 +592,10 @@ export function WatchScreen({ route, navigation }: Props) {
   // never override a viewer who already played and deliberately
   // paused inside the retry window.
   const rescuePlayedRef = useRef(false);
+  // SW v117 (Item 1): the last position the RESCUE's own history
+  // feed wrote, per item key — the feed below throttles itself to
+  // one ensure-write per 5 s of new position.
+  const rescueHistRef = useRef<{ key: string; whole: number }>({ key: '', whole: 0 });
   const rescueActive = rescueKey != null && rescueKey === playerKey;
   useEffect(() => {
     if (!persistent || !isFocused || !resolved || !playerKey) return;
@@ -1714,6 +1719,32 @@ export function WatchScreen({ route, navigation }: Props) {
               onPlayingChange={(p) => {
                 if (p) rescuePlayedRef.current = true;
                 usePlaybackStore.getState().setPlaying(p);
+              }}
+              onTimeUpdate={(seconds) => {
+                // SW v117 (Item 1): while the rescue owns the
+                // item, the host's position writers stand down
+                // (suppressed) and its gate mirrors never move —
+                // a rescue-owned watch landed no position until
+                // the hand-back, and in the TV Test environment
+                // not even then. The rescue's own time reports
+                // now feed the shared ensure-create writer
+                // directly (throttled to one write per 5 s of
+                // new position), so a rescue-owned watch records
+                // and progresses exactly like a host-owned one.
+                const whole = Math.floor(seconds);
+                if (whole < 5) return;
+                const last = rescueHistRef.current;
+                if (last.key === playerKey && whole - last.whole < 5) return;
+                rescueHistRef.current = { key: playerKey, whole };
+                const it = buildItem();
+                if (it) {
+                  void writeHistoryProgressForItem(
+                    it,
+                    whole,
+                    user?.id ?? null,
+                    resolved.durationSeconds,
+                  );
+                }
               }}
               onReady={() => {
                 // SW v115 (startSeconds): a deliberate resume the

@@ -3296,6 +3296,41 @@ export function PlaybackHost({
     [historyUserId],
   );
 
+  // RECORD-ON-OPEN (SW v117, Item 1): the history record is
+  // written when a watch OPENS, the way YouTube itself records a
+  // view — not only after 5 s of gate-observed activity. Three
+  // rounds (v114–v116) of re-checks in the TV Test browser showed
+  // first-time watches creating NO record on any surface while
+  // position updates to older records landed: every create path
+  // (the 500 ms gate observer, the event-driven feed, the writer
+  // ensures, the exit flushes) ultimately depends on the players'
+  // time mirrors advancing, on the store's playing flag, or on a
+  // timer surviving — links that silently failed in that
+  // environment for whole watches, whatever the module harnesses
+  // proved. An open is a deliberate act that always reaches this
+  // host (the dock, the mini and every position update in those
+  // same re-checks prove the item arrived here), so the record
+  // is created here, once per continuous viewing: a new item key
+  // arriving in 'full' presentation records (or restamps, on a
+  // re-watch — the user's restamp rule) immediately; the gate,
+  // the writers and the flushes then only attach positions to a
+  // record that already exists. The boot-restored dock never
+  // passes through here as a fresh 'full' arrival (it restores
+  // in 'mini' with its key unchanged), so a restored dock does
+  // not restamp a watch nobody re-opened. Shorts never set the
+  // store item, so they are never recorded by this path.
+  const openRecordedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!item) {
+      openRecordedKeyRef.current = null;
+      return;
+    }
+    if (mode !== 'full') return;
+    if (openRecordedKeyRef.current === item.key) return;
+    openRecordedKeyRef.current = item.key;
+    void recordHistoryForItem(item, historyUserId);
+  }, [item, mode, historyUserId]);
+
   // POSITION FLUSH (SW v114, #31 + #53b): one helper that lands an
   // item's current position in EVERY store that tracks it — the
   // session resume store (completed sessions only; a live offset

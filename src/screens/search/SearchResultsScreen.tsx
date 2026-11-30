@@ -29,7 +29,7 @@ import {
   type VideoResult,
 } from '../../features/search';
 import { formatCount } from '../../lib/format';
-import { OFFICIAL_CHANNEL_HANDLE, fetchVideosMetadata, freshCachedMetadata, type YouTubeVideoMetadata } from '../../lib/youtube';
+import { OFFICIAL_CHANNEL_HANDLE, fetchVideosMetadata, freshCachedMetadata, pinnedViewCount, type YouTubeVideoMetadata } from '../../lib/youtube';
 import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
 import { getUploadsCached, uploadsPlaylistIdFor } from '../../features/channels';
 import { nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -59,6 +59,15 @@ function searchResultCardData(
   channelAvatarUrl: string | null,
   viewCount?: number | null,
 ): CardVideoData {
+  // SW v117 (Item 3): the durable pin floors the recorded count
+  // at paint time, exactly as in cardData's builders — a search
+  // leg's older snapshot can no longer paint below a figure this
+  // device has already served for the same video.
+  const pinFloor = v.youtubeVideoId ? pinnedViewCount(v.youtubeVideoId) : null;
+  const effectiveViewCount =
+    viewCount != null && pinFloor != null
+      ? Math.max(viewCount, pinFloor)
+      : (viewCount ?? pinFloor);
   return {
     key: v.videoRowId ? `sb-${v.videoRowId}` : `yt-${v.youtubeVideoId}`,
     title: v.title,
@@ -85,10 +94,10 @@ function searchResultCardData(
               : null;
             return watchers != null ? `${formatCount(watchers)} watching` : 'Live now';
           })()
-        : viewCount != null
+        : effectiveViewCount != null
           ? formatDateLine(v.publishedAt)
-            ? `▷ ${formatCount(viewCount)} views · ${formatDateLine(v.publishedAt)}`
-            : `▷ ${formatCount(viewCount)} views`
+            ? `▷ ${formatCount(effectiveViewCount)} views · ${formatDateLine(v.publishedAt)}`
+            : `▷ ${formatCount(effectiveViewCount)} views`
           : formatDateLine(v.publishedAt),
     channelAvatarUrl,
     youtubeVideoId: v.youtubeVideoId,

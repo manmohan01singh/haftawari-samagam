@@ -326,6 +326,88 @@ export async function getLiveFresh(channelId: string): Promise<YouTubeVideoMetad
   });
 }
 
+/**
+ * STALE-WHILE-REVALIDATE for live discovery (SW v117, Item 2).
+ *
+ * The 10-minute disk serve in getLiveCached was the fresh-load
+ * gap the TV Test re-checks of v115/v116 proved: a copy written
+ * while a channel's stream was down (or before it started)
+ * answered "not live" for its whole TTL on every fresh load,
+ * and only an SPA navigation (a focus pass with a force fetch,
+ * or TTL expiry) ever re-ran discovery — live state visibly
+ * "ran on an SPA-navigation lifecycle, not on fresh load". A
+ * served copy older than LIVE_REVALIDATE_MS now also kicks a
+ * deduped background re-discovery; the fresh items seed the
+ * funnel, and when the live/upcoming id set actually changes,
+ * subscribers (Home, Subscriptions) are notified so the visible
+ * cards flip in place — no navigation, no reload.
+ */
+export const LIVE_REVALIDATE_MS = 60_000;
+
+const liveSubscribers = new Map<string, Set<(items: YouTubeVideoMetadata[]) => void>>();
+
+/** Subscribe to background live revalidations for a channel.
+ *  Returns the unsubscribe. Fires only when a revalidation
+ *  changes the channel's live/upcoming id set. */
+export function subscribeToLiveUpdates(
+  channelId: string,
+  cb: (items: YouTubeVideoMetadata[]) => void,
+): () => void {
+  let set = liveSubscribers.get(channelId);
+  if (!set) {
+    set = new Set();
+    liveSubscribers.set(channelId, set);
+  }
+  set.add(cb);
+  return () => {
+    set.delete(cb);
+    if (set.size === 0) liveSubscribers.delete(channelId);
+  };
+}
+
+function notifyLiveSubscribers(channelId: string, items: YouTubeVideoMetadata[]): void {
+  const set = liveSubscribers.get(channelId);
+  if (!set) return;
+  for (const cb of [...set]) {
+    try {
+      cb(items);
+    } catch {
+      // A broken subscriber must not break revalidation.
+    }
+  }
+}
+
+const liveRevalidating = new Set<string>();
+
+function revalidateLive(channelId: string, previous: YouTubeVideoMetadata[]): void {
+  if (liveRevalidating.has(channelId)) return;
+  liveRevalidating.add(channelId);
+  void (async () => {
+    try {
+      const key = `${PREFIX}live:v2:${channelId}`;
+      const items = await dedupe(key, async () => {
+        const fresh = await fetchChannelLiveAndUpcoming(channelId);
+        await writeCache(key, fresh);
+        return fresh;
+      });
+      // Seed the funnel at fetch time so every card surface
+      // (Home, Subs, Search) sees the fresh state/counts.
+      noteVideosMetadataAt(items, Date.now());
+      const idSet = (list: YouTubeVideoMetadata[]) =>
+        list
+          .map((m) => `${m.youtubeVideoId}:${m.liveBroadcastContent}`)
+          .sort()
+          .join('|');
+      if (idSet(items) !== idSet(previous)) notifyLiveSubscribers(channelId, items);
+    } catch {
+      // Discovery failed (quota/network): the served copy
+      // stands; the next stale serve retries.
+    } finally {
+      liveRevalidating.delete(channelId);
+    }
+  })();
+}
+
 export async function getLiveCached(channelId: string): Promise<YouTubeVideoMetadata[]> {
   const key = `${PREFIX}live:v2:${channelId}`;
   const entry = await readCacheEntry<YouTubeVideoMetadata[]>(key);
@@ -352,6 +434,12 @@ export async function getLiveCached(channelId: string): Promise<YouTubeVideoMeta
       .filter((m) => m.liveBroadcastContent === 'live')
       .map((m) => m.youtubeVideoId);
     if (liveIds.length > 0) ensureMetadataFresh(liveIds);
+    // SW v117 (Item 2): a copy older than the revalidate window
+    // is served AND re-checked in the background — discovery
+    // itself re-runs, not just the counts of ids already known
+    // live, so a stream that STARTED after this copy was written
+    // is discovered on a fresh load too.
+    if (entry.ageMs > LIVE_REVALIDATE_MS) revalidateLive(channelId, entry.value);
     return items;
   }
   return dedupe(key, async () => {

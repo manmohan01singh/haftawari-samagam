@@ -3,6 +3,7 @@ import {
   OFFICIAL_CHANNEL_ID,
   freshCachedMetadata,
   peekCachedMetadata,
+  pinnedViewCount,
   type YouTubeVideoMetadata,
 } from '../../lib/youtube';
 import {
@@ -153,7 +154,16 @@ export function supabaseCardData(
   const funnelViewCount = video.youtube_video_id
     ? (peekCachedMetadata(video.youtube_video_id)?.meta.viewCount ?? null)
     : null;
-  const effectiveViewCount = funnelViewCount ?? viewCount ?? null;
+  // SW v117 (Item 3): the durable pin floors the figure at paint
+  // time — see pinnedViewCount. A first paint served from a
+  // snapshot the funnel has not seen yet can no longer undercut
+  // a figure this device has already served once.
+  const pinFloor = video.youtube_video_id ? pinnedViewCount(video.youtube_video_id) : null;
+  const rawViewCount = funnelViewCount ?? viewCount ?? null;
+  const effectiveViewCount =
+    rawViewCount != null && pinFloor != null
+      ? Math.max(rawViewCount, pinFloor)
+      : (rawViewCount ?? pinFloor);
   // QA issue 49: LIVE badge + "watching" count on Home cards. Archive
   // rows carry no live state, so this comes ONLY from a real YouTube
   // API live lookup for the same video id (fetchChannelLiveAndUpcoming)
@@ -298,10 +308,18 @@ export function apiCardData(
     // grow, and every fetch seeds the funnel, so the peeked copy
     // is the freshest any surface has). The override and the
     // item's own snapshot remain fallbacks in that order.
-    const views =
+    const viewsRaw =
       peekCachedMetadata(meta.youtubeVideoId)?.meta.viewCount ??
       overrides?.viewCount ??
       meta.viewCount;
+    // SW v117 (Item 3): durable pin floor at paint time (see
+    // pinnedViewCount) — the item's own uploads-cache snapshot
+    // can no longer paint below a figure already served once.
+    const pinFloor = pinnedViewCount(meta.youtubeVideoId);
+    const views =
+      viewsRaw != null && pinFloor != null
+        ? Math.max(viewsRaw, pinFloor)
+        : (viewsRaw ?? pinFloor);
     // SW v109 (#3): the word "views" belongs to the count everywhere —
     // supabaseCardData, Watch and Search already say "▷ N views"; this
     // builder used to drop the word, so the same video read "▷ 67.8K"
