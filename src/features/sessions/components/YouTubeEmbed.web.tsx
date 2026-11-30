@@ -99,6 +99,8 @@ export const YouTubeEmbed = memo(
     // never covers the player, controls or ads once playing.
     const [readyVideoId, setReadyVideoId] = useState<string | null>(null);
     const frameRef = useRef<{ contentWindow: Window | null } | null>(null);
+    // The wrap element: the fallback fullscreen target (below).
+    const wrapElRef = useRef<unknown>(null);
     const callbacks = useRef({ onTimeUpdate, onReady, onPlayingChange, onVolumeState, onQualityState });
     callbacks.current = { onTimeUpdate, onReady, onPlayingChange, onVolumeState, onQualityState };
     // Last quality levels the player reported (infoDelivery can
@@ -129,9 +131,20 @@ export const YouTubeEmbed = memo(
       unMute: () => command('unMute'),
       setPlaybackQuality: (quality: string) => command('setPlaybackQuality', [quality]),
       // With controls=0 the embed has no fullscreen button of its
-      // own; fullscreen the iframe element itself instead (the
-      // video fills the screen, still chromeless).
+      // own. Fullscreen the WRAP element, never the bare iframe
+      // (SW v105): an iframe-only fullscreen isolates the video
+      // in the browser's top layer where no app control — above
+      // all, no exit affordance — can ever paint. The primary
+      // path fullscreens PlaybackHost's whole stage viewport
+      // (embed + overlay together); this handle is the fallback
+      // for callers without a stage, and the wrap is the largest
+      // element this component owns.
       goFullscreen: () => {
+        const wrap = wrapElRef.current as HTMLElement | null;
+        if (wrap && typeof wrap.requestFullscreen === 'function') {
+          void wrap.requestFullscreen().catch(() => undefined);
+          return;
+        }
         const el = frameRef.current as unknown as HTMLElement | null;
         if (el && typeof el.requestFullscreen === 'function') {
           void el.requestFullscreen().catch(() => undefined);
@@ -232,7 +245,13 @@ export const YouTubeEmbed = memo(
       (initialHideControls ? '&controls=0' : '');
 
     return (
-      <View style={[styles.wrap, aspect.heightStyle]} onLayout={aspect.onLayout}>
+      <View
+        ref={(node) => {
+          wrapElRef.current = node;
+        }}
+        style={[styles.wrap, aspect.heightStyle]}
+        onLayout={aspect.onLayout}
+      >
         <Iframe
           ref={frameRef}
           src={src}

@@ -11,6 +11,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
   type LayoutChangeEvent,
 } from 'react-native';
@@ -837,6 +838,26 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     },
     [slotAspect, measureSlot],
   );
+  // TV fit (SW v105): the stage is sized by BOTH viewport axes.
+  // Width-only sizing made a wide TV's 16:9 stage taller than the
+  // usable screen — the picture read as zoomed and pushed the
+  // sheet down (user's TV verdict on v104). The stage may use at
+  // most ~62% of the window height; when that binds, the width is
+  // derived from the height cap and the box centres. Portrait
+  // phones never reach the cap (it exceeds their width), so the
+  // phone layout is byte-identical.
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const [areaWidth, setAreaWidth] = useState(0);
+  const onPlayerAreaLayout = useCallback((e: LayoutChangeEvent) => {
+    const w = Math.round(e.nativeEvent.layout.width);
+    setAreaWidth((prev) => (Math.abs(prev - w) > 1 ? w : prev));
+  }, []);
+  const stageHeightCapW = Math.floor(((windowHeight * 0.62) * 16) / 9);
+  const stageBoxWidth = Math.max(
+    0,
+    Math.min(areaWidth > 0 ? areaWidth : Math.min(windowWidth, 1060), stageHeightCapW),
+  );
+  const stageBoxStyle = { width: stageBoxWidth, alignSelf: 'center' as const };
   useEffect(() => {
     if (!isFocused) return;
     measureSlot();
@@ -1531,8 +1552,8 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             black, centred, max-width playerArea as the real player
             — uncapped, its 16:9 block outgrew wide viewports and
             the label read as floating in a pale void. */}
-        <View style={[styles.playerArea, { marginTop: insets.top }]}>
-          <View style={[styles.playerSkeleton, skeletonAspect.heightStyle]} onLayout={skeletonAspect.onLayout}>
+        <View style={[styles.playerArea, { marginTop: insets.top }]} onLayout={onPlayerAreaLayout}>
+          <View style={[styles.playerSkeleton, skeletonAspect.heightStyle, stageBoxStyle]} onLayout={skeletonAspect.onLayout}>
             <ActivityIndicator color="#FFFFFF" />
             <Text style={styles.playerSkeletonLabel}>Loading Samagam…</Text>
           </View>
@@ -1601,7 +1622,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           the player frame sat flush against the status bar on
           native. Same pattern as WatchScreen's playerWrap. On web
           insets.top is 0 and the layout is unchanged. */}
-      <View style={[styles.playerArea, { marginTop: insets.top }]}>
+      <View style={[styles.playerArea, { marginTop: insets.top }]} onLayout={onPlayerAreaLayout}>
         {/* Phase 9: NOTHING of ours overlays the player (same rule as
             Watch, round-3). The back control lives in the sheet's
             header zone below — previously it was a dark circle over
@@ -1620,7 +1641,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           // hosted session the host's player also carries the
           // mint error + Retry face over this slot — no error
           // state of this screen's own is needed here any more.
-          <View ref={slotRef} onLayout={handleSlotLayout} style={[styles.slotBox, slotAspect.heightStyle]}>
+          <View ref={slotRef} onLayout={handleSlotLayout} style={[styles.slotBox, slotAspect.heightStyle, stageBoxStyle]}>
             {settling ? null : thumbnailUrl ? (
               <Image source={{ uri: thumbnailUrl }} style={[styles.thumbnail, slotAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" />
             ) : (
@@ -1635,7 +1656,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             )}
           </View>
         ) : (
-          <View style={styles.thumbnailWrap} onLayout={posterAspect.onLayout}>
+          <View style={[styles.thumbnailWrap, stageBoxStyle]} onLayout={posterAspect.onLayout}>
             {thumbnailUrl ? (
               <Image source={{ uri: thumbnailUrl }} style={[styles.thumbnail, posterAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" />
             ) : (

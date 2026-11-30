@@ -238,6 +238,7 @@ function SessionLiveOverlay({
   onSeek,
   onGoLive,
   onFullscreen,
+  isFullscreen,
 }: {
   playing: boolean;
   startedAt: string | null;
@@ -253,6 +254,10 @@ function SessionLiveOverlay({
   onSeek: (seconds: number) => void;
   onGoLive: () => void;
   onFullscreen: () => void;
+  /** True while the stage is in browser fullscreen (web only):
+   *  the persistent exit chip renders regardless of the
+   *  auto-hiding controls. Always false on native. */
+  isFullscreen: boolean;
 }) {
   const [visible, setVisible] = useState(true);
   // The auto-hide deadline for the current showing, planned by
@@ -268,6 +273,7 @@ function SessionLiveOverlay({
     hideDeadlineRef.current = null;
     setAliveTick((t) => t + 1);
   }, []);
+
   const [livePos, setLivePos] = useState(0);
   const [liveEdge, setLiveEdge] = useState(0);
   const [scrubPos, setScrubPos] = useState<number | null>(null);
@@ -473,6 +479,81 @@ function SessionLiveOverlay({
     keepAlive();
   };
 
+  // ── TV click path (SW v105) ─────────────────────────────────
+  // On the user's LG TV the overlay never responded to remote
+  // clicks (a remote is a MOUSE: plain click events) even though
+  // the same Pressables work everywhere else on the TV — the
+  // fault sits somewhere in React Native Web's press handling on
+  // that old Chromium (webOS ships Chromium 53–87 depending on
+  // model year; LG's own web-engine table). Belt-and-braces: on
+  // web, every overlay control ALSO gets a raw DOM click
+  // listener on its host element, bypassing RNW's responder
+  // system entirely. Both paths funnel through fireOnce, which
+  // collapses the double-fire (DOM click + RNW onPress for the
+  // same physical click) inside a 250 ms window, so a working
+  // engine behaves exactly as before and the TV gains a path
+  // that cannot be swallowed by the responder system.
+  const webClickElsRef = useRef(new Map<string, unknown>());
+  const fireStampRef = useRef(new Map<string, number>());
+  const fireOnce = useCallback((key: string, fn: () => void) => {
+    const now = Date.now();
+    if (now - (fireStampRef.current.get(key) ?? 0) < 250) return;
+    fireStampRef.current.set(key, now);
+    fn();
+  }, []);
+  const bindWebClickEl = useCallback(
+    (key: string) =>
+      (node: unknown): void => {
+        if (node) webClickElsRef.current.set(key, node);
+        else webClickElsRef.current.delete(key);
+      },
+    [],
+  );
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const handlers: Record<string, () => void> = {
+      toggle: () => setVisible((v) => !v),
+      play: () => {
+        onTogglePlay();
+        keepAlive();
+      },
+      back10: () => seekBy(-10),
+      fwd10: () => seekBy(10),
+      mute: () => toggleMute(),
+      live: () => {
+        onGoLive();
+        keepAlive();
+      },
+      gear: () => {
+        setSheetView('menu');
+        setSheetOpen(true);
+        keepAlive();
+      },
+      fs: () => {
+        onFullscreen();
+        keepAlive();
+      },
+      exitFs: () => {
+        onFullscreen();
+      },
+    };
+    const bound: { el: { removeEventListener?: (t: string, f: (e: Event) => void) => void }; fn: (e: Event) => void }[] = [];
+    webClickElsRef.current.forEach((node, key) => {
+      const handler = handlers[key];
+      const el = node as {
+        addEventListener?: (t: string, f: (e: Event) => void) => void;
+        removeEventListener?: (t: string, f: (e: Event) => void) => void;
+      } | null;
+      if (!handler || !el?.addEventListener) return;
+      const fn = () => fireOnce(key, handler);
+      el.addEventListener('click', fn);
+      bound.push({ el, fn });
+    });
+    return () => {
+      bound.forEach(({ el, fn }) => el.removeEventListener?.('click', fn));
+    };
+  });
+
   // Quality sheet data: ONLY the levels the player itself
   // reported, plus Auto ('default' — a real setPlaybackQuality
   // command). The check follows the player's reported current
@@ -503,8 +584,9 @@ function SessionLiveOverlay({
   return (
     <>
       <Pressable
+        ref={bindWebClickEl('toggle')}
         style={StyleSheet.absoluteFill}
-        onPress={() => setVisible((v) => !v)}
+        onPress={() => fireOnce('toggle', () => setVisible((v) => !v))}
         accessibilityRole="button"
         accessibilityLabel={visible ? 'Hide live controls' : 'Show live controls'}
       />
@@ -545,19 +627,23 @@ function SessionLiveOverlay({
           <View pointerEvents="box-none" style={stylesLiveOverlay.centreWrap}>
             <View style={stylesLiveOverlay.centreRow}>
               <Pressable
+                ref={bindWebClickEl('back10')}
                 style={stylesLiveOverlay.centreSideButton}
-                onPress={() => seekBy(-10)}
+                onPress={() => fireOnce('back10', () => seekBy(-10))}
                 accessibilityRole="button"
                 accessibilityLabel="Back 10 seconds"
               >
                 <MaterialIcons name="replay-10" size={26} color="#FFFFFF" />
               </Pressable>
               <Pressable
+                ref={bindWebClickEl('play')}
                 style={stylesLiveOverlay.centreButton}
-                onPress={() => {
-                  onTogglePlay();
-                  keepAlive();
-                }}
+                onPress={() =>
+                  fireOnce('play', () => {
+                    onTogglePlay();
+                    keepAlive();
+                  })
+                }
                 accessibilityRole="button"
                 accessibilityLabel={playing ? 'Pause' : 'Play'}
               >
@@ -568,8 +654,9 @@ function SessionLiveOverlay({
                 />
               </Pressable>
               <Pressable
+                ref={bindWebClickEl('fwd10')}
                 style={stylesLiveOverlay.centreSideButton}
-                onPress={() => seekBy(10)}
+                onPress={() => fireOnce('fwd10', () => seekBy(10))}
                 accessibilityRole="button"
                 accessibilityLabel="Forward 10 seconds"
               >
@@ -596,10 +683,13 @@ function SessionLiveOverlay({
             </Svg>
             <View style={stylesLiveOverlay.row}>
               <Pressable
-                onPress={() => {
-                  onTogglePlay();
-                  keepAlive();
-                }}
+                ref={bindWebClickEl('play')}
+                onPress={() =>
+                  fireOnce('play', () => {
+                    onTogglePlay();
+                    keepAlive();
+                  })
+                }
                 hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel={playing ? 'Pause' : 'Play'}
@@ -614,7 +704,8 @@ function SessionLiveOverlay({
               {volumeCapable ? (
                 <View style={stylesLiveOverlay.volumeCluster}>
                   <Pressable
-                    onPress={toggleMute}
+                    ref={bindWebClickEl('mute')}
+                    onPress={() => fireOnce('mute', toggleMute)}
                     hitSlop={8}
                     accessibilityRole="button"
                     accessibilityLabel={volumeState.muted ? 'Unmute' : 'Mute'}
@@ -657,18 +748,21 @@ function SessionLiveOverlay({
               ) : null}
               {behind ? (
                 <Pressable
-                  onPress={() => {
-                    onGoLive();
-                    // Unstick the line's floor to the true
+                  ref={bindWebClickEl('live')}
+                  onPress={() =>
+                    fireOnce('live', () => {
+                      onGoLive();
+                      // Unstick the line's floor to the true
                     // fraction: the resync seek lands the player
                     // at the edge and the reports re-derive the
                     // (monotonic) line from there — the floor
                     // must not hold the line short of the edge
                     // the viewer just asked for, nor fake it
                     // there before the player arrives.
-                    setLineFloor(Math.max(0, Math.min(1, rawFraction)));
-                    keepAlive();
-                  }}
+                      setLineFloor(Math.max(0, Math.min(1, rawFraction)));
+                      keepAlive();
+                    })
+                  }
                   hitSlop={8}
                   accessibilityRole="button"
                   accessibilityLabel="Go to live"
@@ -697,11 +791,14 @@ function SessionLiveOverlay({
               </Text>
               <View style={stylesLiveOverlay.rowSpacer} />
               <Pressable
-                onPress={() => {
-                  setSheetView('menu');
-                  setSheetOpen(true);
-                  keepAlive();
-                }}
+                ref={bindWebClickEl('gear')}
+                onPress={() =>
+                  fireOnce('gear', () => {
+                    setSheetView('menu');
+                    setSheetOpen(true);
+                    keepAlive();
+                  })
+                }
                 hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel="Player settings"
@@ -711,10 +808,13 @@ function SessionLiveOverlay({
               </Pressable>
               {Platform.OS === 'web' ? (
                 <Pressable
-                  onPress={() => {
-                    onFullscreen();
-                    keepAlive();
-                  }}
+                  ref={bindWebClickEl('fs')}
+                  onPress={() =>
+                    fireOnce('fs', () => {
+                      onFullscreen();
+                      keepAlive();
+                    })
+                  }
                   hitSlop={8}
                   accessibilityRole="button"
                   accessibilityLabel="Fullscreen"
@@ -842,6 +942,28 @@ function SessionLiveOverlay({
           ) : null}
         </>
       ) : null}
+      {/* Fullscreen exit chip (SW v105): while the stage is in
+          browser fullscreen this affordance NEVER hides — the
+          auto-hide may take the control row, but a viewer on a
+          TV (remote = mouse) must always see the way back out.
+          It calls the same toggle the fullscreen button uses,
+          which exits while fullscreen is active. Rendered
+          OUTSIDE the `visible` block on purpose. */}
+      {isFullscreen ? (
+        <View style={stylesLiveOverlay.exitFsWrap}>
+          <Pressable
+            ref={bindWebClickEl('exitFs')}
+            onPress={() => fireOnce('exitFs', onFullscreen)}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Exit full screen"
+            style={stylesLiveOverlay.exitFsChip}
+          >
+            <MaterialIcons name="fullscreen-exit" size={20} color="#FFFFFF" />
+            <Text style={stylesLiveOverlay.exitFsText}>Exit full screen</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </>
   );
 }
@@ -874,6 +996,22 @@ const QUALITY_RANK: Record<string, number> = {
 };
 
 const stylesLiveOverlay = StyleSheet.create({
+  exitFsWrap: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    zIndex: 60,
+  },
+  exitFsChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  exitFsText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   centreWrap: {
     position: 'absolute',
     top: 0,
@@ -1189,6 +1327,50 @@ export function PlaybackHost({
   // it has no getCurrentTime of its own).
   const sessionEmbedRef = useRef<YouTubeEmbedHandle>(null);
   const sessionTimeRef = useRef<number | null>(null);
+  // Stage fullscreen (SW v105, web): the live overlay's
+  // fullscreen toggle fullscreens the stage VIEWPORT element —
+  // embed, overlay and settings sheet together — never the bare
+  // iframe. An iframe-only fullscreen isolates the video in the
+  // browser's top layer, where no app control (including any
+  // exit affordance) can ever paint; that stranded the user on
+  // his TV with no visible way back. Mirrors HostedPlayer's
+  // wrap pattern; native keeps the embed handle's fullscreen.
+  const stageViewportRef = useRef<unknown>(null);
+  const [stageFs, setStageFs] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    type WebDoc = {
+      fullscreenElement?: unknown;
+      addEventListener?: (t: string, f: () => void) => void;
+      removeEventListener?: (t: string, f: () => void) => void;
+    };
+    const doc = (globalThis as { document?: WebDoc }).document;
+    if (!doc?.addEventListener) return;
+    const onFsChange = () => {
+      setStageFs(
+        !!doc.fullscreenElement && doc.fullscreenElement === stageViewportRef.current,
+      );
+    };
+    doc.addEventListener('fullscreenchange', onFsChange);
+    return () => doc.removeEventListener?.('fullscreenchange', onFsChange);
+  }, []);
+  const toggleStageFullscreen = useCallback(() => {
+    if (Platform.OS === 'web') {
+      type WebDoc = {
+        fullscreenElement?: unknown;
+        exitFullscreen?: () => Promise<void>;
+      };
+      type WebEl = { requestFullscreen?: () => Promise<void> };
+      const doc = (globalThis as { document?: WebDoc }).document;
+      const el = stageViewportRef.current as WebEl | null;
+      if (doc && el?.requestFullscreen) {
+        if (doc.fullscreenElement) void doc.exitFullscreen?.().catch(() => undefined);
+        else void el.requestFullscreen().catch(() => undefined);
+        return;
+      }
+    }
+    sessionEmbedRef.current?.goFullscreen?.();
+  }, []);
   // The hosted instance's last reported position, mirrored from
   // its onTimeUpdate (the bridge handle's getCurrentTime reads
   // it — same pattern as sessionTimeRef for the embed).
@@ -2426,6 +2608,9 @@ export function PlaybackHost({
         // eats a tap; its children (the player, the expand layer)
         // stay hittable exactly as before.
         <Animated.View
+          ref={(node) => {
+            stageViewportRef.current = node;
+          }}
           style={[
             viewportStyle,
             miniCardVisible || bridgeYouTubeVisible
@@ -2609,7 +2794,8 @@ export function PlaybackHost({
                   emitSessionUserSeek(item.key, seconds);
                 }}
                 onGoLive={() => emitSessionResyncRequest(item.key)}
-                onFullscreen={() => sessionEmbedRef.current?.goFullscreen?.()}
+                onFullscreen={toggleStageFullscreen}
+                isFullscreen={stageFs}
               />
             ) : null}
           </Animated.View>
