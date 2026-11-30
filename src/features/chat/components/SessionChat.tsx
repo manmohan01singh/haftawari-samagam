@@ -557,7 +557,13 @@ export function SessionChat({
       // frame itself neither grows, shrinks nor slides up over the
       // video. Android's "height" behaviour resized the frame.
       behavior="padding"
-      keyboardVerticalOffset={keyboardVerticalOffset}
+      // The sheet is Modal-hosted and bottom-anchored: its frame
+      // bottom IS the screen bottom, so the KAV math needs NO
+      // offset here — keyboardVerticalOffset belongs to the PANEL
+      // branch above, whose host sits below a player (APK v3
+      // item 4). Passing a panel offset into this branch would
+      // over-pad the sheet by the player height.
+      keyboardVerticalOffset={0}
     >
       {content}
     </AnimatedKeyboardAvoidingView>

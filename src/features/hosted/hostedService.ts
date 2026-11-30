@@ -6,11 +6,20 @@ import type { HostedAsset } from '../../types/database';
  *
  * Playback URLs are NEVER stored in the database and never public:
  * the r2-playback Edge Function mints a short-lived (<= 15 min)
- * signed URL after checking, server-side, that the caller is a
- * signed-in member, the video is a published hosted video, its asset
- * is ready, and a content authorization exists. Callers must treat
- * the returned URL as perishable — fetch it when playback starts,
- * not ahead of time.
+ * signed URL after checking, server-side, that the video is a
+ * published hosted video, its asset is ready, and a content
+ * authorization exists. Callers must treat the returned URL as
+ * perishable — fetch it when playback starts, not ahead of time.
+ *
+ * Watch access (standing rule, user 30 Nov 2026): watching is NEVER
+ * gated on sign-in — only commenting is. The client therefore mints
+ * for guests and members alike. The deployed r2-playback still
+ * requires a member JWT (getCaller in _shared/auth.ts); relaxing it
+ * to also accept the project's anon key for the mint (its published /
+ * ready / authorized checks still apply) is specified in the APK v3
+ * report and waits on a Supabase access token to redeploy. Until
+ * then a guest mint returns UNAUTHENTICATED and surfaces show a
+ * neutral could-not-load + Retry — never a sign-in demand.
  */
 
 export class HostedNotConfiguredError extends Error {
@@ -21,16 +30,16 @@ export class HostedNotConfiguredError extends Error {
 }
 
 /**
- * The r2-playback function rejected the caller as unauthenticated
- * (hosted playback is members-only). Typed so the player can offer a
- * "Sign in" button instead of a dead message — the plain-Error
- * variant used to leave guests staring at a centred logo that reads
- * like a play button but does nothing (mobile sweep round 6, 28 Nov
- * 2026).
+ * The r2-playback function rejected the caller as unauthenticated.
+ * Typed so callers can distinguish it, but it is NOT a "sign in to
+ * watch" gate anymore (standing rule, user 30 Nov 2026: watching is
+ * never blocked by sign-in — only commenting needs an account).
+ * Surfaces render it as a plain could-not-load + Retry state. The
+ * message is deliberately neutral for the same reason.
  */
 export class HostedSignInRequiredError extends Error {
   constructor() {
-    super('Sign in to watch this recording.');
+    super('This recording could not be loaded right now. Please try again.');
     this.name = 'HostedSignInRequiredError';
   }
 }
@@ -55,9 +64,43 @@ export async function fetchHostedPlaybackUrl(videoId: string): Promise<string> {
       ? asset.hls_master_key
       : null;
   const supabase = requireSupabase();
-  const { data, error } = await supabase.functions.invoke<PlaybackResponse>('r2-playback', {
+  // AUTH-RESTORE RACE (APK v3 item 11 — the signed-in gate bug):
+  // functions.invoke attaches whatever token the Supabase client
+  // holds AT CALL TIME. On a cold start / shared-link deep entry the
+  // client may not have finished restoring the stored session yet
+  // (AsyncStorage on native), so the mint went out with the anon key
+  // and r2-playback answered 401 — a SIGNED-IN user was shown the
+  // sign-in gate, and no caller retried once auth landed.
+  // getSession() resolves only after the initial restore completes,
+  // so awaiting it here guarantees the mint carries the member token
+  // whenever one exists. Guests resolve to a null session and the
+  // invoke proceeds with the anon key, as before.
+  const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: null }));
+  const hasSession = !!sessionData?.session;
+  let { data, error } = await supabase.functions.invoke<PlaybackResponse>('r2-playback', {
     body: directKey ? { video_id: videoId, key: directKey } : { video_id: videoId },
   });
+  if (error && hasSession) {
+    // Belt-and-braces: a 401 while a session EXISTS means the token
+    // the invoke carried was stale (restored-then-refreshed between
+    // getSession and the request). One retry with the now-current
+    // token; a genuine failure surfaces from the second attempt.
+    let firstCode: string | undefined;
+    try {
+      const ctx = (error as { context?: Response }).context;
+      if (ctx && typeof ctx.clone === 'function') {
+        const parsed = (await ctx.clone().json()) as PlaybackResponse;
+        firstCode = parsed.error;
+      }
+    } catch {
+      // Body unreadable — the status check below still applies.
+    }
+    if (firstCode === 'UNAUTHENTICATED' || error.message.includes('401')) {
+      ({ data, error } = await supabase.functions.invoke<PlaybackResponse>('r2-playback', {
+        body: directKey ? { video_id: videoId, key: directKey } : { video_id: videoId },
+      }));
+    }
+  }
   if (error) {
     // supabase-js wraps non-2xx responses; the function's JSON body is
     // available via error.context on web/fetch runtimes. Read it when

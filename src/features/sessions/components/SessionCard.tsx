@@ -22,6 +22,15 @@ interface SessionCardProps {
    * lets a later real join reuse the observer's channel).
    */
   presenceKeyHint?: string | null;
+  /**
+   * Completed-session TOTAL joined (APK v3 item 5): the real count
+   * of session_participants rows for this session, supplied by the
+   * list screen ONLY when this viewer may read the full roster
+   * (admin or a participant of the session — RLS honesty gate in
+   * sessionService). Undefined/null = no honest number for this
+   * viewer; the card then shows no joined figure at all.
+   */
+  totalJoined?: number | null;
 }
 
 /**
@@ -29,7 +38,7 @@ interface SessionCardProps {
  * (radius 12), status badge bottom-right, 2-line title, one grey
  * schedule line. All text comes from the real session + video rows.
  */
-export const SessionCard = memo(function SessionCard({ item, effectiveStatus, nowMs, onPress, presenceKeyHint }: SessionCardProps) {
+export const SessionCard = memo(function SessionCard({ item, effectiveStatus, nowMs, onPress, presenceKeyHint, totalJoined }: SessionCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { session, video } = item;
@@ -69,7 +78,9 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
       : effectiveStatus === 'upcoming'
         ? `${formatSessionDateTime(session.scheduled_start_at)} · ${formatCountdown(session.scheduled_start_at, nowMs)}`
         : effectiveStatus === 'completed'
-          ? formatStreamedAgo(effectiveEndIso, nowMs)
+          ? totalJoined != null
+            ? `${formatStreamedAgo(effectiveEndIso, nowMs)} · ${totalJoined} joined`
+            : formatStreamedAgo(effectiveEndIso, nowMs)
           : formatSessionDateTime(session.scheduled_start_at);
 
   return (

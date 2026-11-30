@@ -153,6 +153,20 @@ async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
         lastError = error;
         continue;
       }
+      // Transient classes (APK v3 item 6, user report 30 Nov 2026):
+      // a rate-limit BURST, a network drop, a timeout or a 5xx on
+      // ONE key used to throw immediately — withRetry then retried
+      // the SAME first key, so the user's first search died with
+      // the "YouTube limit may be reached" screen while three other
+      // projects' buckets sat idle (Retry a second later worked).
+      // Retryable errors now fail over to the next key too, WITHOUT
+      // marking this key dead (a burst is per-minute, not per-day).
+      // Only when the whole pool is exhausted does the last error
+      // surface, and withRetry still gets its one pool-wide retry.
+      if (error instanceof YouTubeApiError && error.retryable) {
+        lastError = error;
+        continue;
+      }
       throw error;
     }
   }
@@ -542,9 +556,11 @@ export async function searchUploadsFallbackFor(
   channelTerms?: ReadonlySet<string>,
 ): Promise<VideoResult[]> {
   let uploads: UploadItem[];
+  let fetchError: unknown = null;
   try {
     uploads = await fetchRecentUploadsFor(channelId, signal);
-  } catch {
+  } catch (e) {
+    fetchError = e;
     // Cache rescue (fix round 6, #37): the deep uploads fetch
     // dying (quota/network) used to zero this channel's whole leg,
     // collapsing search to the local archive. The app's SWR
@@ -563,6 +579,14 @@ export async function searchUploadsFallbackFor(
       uploads = [];
     }
   }
+  // Failure honesty (APK v3 item 6): if the fetch failed AND the
+  // cache rescue produced nothing, this leg FAILED — it did not
+  // "find no matches". Returning [] here recorded the leg as ok in
+  // the engine, so a dead scan silently read as an empty result and
+  // the all-failed signal could never fire. Rethrow the classified
+  // fetch error so the engine/screen can say so truthfully. (A
+  // rescue WITH data still returns results — degraded, not failed.)
+  if (fetchError && uploads.length === 0) throw fetchError;
   let ranked = rankByTitle(queryText, uploads, (upload) => upload.title, DEFAULT_THRESHOLD);
   // Channel-intent words ("...Amritvela trust") name the channel the
   // user wants, not words in the video's title. When the caller passes

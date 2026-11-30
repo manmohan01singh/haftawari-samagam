@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EmptyState } from '../../components/common/EmptyState';
 import { LinkedText } from '../../components/common/LinkedText';
 import { Toast, useToast } from '../../components/common/Toast';
@@ -29,6 +30,12 @@ import {
   type PresenceHandle,
 } from '../../features/presence/presenceService';
 import { useOfficialChannel } from '../../features/channel';
+import {
+  ADMIN_PRESENTER_TITLE,
+  fetchPresenterProfile,
+  isAdminPresenter,
+  type PresenterProfile,
+} from '../../features/channel/presenter';
 import { formatCount } from '../../lib/format';
 import { SessionStatusBadge } from '../../features/sessions/components/SessionStatusBadge';
 import {
@@ -60,6 +67,7 @@ import {
   getCurrentSessionUser,
   getJoinedParticipantCount,
   getMyParticipantState,
+  getSessionTotalJoined,
   getSessionWithVideo,
   joinSession,
   leaveSession,
@@ -132,6 +140,7 @@ const EMBED_BEHIND_THRESHOLD_SECONDS = 3;
 export function SessionWatchScreen({ route, navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  const insets = useSafeAreaInsets();
   const { sessionId } = route.params;
   // 5s tick (not the 1s default): this screen's labels are
   // minute-granularity and drift correction reads serverClock
@@ -159,6 +168,29 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   const [joinBusy, setJoinBusy] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joinedCount, setJoinedCount] = useState<number | null>(null);
+  // Completed-session TOTAL (APK v3 item 5): joinedCount above is
+  // the ALIVE-window roster (decays to ~0 minutes after a session
+  // ends — the user saw no viewership figure on completed sessions).
+  // totalJoined counts every participant row ever recorded. The
+  // viewer only ever SEES it when RLS lets them read the full roster
+  // (admin, or a participant of this session — amParticipant);
+  // guests/non-participants get no number rather than a false one.
+  const [totalJoined, setTotalJoined] = useState<number | null>(null);
+  const [amParticipant, setAmParticipant] = useState(false);
+  // Chat-panel keyboard offset (APK v3 item 4): the panel sits BELOW
+  // the player, and KeyboardAvoidingView's padding math assumes its
+  // frame fills the window — without the host's window-Y as the
+  // offset it under-pads by the player height and the composer stays
+  // under the keyboard (user screenshots, 30 Nov 2026). Measured
+  // from the host's own layout; 0 until the first layout lands
+  // (which precedes any keyboard opening in practice).
+  const chatPanelRef = useRef<React.ElementRef<typeof View>>(null);
+  const [chatPanelTopY, setChatPanelTopY] = useState<number | null>(null);
+  const measureChatPanel = useCallback(() => {
+    chatPanelRef.current?.measureInWindow((_x, y) => {
+      if (Number.isFinite(y) && y >= 0) setChatPanelTopY(y);
+    });
+  }, []);
   // Channel identity for the sheet's channel row (YouTube-live
   // parity, user request 27 Nov): catalogue sessions belong to the
   // official channel — the same source Watch uses for archive rows.
@@ -223,6 +255,32 @@ export function SessionWatchScreen({ route, navigation }: Props) {
 
   const session = item?.session ?? null;
   const video = item?.video ?? null;
+  // Admin presenter (APK v3 item 10, user 30 Nov 2026): a session
+  // whose channel_id is the 'admin' sentinel is presented by the
+  // uploading admin, not a channel — the band shows their DP (when
+  // the viewer may read it; profiles RLS otherwise falls back to
+  // the initial) with "Uploaded by Admin", and never navigates to a
+  // channel page.
+  const presenterIsAdmin = isAdminPresenter(session?.channel_id ?? video?.channel_id);
+  const presenterUserId = presenterIsAdmin
+    ? (session?.created_by ?? video?.created_by ?? null)
+    : null;
+  const [presenterProfile, setPresenterProfile] = useState<PresenterProfile | null>(null);
+  useEffect(() => {
+    // State is set only in the async callback (never synchronously
+    // in the effect body — the set-state-in-effect rule); the
+    // no-uploader case resolves to null through the same path.
+    let active = true;
+    void (presenterUserId
+      ? fetchPresenterProfile(presenterUserId)
+      : Promise.resolve(null)
+    ).then((profile) => {
+      if (active) setPresenterProfile(profile);
+    });
+    return () => {
+      active = false;
+    };
+  }, [presenterUserId]);
   const durationSeconds = video?.duration_seconds ?? null;
   const isHosted = (video?.source ?? 'youtube') === 'hosted';
   // Unified seek/play dispatch: session sync talks to whichever
@@ -307,8 +365,12 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     const live = status === 'now_playing';
     const done = status === 'completed';
     if (!live && !done) return;
-    const guestFallback = done && isHosted && !user && video.youtube_video_id != null;
-    const useHostedPlayer = isHosted && !guestFallback;
+    // Watching is never gated on sign-in (standing rule, user
+    // 30 Nov 2026): a hosted session docks as a HOSTED item for
+    // guests and members alike. (The pre-rule guest YouTube-copy
+    // fallback for completed hosted sessions is gone — guests now
+    // play the hosted copy itself, like everyone else.)
+    const useHostedPlayer = isHosted;
     const playerMounted = useHostedPlayer
       ? hostedPlayback?.videoId === video.id && hostedPlayback.kind === 'ready'
       : video.youtube_video_id != null;
@@ -331,7 +393,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         youtubeVideoId: video.youtube_video_id ?? null,
         videoRowId: video.id,
         title: session.title?.trim() || video.title?.trim() || 'Samagam',
-        channelLine: officialChannel?.title ?? '',
+        channelLine: presenterIsAdmin ? ADMIN_PRESENTER_TITLE : (officialChannel?.title ?? ''),
         thumbnailUrl:
           video.thumbnail_url ??
           (video.youtube_video_id
@@ -354,7 +416,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       youtubeVideoId: video.youtube_video_id ?? null,
       videoRowId: video.id,
       title: session.title?.trim() || video.title?.trim() || 'Samagam',
-      channelLine: officialChannel?.title ?? '',
+      channelLine: presenterIsAdmin ? ADMIN_PRESENTER_TITLE : (officialChannel?.title ?? ''),
       thumbnailUrl:
         video.thumbnail_url ??
         (video.youtube_video_id
@@ -376,7 +438,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     }
     st.open(item);
     st.minimize();
-  }, [session, video, status, isHosted, user, hostedPlayback, officialChannel, sessionId, offsetSeconds]);
+  }, [session, video, status, isHosted, hostedPlayback, officialChannel, presenterIsAdmin, sessionId, offsetSeconds]);
 
   // ── Seamless surface (seamless-player fix, 29 Nov 2026) ───────
   // A YouTube session's player is PlaybackHost's single instance:
@@ -453,7 +515,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       youtubeVideoId: video.youtube_video_id ?? null,
       videoRowId: video.id,
       title: session.title?.trim() || video.title?.trim() || 'Samagam',
-      channelLine: officialChannel?.title ?? '',
+      channelLine: presenterIsAdmin ? ADMIN_PRESENTER_TITLE : (officialChannel?.title ?? ''),
       thumbnailUrl:
         video.thumbnail_url ??
         (video.youtube_video_id
@@ -467,7 +529,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       hideControls: live,
       playerEpoch: 0,
     });
-  }, [session, video, itemKey, youtubeDriven, status, joinReady, sessionId, officialChannel, durationSeconds]);
+  }, [session, video, itemKey, youtubeDriven, status, joinReady, sessionId, officialChannel, presenterIsAdmin, durationSeconds]);
 
   // Live → completed while watching: the presentation flips with
   // the Samagam (chromeless live → replay with controls, from 0).
@@ -570,6 +632,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // documented) so the host covers the slot promptly.
   const storeItemKey = usePlaybackStore((s) => s.item?.key ?? null);
   const storeRectKey = usePlaybackStore((s) => s.slotRect?.key ?? null);
+  // Expand settle (APK v3 item 3b): while a mini → full expand of
+  // THIS session's item is settling, the slot shows no poster and
+  // no spinner — the player lands first (same rule as Watch).
+  const expandKey = usePlaybackStore((s) => s.expandKey);
+  const settling = expandKey != null && itemKey != null && expandKey === itemKey;
   useEffect(() => {
     if (!isFocused) return;
     if (!itemKey || storeItemKey !== itemKey || storeRectKey === itemKey) return;
@@ -618,7 +685,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         if (me) {
           // Open in the user's REAL roster state, not always "not joined".
           const myState = await getMyParticipantState(sessionId, me.userId).catch(() => null);
-          if (!cancelled && myState) setJoined(myState === 'joined');
+          if (!cancelled && myState) {
+            setJoined(myState === 'joined');
+            setAmParticipant(true);
+          }
         }
         void refreshJoinedCount();
       } catch (e) {
@@ -715,6 +785,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         await joinSession(sessionId, user.userId);
         if (active) {
           setJoined(true);
+          setAmParticipant(true);
           void refreshJoinedCount();
         }
       } catch {
@@ -727,6 +798,22 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       active = false;
     };
   }, [user, joined, status, sessionId, refreshJoinedCount]);
+
+  // Completed-total fetch (APK v3 item 5): only when the session is
+  // COMPLETED and this viewer may read the full roster (admin or a
+  // participant). Runs when the status flips to completed too, so a
+  // viewer who sat through the end sees the total appear.
+  useEffect(() => {
+    if (status !== 'completed' || !user) return;
+    if (!user.isAdmin && !amParticipant) return;
+    let active = true;
+    void getSessionTotalJoined(sessionId).then((n) => {
+      if (active) setTotalJoined(n);
+    });
+    return () => {
+      active = false;
+    };
+  }, [status, user, amParticipant, sessionId]);
 
   // Viewer-scrubbed-back state (hosted live sessions): the viewer
   // may scrub back over the part already played; while they are
@@ -1035,7 +1122,12 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     };
   }, [itemKey, youtubeDriven, session, durationSeconds, seekToSessionPosition]);
 
-  // ── Hosted playback URL (signed, short-lived, members only) ───────
+  // ── Hosted playback URL (signed, short-lived) ─────────────────────
+  // Minted for EVERY viewer — watching is never sign-in gated
+  // (standing rule, user 30 Nov 2026). The service awaits the auth
+  // restore before minting (the signed-in gate bug, APK v3 item 11);
+  // `user` is also a dep so a sign-in completing on this screen
+  // re-mints with the member token.
   useEffect(() => {
     if (!isHosted || !video) return;
     const videoId = video.id;
@@ -1060,7 +1152,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     return () => {
       active = false;
     };
-  }, [isHosted, video]);
+  }, [isHosted, video, user]);
 
   const handlePlayerReady = useCallback(() => setPlayerReady(true), []);
   const handleTimeUpdate = useCallback((seconds: number) => {
@@ -1078,6 +1170,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       } else {
         await joinSession(sessionId, user.userId);
         setJoined(true);
+        setAmParticipant(true);
       }
       void refreshJoinedCount();
     } catch (e) {
@@ -1190,7 +1283,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             black, centred, max-width playerArea as the real player
             — uncapped, its 16:9 block outgrew wide viewports and
             the label read as floating in a pale void. */}
-        <View style={styles.playerArea}>
+        <View style={[styles.playerArea, { marginTop: insets.top }]}>
           <View style={styles.playerSkeleton}>
             <ActivityIndicator color="#FFFFFF" />
             <Text style={styles.playerSkeletonLabel}>Loading Samagam…</Text>
@@ -1249,33 +1342,28 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     hostedPlayback && video && hostedPlayback.videoId === video.id ? hostedPlayback : null;
   const hostedUrl = hostedForThisVideo?.kind === 'ready' ? hostedForThisVideo.url : null;
   const hostedError = hostedForThisVideo?.kind === 'error' ? hostedForThisVideo.message : null;
-  // Player actions only work when a player is actually mounted: hosted
-  // recordings mint a member-only signed URL, so for a signed-out guest
-  // there is no player to seek/play — "Watch again" / "Sync" would
-  // silently do nothing (hostedRef is null). YouTube embeds play for
-  // everyone, so the gate is the embed's video id there. (Sweep round 4:
-  // a guest saw "Watch again from the start" above the "Sign in to
-  // watch" note; the note below already carries the sign-in message,
-  // so the dead button is hidden instead of retargeted.)
+  // Player actions only work when a player is actually mounted:
+  // until the hosted mint lands there is no player to seek/play, so
+  // "Watch again" / "Sync" would silently do nothing (hostedRef is
+  // null). YouTube embeds mount from the video id directly.
   const canControlPlayer = isHosted ? hostedUrl != null : video?.youtube_video_id != null;
-  // Dual-use fallback (Chat 2 fault 31, 28 Nov 2026): a COMPLETED
-  // hosted session whose recording also lives on YouTube plays the
-  // YouTube copy for a guest — the hosted mint is members-only, and
-  // a dead thumbnail with a sign-in note reads as a trap when the
-  // same recording plays freely elsewhere in the app.
-  const guestYoutubeFallback =
-    isCompleted && isHosted && !user && video?.youtube_video_id != null;
   return (
     <View style={styles.root}>
-      {/* Player area (pinned at top, per reference) */}
-      <View style={styles.playerArea}>
+      {/* Player area (pinned at top, per reference). The marginTop
+          is the status-bar inset (APK v3 item 2, user screenshots
+          30 Nov 2026): this screen has NO header above the player —
+          the back control lives in the sheet below — so without it
+          the player frame sat flush against the status bar on
+          native. Same pattern as WatchScreen's playerWrap. On web
+          insets.top is 0 and the layout is unchanged. */}
+      <View style={[styles.playerArea, { marginTop: insets.top }]}>
         {/* Phase 9: NOTHING of ours overlays the player (same rule as
             Watch, round-3). The back control lives in the sheet's
             header zone below — previously it was a dark circle over
             the player, the third back placement in the app. */}
         <View>
           <View>
-        {showEmbed && isHosted && !guestYoutubeFallback ? (
+        {showEmbed && isHosted ? (
           hostedUrl ? (
             <HostedPlayer
               key={`hosted-${video.id}-${isPlaying ? 'playing' : 'replay'}`}
@@ -1335,16 +1423,18 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           // the session to the host under the same gate this
           // branch renders by.
           <View ref={slotRef} onLayout={measureSlot} style={styles.slotBox}>
-            {thumbnailUrl ? (
+            {settling ? null : thumbnailUrl ? (
               <Image source={{ uri: thumbnailUrl }} style={styles.thumbnail} contentFit="cover" cachePolicy="memory-disk" />
             ) : (
               <View style={[styles.thumbnail, styles.thumbnailEmpty]}>
                 <Image source={require('../../../assets/icon.png')} style={styles.thumbnailFallbackMark} contentFit="contain" />
               </View>
             )}
-            <View style={styles.slotSpinner}>
-              <ActivityIndicator color="#FFFFFF" />
-            </View>
+            {settling ? null : (
+              <View style={styles.slotSpinner}>
+                <ActivityIndicator color="#FFFFFF" />
+              </View>
+            )}
           </View>
         ) : (
           <View style={styles.thumbnailWrap}>
@@ -1391,11 +1481,16 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           first thing under the player and its composer is pinned
           at the screen's bottom edge. Closing returns the sheet. */}
       {chatOpen ? (
-        <View style={styles.chatPanelHost}>
+        <View
+          style={styles.chatPanelHost}
+          ref={chatPanelRef}
+          onLayout={measureChatPanel}
+        >
           <SessionChat
             variant="panel"
             sessionId={sessionId}
             participantCount={presenceCount ?? undefined}
+            keyboardVerticalOffset={chatPanelTopY ?? 0}
             hasJoined={joined}
             onJoinPress={() => void onToggleJoin()}
             onSignInPress={() => {
@@ -1519,11 +1614,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             concept, and while NOW PLAYING it already reads as
             "N watching" in the meta line above. Outside the live
             window the only honest count is the roster: joined. */}
-        {!isPlaying && joinedCount != null ? (
+        {!isPlaying && (isCompleted ? totalJoined : joinedCount) != null ? (
           <View style={styles.countsRow}>
             <View style={styles.countChip}>
               <MaterialIcons name="group" size={15} color={colors.textSecondary} />
-              <Text style={styles.countChipText}>{`${joinedCount} joined`}</Text>
+              <Text style={styles.countChipText}>{`${
+                isCompleted ? totalJoined : joinedCount
+              } joined`}</Text>
             </View>
           </View>
         ) : null}
@@ -1579,7 +1676,32 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             real like counts for its own sessions, and dead icons
             would be theatre. */}
         <View style={styles.channelBand}>
-          {officialChannel ? (
+          {presenterIsAdmin ? (
+            // Admin presenter (item 10): the uploader's real DP when
+            // readable, else the standard initial fallback — never a
+            // channel avatar, and not a tap target (no channel page).
+            <View style={styles.channelPress}>
+              <View style={styles.channelAvatarClip}>
+                {presenterProfile?.avatarUrl ? (
+                  <Image
+                    source={{ uri: presenterProfile.avatarUrl }}
+                    style={styles.channelAvatar}
+                    contentFit="cover"
+                    cachePolicy="memory-disk"
+                  />
+                ) : (
+                  <View style={[styles.channelAvatar, styles.avatarFallback]}>
+                    <Text style={styles.avatarInitial}>A</Text>
+                  </View>
+                )}
+              </View>
+              <View style={styles.channelLines}>
+                <Text style={styles.channelNameText} numberOfLines={1} ellipsizeMode="tail">
+                  {ADMIN_PRESENTER_TITLE}
+                </Text>
+              </View>
+            </View>
+          ) : officialChannel ? (
             <Pressable
               style={({ pressed }) => [styles.channelPress, pressed && styles.pressed]}
               onPress={() => navigation.navigate('Channel', { channelId: officialChannel.channelId })}
@@ -1677,14 +1799,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         ) : null}
         {isCompleted ? (
           <Text style={styles.note}>
-            {/* Round-3 sweep (27 Nov 2026): a signed-out guest on a
-                HOSTED recording sees "Sign in to watch this
-                recording." in the player area, so "watch the full
-                recording above" contradicted it. Hosted playback is
-                members-only; YouTube recordings play for guests. */}
-            {isHosted && !user && !guestYoutubeFallback
-              ? 'This Samagam has ended. Its recording is hosted by the sangat for members, so sign in to watch it here. Samagams that are also on YouTube play above for everyone.'
-              : 'This Samagam has ended. You can watch the full recording above.'}
+            {/* Watching needs no account for anyone (standing rule,
+                user 30 Nov 2026) — hosted recordings included; the
+                old members-only wording here is gone with the gate. */}
+            {'This Samagam has ended. You can watch the full recording above.'}
           </Text>
         ) : null}
         {status === 'cancelled' ? (

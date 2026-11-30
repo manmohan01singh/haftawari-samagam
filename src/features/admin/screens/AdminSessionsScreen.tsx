@@ -1,5 +1,4 @@
 import { useFocusEffect } from '@react-navigation/native';
-import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useMemo, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -35,6 +34,11 @@ import {
 import { shareContent, shareFeedback } from '../../../lib/share';
 import { sessionShareUrl } from '../../../navigation/linking';
 import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
+import {
+  ThumbnailCropSheet,
+  resolveCropSource,
+  type CropSource,
+} from '../components/ThumbnailCropSheet';
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
   AdminButton,
@@ -135,6 +139,20 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
 
   // Create-form state
   const [videoId, setVideoId] = useState<string | null>(null);
+  // Full-form channel pick (APK v3 item 8, user 30 Nov 2026): the
+  // Quick Create picker existed since v82, but this full form's
+  // createSession never passed a channel — same picker, same
+  // 'original' default, wired through createSession's channel args.
+  const [formChannelPick, setFormChannelPick] = useState<string>('original');
+  const pickedFormChannel = (video: Video) =>
+    formChannelPick === 'original'
+      ? { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null }
+      : (() => {
+          const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === formChannelPick);
+          return found
+            ? { channelId: found.youtubeChannelId, channelTitle: found.title }
+            : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
+        })();
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState(todayLocalDate());
   const [startTime, setStartTime] = useState('');
@@ -336,12 +354,14 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
     }
     setCreating(true);
     try {
+      const selectedVideo = publishedVideos.find((v) => v.id === videoId) ?? null;
       const session = await createSession(
         {
           videoId,
           title: title.trim() ? title.trim() : null,
           scheduledStartAt: startIso,
           scheduledEndAt: endIso,
+          ...(selectedVideo ? pickedFormChannel(selectedVideo) : {}),
         },
         ctx.userId,
       );
@@ -461,9 +481,11 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
     }
   };
 
-  // Same pick → compress → data-URI pipeline as AdminVideosScreen /
-  // AdminHostedScreen; the photo is only SAVED (setVideoThumbnail)
-  // when the session is created.
+  // Pick → CROP sheet (APK v3 item 9) → data URI held in quickThumb;
+  // the photo is only SAVED (setVideoThumbnail) when the session is
+  // created (applyQuickEdits). Same flow as AdminVideosScreen /
+  // AdminHostedScreen.
+  const [quickCropSource, setQuickCropSource] = useState<CropSource | null>(null);
   const onQuickPickThumb = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
@@ -476,14 +498,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
     });
     if (result.canceled || !result.assets?.[0]) return;
     try {
-      const manipulated = await ImageManipulator.manipulateAsync(
-        result.assets[0].uri,
-        [{ resize: { width: 640 } }],
-        { compress: 0.72, format: ImageManipulator.SaveFormat.JPEG, base64: true },
-      );
-      if (!manipulated.base64) throw new Error('Could not process that image.');
-      setQuickThumb(`data:image/jpeg;base64,${manipulated.base64}`);
-      setQuickError(null);
+      setQuickCropSource(await resolveCropSource(result.assets[0]));
     } catch (err) {
       setQuickError(friendlyError(err));
     }
@@ -1190,6 +1205,43 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
           accessibilityLabel="YouTube Gurbani"
         />
 
+        <Text style={adminStyles.fieldLabel}>Session channel</Text>
+        <Text style={styles.help}>
+          The session shows under this channel. Default: the channel this recording originally
+          came from. Pick another only if the samagam is being presented by a different channel.
+        </Text>
+        {(() => {
+          const selectedVideo = publishedVideos.find((v) => v.id === videoId) ?? null;
+          return (
+            <>
+              <Pressable
+                style={[styles.channelOption, formChannelPick === 'original' && styles.channelOptionOn]}
+                onPress={() => setFormChannelPick('original')}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: formChannelPick === 'original' }}
+              >
+                <Text style={styles.channelOptionText}>
+                  Original channel{selectedVideo?.channel_title ? ` — ${selectedVideo.channel_title}` : ''}
+                </Text>
+              </Pressable>
+              {APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => (
+                <Pressable
+                  key={c.youtubeChannelId}
+                  style={[
+                    styles.channelOption,
+                    formChannelPick === c.youtubeChannelId && styles.channelOptionOn,
+                  ]}
+                  onPress={() => setFormChannelPick(c.youtubeChannelId)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: formChannelPick === c.youtubeChannelId }}
+                >
+                  <Text style={styles.channelOptionText}>{c.title}</Text>
+                </Pressable>
+              ))}
+            </>
+          );
+        })()}
+
         <Text style={styles.help}>
           Dates are YYYY-MM-DD and times are 24-hour HH:MM, in your device&rsquo;s local time.
         </Text>
@@ -1642,6 +1694,15 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
           );
         })
       )}
+      <ThumbnailCropSheet
+        source={quickCropSource}
+        onCancel={() => setQuickCropSource(null)}
+        onDone={(dataUri) => {
+          setQuickCropSource(null);
+          setQuickThumb(dataUri);
+          setQuickError(null);
+        }}
+      />
     </AdminScroll>
   );
 }

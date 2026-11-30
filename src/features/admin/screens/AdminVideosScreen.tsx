@@ -1,5 +1,4 @@
 import { useFocusEffect } from '@react-navigation/native';
-import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useState, useMemo } from 'react';
 import { FlatList, Image, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -22,6 +21,12 @@ import {
   updateVideoTitle,
 } from '../adminService';
 import { deriveStatus } from '../../sessions/stateMachine';
+import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
+import {
+  ThumbnailCropSheet,
+  resolveCropSource,
+  type CropSource,
+} from '../components/ThumbnailCropSheet';
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
   AdminButton,
@@ -48,6 +53,13 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   const [adding, setAdding] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [categoryPickerFor, setCategoryPickerFor] = useState<string | null>(null);
+  // Go-LIVE channel pick (APK v3 item 8, user 30 Nov 2026): the
+  // Quick Create picker existed since v82, but this screen's Go
+  // LIVE always ran under the recording's original channel. Same
+  // picker, per video: 'original' (default) or a registry channel's
+  // YouTube id, passed to goLiveNow as the channel override.
+  const [liveChannelPickerFor, setLiveChannelPickerFor] = useState<string | null>(null);
+  const [liveChannelByVideo, setLiveChannelByVideo] = useState<Record<string, string>>({});
   // Title edit (user, 29 Nov 2026): the admin renames a recording by
   // hand — this is the title shown under the player and on cards.
   const [editingTitleFor, setEditingTitleFor] = useState<string | null>(null);
@@ -98,8 +110,23 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
     setError(null);
     setNotice(null);
     try {
-      await goLiveNow(video, ctx.userId);
-      setNotice(`LIVE now: "${video.title}" — it is playing as a session from this moment.`);
+      const pick = liveChannelByVideo[video.id] ?? 'original';
+      const pickedChannel =
+        pick !== 'original'
+          ? APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === pick)
+          : undefined;
+      await goLiveNow(
+        video,
+        ctx.userId,
+        pickedChannel
+          ? { channelId: pickedChannel.youtubeChannelId, channelTitle: pickedChannel.title }
+          : null,
+      );
+      setNotice(
+        `LIVE now: "${video.title}" — it is playing as a session from this moment${
+          pickedChannel ? `, presented under ${pickedChannel.title}` : ''
+        }.`,
+      );
       await load();
     } catch (err) {
       setError(friendlyError(err));
@@ -174,11 +201,13 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
     id ? (categories.find((c) => c.id === id)?.name ?? 'Unknown category') : 'No category';
 
   // Custom thumbnail (user request, 29 Nov 2026): any catalogue video
-  // can carry the admin's own photo as its thumbnail — the same
-  // pick → compress → data-URI pipeline the hosted screen uses, saved
-  // through setVideoThumbnail. Cards honour it via listThumbnailUrl /
+  // can carry the admin's own photo as its thumbnail, saved through
+  // setVideoThumbnail. Cards honour it via listThumbnailUrl /
   // isCustomThumbnail; the player's own YouTube overlay is YouTube's
-  // and is not affected.
+  // and is not affected. Since APK v3 item 9 the pick opens the
+  // 16:9 CROP sheet first (crop or full photo); the sheet hands back
+  // the same 640w JPEG data URI the old direct pipeline produced.
+  const [cropFor, setCropFor] = useState<{ video: Video; source: CropSource } | null>(null);
   const pickThumbnailFor = async (video: Video) => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
@@ -191,21 +220,8 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
     });
     if (result.canceled || !result.assets?.[0]) return;
     try {
-      const manipulated = await ImageManipulator.manipulateAsync(
-        result.assets[0].uri,
-        [{ resize: { width: 640 } }],
-        { compress: 0.72, format: ImageManipulator.SaveFormat.JPEG, base64: true },
-      );
-      if (!manipulated.base64) throw new Error('Could not process that image.');
-      const dataUri = `data:image/jpeg;base64,${manipulated.base64}`;
-      await runRowAction(
-        video,
-        async () => {
-          await setVideoThumbnail(video.id, dataUri, ctx.userId);
-          return { ...video, thumbnail_url: dataUri };
-        },
-        `Thumbnail saved — cards for "${video.title}" will show your photo.`,
-      );
+      const source = await resolveCropSource(result.assets[0]);
+      setCropFor({ video, source });
     } catch (err) {
       setError(friendlyError(err));
     }
@@ -268,12 +284,25 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
                   onConfirm={() => void onEndLive(video)}
                 />
               ) : (
-                <AdminButton
-                  title="Go LIVE"
-                  variant="primary"
-                  disabled={busy}
-                  onPress={() => void onGoLive(video)}
-                />
+                <>
+                  <AdminButton
+                    title="Go LIVE"
+                    variant="primary"
+                    disabled={busy}
+                    onPress={() => void onGoLive(video)}
+                  />
+                  <AdminButton
+                    title={
+                      (liveChannelByVideo[video.id] ?? 'original') !== 'original'
+                        ? 'Live channel ✓'
+                        : 'Live channel'
+                    }
+                    disabled={busy}
+                    onPress={() =>
+                      setLiveChannelPickerFor((cur) => (cur === video.id ? null : video.id))
+                    }
+                  />
+                </>
               )}
               {video.publish_state === 'published' ? (
                 <AdminButton
@@ -371,6 +400,37 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
               </View>
             ) : null}
 
+            {liveChannelPickerFor === video.id ? (
+              <View style={styles.picker}>
+                <Text style={styles.pickerLabel}>
+                  Go LIVE under this channel (default: the recording&apos;s original channel):
+                </Text>
+                <View style={styles.pickerOptions}>
+                  {['original', ...APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => c.youtubeChannelId)].map(
+                    (id) => {
+                      const label =
+                        id === 'original'
+                          ? `Original channel${video.channel_title ? ` — ${video.channel_title}` : ''}`
+                          : (APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === id)?.title ?? id);
+                      const selected = (liveChannelByVideo[video.id] ?? 'original') === id;
+                      return (
+                        <AdminButton
+                          key={id}
+                          title={selected ? `✓ ${label}` : label}
+                          variant={selected ? 'primary' : 'secondary'}
+                          disabled={busy}
+                          onPress={() => {
+                            setLiveChannelByVideo((prev) => ({ ...prev, [video.id]: id }));
+                            setLiveChannelPickerFor(null);
+                          }}
+                        />
+                      );
+                    },
+                  )}
+                </View>
+              </View>
+            ) : null}
+
             {categoryPickerFor === video.id ? (
               <View style={styles.picker}>
                 <Text style={styles.pickerLabel}>Set category:</Text>
@@ -408,6 +468,7 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   };
 
   return (
+    <>
     <FlatList
       style={styles.screen}
       contentContainerStyle={styles.screenContent}
@@ -471,6 +532,24 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
         )
       }
     />
+      <ThumbnailCropSheet
+        source={cropFor?.source ?? null}
+        onCancel={() => setCropFor(null)}
+        onDone={(dataUri) => {
+          const target = cropFor;
+          setCropFor(null);
+          if (!target) return;
+          void runRowAction(
+            target.video,
+            async () => {
+              await setVideoThumbnail(target.video.id, dataUri, ctx.userId);
+              return { ...target.video, thumbnail_url: dataUri };
+            },
+            `Thumbnail saved — cards for "${target.video.title}" will show your photo.`,
+          );
+        }}
+      />
+    </>
   );
 }
 

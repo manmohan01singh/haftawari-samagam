@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { branding } from '../../config/branding';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { useAuth } from '../../features/auth/AuthContext';
@@ -43,6 +44,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { clearPasswordRecovery, signOut, user, passwordRecovery } = useAuth();
+  const insets = useSafeAreaInsets();
 
   // Escape hatch (P10 leftover fix): this gate screen previously
   // offered only "Skip for now", which kept the recovery session and
@@ -106,7 +108,7 @@ export function SetNewPasswordScreen({ navigation }: Props) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-        <View style={styles.brand}>
+        <View style={[styles.brand, { paddingTop: insets.top + spacing.xl }]}>
           <View style={styles.playMark}>
             <MaterialIcons name="play-arrow" size={18} color="#FFFFFF" />
           </View>

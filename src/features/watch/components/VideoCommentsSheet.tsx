@@ -57,6 +57,17 @@ export interface VideoCommentsSheetProps {
    */
   variant?: 'sheet' | 'livePanel';
   /**
+   * Window-Y of the livePanel host's top edge (APK v3 item 4):
+   * KeyboardAvoidingView's padding math assumes its frame fills the
+   * window; a panel hosted BELOW the player under-pads by exactly
+   * the host's top offset, leaving the composer under the keyboard.
+   * The host measures itself (measureInWindow) and passes it here.
+   * Applied ONLY to the livePanel variant — the sheet is
+   * Modal-hosted and bottom-anchored, where the offset must stay 0
+   * (v69 geometry lock). Web ignores it (plain-View root there).
+   */
+  keyboardVerticalOffset?: number;
+  /**
    * The video is LIVE: the surface is presented as the broadcast's
    * live chat — header reads "Live chat", not "Sangat comments"
    * (user order, 29 Nov 2026). Presentation only; the data is the
@@ -175,6 +186,7 @@ export function VideoCommentsSheet({
   variant = 'sheet',
   live = false,
   viewerIsAdmin = false,
+  keyboardVerticalOffset = 0,
 }: VideoCommentsSheetProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -721,7 +733,11 @@ export function VideoCommentsSheet({
     return <View style={rootStyle}>{content}</View>;
   }
   return (
-    <KeyboardAvoidingView style={rootStyle} behavior="padding">
+    <KeyboardAvoidingView
+      style={rootStyle}
+      behavior="padding"
+      keyboardVerticalOffset={isPanel ? keyboardVerticalOffset : 0}
+    >
       {content}
     </KeyboardAvoidingView>
   );

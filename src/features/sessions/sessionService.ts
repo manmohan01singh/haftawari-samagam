@@ -157,6 +157,88 @@ export async function getJoinedParticipantCount(sessionId: string): Promise<numb
   return count ?? 0;
 }
 
+/**
+ * TOTAL joined count for a session (APK v3 item 5, user 30 Nov 2026):
+ * every session_participants row for the session, any state — one
+ * row per (session, user) by the join upsert, so this is the number
+ * of distinct SIGNED-IN sangat who opened/joined the session at any
+ * point. It is labelled "N joined" in the UI — never "views":
+ * guests are presence-only and leave no row, so a guest-inclusive
+ * view count does not exist in the data and is never fabricated.
+ *
+ * RLS honesty gate: participants_select lets a caller read the FULL
+ * roster only when they are an admin or a participant of that
+ * session; anyone else's count query silently returns just their own
+ * rows. Callers must therefore only DISPLAY this total when the
+ * viewer is an admin or a participant of the session (see
+ * getMyJoinedSessionIds) — a partial count shown as a total would be
+ * a fabricated number. Returns null on any error so the UI hides the
+ * figure instead of showing a wrong 0. (A count-only security-definer
+ * RPC that would let EVERYONE see true totals is specified as
+ * migration 0017 — not yet applied.)
+ */
+export async function getSessionTotalJoined(sessionId: string): Promise<number | null> {
+  try {
+    const supabase = requireSupabase();
+    const { count, error } = await supabase
+      .from('session_participants')
+      .select('*', { count: 'exact', head: true })
+      .eq('session_id', sessionId);
+    if (error) return null;
+    return count ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Batch version of getSessionTotalJoined for list surfaces: one
+ * query, aggregated client-side. Sessions missing from the map had
+ * no readable rows (or the query failed — fail-soft empty map);
+ * callers apply the same admin/participant display gate.
+ */
+export async function getSessionJoinTotals(sessionIds: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (sessionIds.length === 0) return out;
+  try {
+    const supabase = requireSupabase();
+    const { data, error } = await supabase
+      .from('session_participants')
+      .select('session_id')
+      .in('session_id', sessionIds);
+    if (error || !data) return out;
+    for (const row of data as { session_id: string }[]) {
+      out.set(row.session_id, (out.get(row.session_id) ?? 0) + 1);
+    }
+    return out;
+  } catch {
+    return out;
+  }
+}
+
+/** Which of the given sessions the given user has a participant row
+ *  for — the display gate for join totals on list surfaces. */
+export async function getMyJoinedSessionIds(
+  sessionIds: string[],
+  userId: string,
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (sessionIds.length === 0) return out;
+  try {
+    const supabase = requireSupabase();
+    const { data, error } = await supabase
+      .from('session_participants')
+      .select('session_id')
+      .eq('user_id', userId)
+      .in('session_id', sessionIds);
+    if (error || !data) return out;
+    for (const row of data as { session_id: string }[]) out.add(row.session_id);
+    return out;
+  } catch {
+    return out;
+  }
+}
+
 /** The signed-in user + their profile, or null when signed out. */
 export async function getCurrentSessionUser(): Promise<{
   userId: string;

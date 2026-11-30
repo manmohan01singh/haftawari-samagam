@@ -20,6 +20,7 @@ import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { apiCardData, listThumbnailUrl, supabaseCardData, type CardVideoData } from '../../components/video/cardData';
 import { useAuth } from '../../features/auth';
 import { useOfficialChannel } from '../../features/channel';
+import { isAdminPresenter } from '../../features/channel/presenter';
 import { uploadsPlaylistIdFor, useActiveChannels } from '../../features/channels/channelsService';
 import {
   HOME_CHIPS,
@@ -436,6 +437,8 @@ export function HomeScreen({ navigation }: Props) {
     title: string;
     thumbnailUrl: string | null;
     startAtMs: number;
+    channelTitle: string | null;
+    channelId: string | null;
   } | null>(null);
 
   useEffect(() => {
@@ -445,11 +448,29 @@ export function HomeScreen({ navigation }: Props) {
       try {
         const raw = await AsyncStorage.getItem('haftawari.homeUpcomingSession.v1');
         if (!raw || !active) return;
-        const stored = JSON.parse(raw) as { id: string; title: string; thumbnailUrl: string | null; startAtMs: number };
+        const stored = JSON.parse(raw) as {
+          id: string;
+          title: string;
+          thumbnailUrl: string | null;
+          startAtMs: number;
+          channelTitle?: string | null;
+          channelId?: string | null;
+        };
         // Only a card whose start is still ahead (or just passed)
         // may paint from storage; the live check below replaces it
-        // with the truth either way.
-        if (stored.startAtMs > Date.now() - 60 * 60 * 1000) setUpcomingSession(stored);
+        // with the truth either way. Stored values from before the
+        // channel fields existed normalise to null (official
+        // fallback in the card builder).
+        if (stored.startAtMs > Date.now() - 60 * 60 * 1000) {
+          setUpcomingSession({
+            id: stored.id,
+            title: stored.title,
+            thumbnailUrl: stored.thumbnailUrl,
+            startAtMs: stored.startAtMs,
+            channelTitle: stored.channelTitle ?? null,
+            channelId: stored.channelId ?? null,
+          });
+        }
       } catch {
         // Storage is a paint accelerator, never a dependency.
       }
@@ -523,6 +544,11 @@ export function HomeScreen({ navigation }: Props) {
                 next.video?.thumbnail_url ?? null,
               ),
               startAtMs: Date.parse(next.session.scheduled_start_at),
+              // The upcoming card presents under the session's own
+              // channel (APK v3 item 8/10) — same fields as the live
+              // session cards, not always the official channel.
+              channelTitle: next.session.channel_title ?? next.video?.channel_title ?? null,
+              channelId: next.session.channel_id ?? next.video?.channel_id ?? null,
             }
           : null;
         setUpcomingSession(nextValue);
@@ -919,11 +945,19 @@ export function HomeScreen({ navigation }: Props) {
       durationSeconds: null,
       broadcastState: 'none',
       upcomingSession: true,
-      channelLine: channel?.title ?? 'Bhai Gursharan Singh Ji',
+      channelLine:
+        upcomingSession.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji',
       metaLine: `Starts ${formatSessionStart(upcomingSession.startAtMs)}`,
-      channelAvatarUrl: avatarUrl,
+      // An admin-presented (or other-channel) session shows no
+      // official avatar — the standard initial fallback instead.
+      channelAvatarUrl:
+        !upcomingSession.channelTitle ||
+        !upcomingSession.channelId ||
+        upcomingSession.channelId === OFFICIAL_CHANNEL_ID
+          ? avatarUrl
+          : null,
       youtubeVideoId: null,
-      channelId: channel?.channelId ?? OFFICIAL_CHANNEL_ID,
+      channelId: upcomingSession.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
     };
   }, [upcomingSession, channel, avatarUrl]);
 
@@ -966,6 +1000,9 @@ export function HomeScreen({ navigation }: Props) {
 
   const handleChannelPressItem = useCallback(
     (item: HomeFeedItem) => {
+      // Admin-presented recordings (APK v3 item 10) have no channel
+      // page — the channel tap is a no-op for them.
+      if (item.kind === 'catalogue' && isAdminPresenter(item.video.channel_id)) return;
       navigation.navigate('Channel', {
         channelId:
           item.kind === 'catalogue'
@@ -1146,7 +1183,12 @@ export function HomeScreen({ navigation }: Props) {
                   onPress={() =>
                     navigation.navigate('SessionWatch', { sessionId: card.key.replace('session-', '') })
                   }
-                  onChannelPress={() => navigation.navigate('Channel', { channelId: card.channelId })}
+                  onChannelPress={() => {
+                    // Admin-presented sessions (APK v3 item 10) have
+                    // no channel page — the tap is a no-op for them.
+                    if (isAdminPresenter(card.channelId)) return;
+                    navigation.navigate('Channel', { channelId: card.channelId });
+                  }}
                 />
               ))
             : null}
@@ -1154,9 +1196,10 @@ export function HomeScreen({ navigation }: Props) {
             <FeedCard
               data={upcomingCardData}
               onPress={() => navigation.navigate('SessionWatch', { sessionId: upcomingSession.id })}
-              onChannelPress={() =>
-                navigation.navigate('Channel', { channelId: channel?.channelId ?? OFFICIAL_CHANNEL_ID })
-              }
+              onChannelPress={() => {
+                if (isAdminPresenter(upcomingCardData.channelId)) return;
+                navigation.navigate('Channel', { channelId: upcomingCardData.channelId });
+              }}
             />
           ) : null}
           {/* In grid mode the Sessions strip lives here
@@ -1164,7 +1207,7 @@ export function HomeScreen({ navigation }: Props) {
           {columns > 1 ? feedStrip : null}
         </View>
       ) : undefined,
-    [sessionCardsData, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, channel, presenceKeyHint],
+    [sessionCardsData, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, presenceKeyHint],
   );
 
   const initial = profile?.display_name?.charAt(0)?.toUpperCase() ?? user?.email?.charAt(0)?.toUpperCase() ?? null;
