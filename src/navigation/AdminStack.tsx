@@ -1,6 +1,7 @@
 import React from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import {
+  AdminAddVideoScreen,
   AdminAuditLogsScreen,
   AdminCategoriesScreen,
   AdminChannelsScreen,
@@ -37,6 +38,7 @@ export function AdminStack() {
       }}
     >
       <Stack.Screen name="AdminOverview" component={AdminOverviewScreen} options={{ title: 'Admin' }} />
+      <Stack.Screen name="AdminAddVideo" component={AdminAddVideoScreen} options={{ title: 'Add video' }} />
       <Stack.Screen name="AdminVideos" component={AdminVideosScreen} options={{ title: 'Videos' }} />
       <Stack.Screen name="AdminHosted" component={AdminHostedScreen} options={{ title: 'Hosted videos' }} />
       <Stack.Screen name="AdminChannels" component={AdminChannelsScreen} options={{ title: 'Channels' }} />

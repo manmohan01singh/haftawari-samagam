@@ -1,11 +1,11 @@
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navigation/native';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
+import type { AdminStackParamList } from '../../../navigation/types';
 import type { HostedAsset, Video } from '../../../types/database';
 import {
-  createHostedVideoDraft,
   createSession,
   invokeR2Admin,
   listHostedVideoBundles,
@@ -88,13 +88,10 @@ function displayError(err: unknown): string {
 function HostedContent({ ctx }: { ctx: AdminContext }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const adminStyles = useMemo(() => createAdminStyles(colors), [colors]);
+  const navigation = useNavigation<NavigationProp<AdminStackParamList>>();
   const [bundles, setBundles] = useState<HostedVideoBundle[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [creating, setCreating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -112,28 +109,6 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
     }, [load]),
   );
 
-  const onCreate = async () => {
-    if (!title.trim() || creating) return;
-    setCreating(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const video = await createHostedVideoDraft(
-        { title: title.trim(), description: description.trim() || null },
-        ctx.userId,
-      );
-      setTitle('');
-      setDescription('');
-      setNotice(`Draft created: "${video.title}". Record the authorization, then upload the original file.`);
-      setSelectedId(video.id);
-      await load();
-    } catch (err) {
-      setError(displayError(err));
-    } finally {
-      setCreating(false);
-    }
-  };
-
   const selected = bundles?.find((b) => b.video.id === selectedId) ?? null;
   const allAssets: HostedAsset[] = (bundles ?? []).flatMap((b) => (b.asset ? [b.asset] : []));
 
@@ -143,36 +118,18 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
         <SectionTitle>Hosted recordings (own files)</SectionTitle>
         <Text style={styles.help}>
           Hosted videos are ORIGINAL files supplied by the rights holder — never downloaded from
-          YouTube. A hosted video cannot be published until the rights holder&apos;s permission is
-          recorded below; the database itself enforces that gate. Playback uses short-lived signed
+          YouTube. A hosted video cannot be published until the rights holder&apos;s permission
+          is recorded; the database itself enforces that gate. Playback uses short-lived signed
           URLs that anyone watching can mint — watching is never gated on sign-in.
         </Text>
-        {/* Visible field labels (deepest-audit fix): every other
-            admin form uses fieldLabel; these relied on placeholder
-            text alone, which vanishes the moment you type. */}
-        <Text style={adminStyles.fieldLabel}>Recording title</Text>
-        <TextInput
-          style={styles.input}
-          value={title}
-          onChangeText={setTitle}
-          placeholder="Recording title (as the channel published it)"
-          placeholderTextColor={colors.textSecondary}
-          accessibilityLabel="Recording title (as the channel published it)"
-        />
-        <Text style={adminStyles.fieldLabel}>Description (optional)</Text>
-        <TextInput
-          style={styles.input}
-          value={description}
-          onChangeText={setDescription}
-          placeholder="Description (optional)"
-          placeholderTextColor={colors.textSecondary}
-          accessibilityLabel="Description (optional)"
-        />
+        <Text style={styles.help}>
+          New recordings are added with the one step-by-step flow — it records the permission,
+          uploads the file, and finishes with publish, Go LIVE or schedule:
+        </Text>
         <AdminButton
-          title={creating ? 'Creating…' : 'Create hosted draft'}
+          title="Add video — step by step"
           variant="primary"
-          disabled={creating || !title.trim()}
-          onPress={onCreate}
+          onPress={() => navigation.navigate('AdminAddVideo')}
         />
       </View>
 
@@ -185,7 +142,7 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
       ) : bundles.length === 0 ? (
         <EmptyState
           title="No hosted recordings yet"
-          message="Create a draft above once you have the rights holder's permission and the original file."
+          message="Add the first one with the Add video button above, once you have the rights holder's permission and the original file."
         />
       ) : (
         bundles.map((bundle) => {
@@ -1015,16 +972,6 @@ export function AdminHostedScreen() {
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     box: { gap: spacing.md },
-    input: {
-      borderWidth: 1,
-      borderColor: colors.border,
-      borderRadius: radii.card,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm + 2,
-      ...typography.body,
-      color: colors.text,
-      backgroundColor: colors.surface,
-    },
     help: { ...typography.body, color: colors.textSecondary },
     notice: { ...typography.body, color: colors.success },
     card: {

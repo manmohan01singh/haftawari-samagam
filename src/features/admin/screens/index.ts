@@ -1,4 +1,5 @@
 export { AdminOverviewScreen } from './AdminOverviewScreen';
+export { AdminAddVideoScreen } from './AdminAddVideoScreen';
 export { AdminChannelsScreen } from './AdminChannelsScreen';
 export { AdminVideosScreen } from './AdminVideosScreen';
 export { AdminHostedScreen } from './AdminHostedScreen';
