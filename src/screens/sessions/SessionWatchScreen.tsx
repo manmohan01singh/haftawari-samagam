@@ -38,6 +38,7 @@ import {
   isAdminPresenter,
   type PresenterProfile,
 } from '../../features/channel/presenter';
+import { avatarById } from '../../config/avatars';
 import { formatCount } from '../../lib/format';
 import { SessionStatusBadge } from '../../features/sessions/components/SessionStatusBadge';
 import {
@@ -301,6 +302,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       active = false;
     };
   }, [presenterUserId]);
+  // The presenter's built-in avatar image (item E): when the
+  // presenter has picked one, the band renders IT — the same DP
+  // their app header shows — ahead of the photo URL.
+  const presenterBuiltInSource = avatarById(presenterProfile?.avatarId)?.image ?? null;
   // Presenter channel (viewer fix, 30 Nov 2026): a session
   // presented under a PICKED channel (the session/video rows'
   // channel_id, set by the create / Go-LIVE flows) must show THAT
@@ -1772,12 +1777,24 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             would be theatre. */}
         <View style={styles.channelBand}>
           {presenterIsAdmin ? (
-            // Admin presenter (item 10): the uploader's real DP when
-            // readable, else the standard initial fallback — never a
+            // Admin presenter (item 10): the uploader's in-app DP
+            // when readable — their BUILT-IN AVATAR PICK first
+            // (item E: the same avatar their app header shows,
+            // never the Gmail photo when a pick exists), then the
+            // photo, else the standard initial fallback — never a
             // channel avatar, and not a tap target (no channel page).
             <View style={styles.channelPress}>
               <View style={styles.channelAvatarClip}>
-                {presenterProfile?.avatarUrl ? (
+                {presenterBuiltInSource ? (
+                  <View style={[styles.channelAvatar, styles.avatarBuiltInDisc]}>
+                    <Image
+                      source={presenterBuiltInSource}
+                      style={styles.channelAvatar}
+                      contentFit="cover"
+                      contentPosition="top"
+                    />
+                  </View>
+                ) : presenterProfile?.avatarUrl ? (
                   <Image
                     source={{ uri: presenterProfile.avatarUrl }}
                     style={styles.channelAvatar}
@@ -2096,6 +2113,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     overflow: 'hidden',
   },
   channelAvatar: { width: 40, height: 40 },
+  // Built-in avatar disc (item E): the picked avatars are
+  // transparent busts, not square photos — they sit on the
+  // surface-variant disc, framed from the top (UserAvatar's
+  // builtInDisc treatment, mirrored for this band's clip).
+  avatarBuiltInDisc: { backgroundColor: colors.surfaceVariant },
   avatarFallback: {
     backgroundColor: colors.surfaceVariant,
     alignItems: 'center',

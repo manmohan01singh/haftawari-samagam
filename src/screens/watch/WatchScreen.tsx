@@ -50,6 +50,7 @@ import {
   isAdminPresenter,
   type PresenterProfile,
 } from '../../features/channel/presenter';
+import { avatarById } from '../../config/avatars';
 import { uploadsPlaylistIdFor } from '../../features/channels/channelsService';
 import { getChannelInfoCached, getLiveCached, getUploadsPageCached } from '../../features/channels/channelCache';
 import { usePlaybackStore, type PlaybackItem } from '../../features/playback/playbackStore';
@@ -1569,6 +1570,14 @@ export function WatchScreen({ route, navigation }: Props) {
     const channelAvatar = presenterAdmin
       ? (presenterProfile?.avatarUrl ?? null)
       : (channel?.avatarUrl ?? null);
+    // Admin presenter (item E): the presenter's built-in avatar
+    // pick outranks the photo — the DP here must equal the DP
+    // their app header shows, never the Gmail photo when a pick
+    // exists. Only the presenterAdmin row uses it (a channel's
+    // logo is a photo by definition).
+    const channelBuiltInSource = presenterAdmin
+      ? (avatarById(presenterProfile?.avatarId)?.image ?? null)
+      : null;
     // Screenshot 06 metadata line: "@handle · N likes · ▷ N views ·
     // date · #tag · more" — ONE single line, parts joined only when
     // present. Archive rows belong to the official channel, so its
@@ -1616,7 +1625,16 @@ export function WatchScreen({ route, navigation }: Props) {
               target — there is no channel page for the admin. */}
           {presenterAdmin ? (
             <View style={styles.channelRow}>
-              {channelAvatar ? (
+              {channelBuiltInSource ? (
+                <View style={[styles.channelAvatar, styles.avatarBuiltInDisc]}>
+                  <Image
+                    source={channelBuiltInSource}
+                    style={styles.channelAvatar}
+                    contentFit="cover"
+                    contentPosition="top"
+                  />
+                </View>
+              ) : channelAvatar ? (
                 <Image
                   source={{ uri: channelAvatar }}
                   style={styles.channelAvatar}
@@ -2418,6 +2436,13 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.md,
   },
   channelAvatar: { width: 40, height: 40, borderRadius: 20 },
+  // Built-in avatar disc (item E): transparent busts sit on the
+  // surface-variant disc, framed from the top (UserAvatar's
+  // builtInDisc treatment).
+  avatarBuiltInDisc: {
+    backgroundColor: colors.surfaceVariant,
+    overflow: 'hidden',
+  },
   avatarFallback: {
     backgroundColor: colors.surfaceVariant,
     alignItems: 'center',

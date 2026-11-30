@@ -24,6 +24,7 @@ import {
   ADMIN_PRESENTER_TITLE,
   fetchPresenterProfile,
   isAdminPresenter,
+  type PresenterProfile,
 } from '../../features/channel/presenter';
 import { uploadsPlaylistIdFor, useActiveChannels } from '../../features/channels/channelsService';
 import {
@@ -915,13 +916,16 @@ export function HomeScreen({ navigation }: Props) {
   }, [items]);
 
   // Admin-presented session cards (viewer fix, 30 Nov 2026): the
-  // card avatar is the presenting admin's REAL DP, resolved via
+  // card avatar is the presenting admin's in-app DP, resolved via
   // fetchPresenterProfile (the presenter_avatar RPC first — every
-  // viewer once migration 0018 is applied; otherwise the
+  // viewer once migrations 0018/0019 are applied; otherwise the
   // RLS-limited direct read, and a viewer who may not read it
-  // gets the initial fallback — never a fake photo). Keyed by
-  // user id; a stored null means "asked, nothing readable".
-  const [presenterAvatars, setPresenterAvatars] = useState<Map<string, string | null>>(new Map());
+  // gets the initial fallback — never a fake photo). The whole
+  // profile is cached (item E): the card needs the built-in pick
+  // (avatarId) as well as the photo — the pick is what renders
+  // when one exists. Keyed by user id; a stored null means
+  // "asked, nothing readable".
+  const [presenterAvatars, setPresenterAvatars] = useState<Map<string, PresenterProfile | null>>(new Map());
   const presenterAskedRef = useRef(new Set<string>());
   useEffect(() => {
     const ids = new Set<string>();
@@ -940,7 +944,7 @@ export function HomeScreen({ navigation }: Props) {
       // cache fill — a late landing is harmless.
       void fetchPresenterProfile(id).then((profile) => {
         setPresenterAvatars((prev) =>
-          prev.has(id) ? prev : new Map(prev).set(id, profile?.avatarUrl ?? null),
+          prev.has(id) ? prev : new Map(prev).set(id, profile ?? null),
         );
       });
     }
@@ -987,11 +991,16 @@ export function HomeScreen({ navigation }: Props) {
           // on the live card at all.
           channelAvatarUrl: adminPresented
             ? s.createdBy
-              ? presenterAvatars.get(s.createdBy) ?? null
+              ? presenterAvatars.get(s.createdBy)?.avatarUrl ?? null
               : null
             : s.channelId && s.channelId !== OFFICIAL_CHANNEL_ID
               ? avatarByChannelId.get(s.channelId) ?? null
               : avatarUrl,
+          // The presenter's built-in pick (item E) outranks the
+          // photo on the card, exactly as in the header.
+          channelAvatarBuiltInId: adminPresented && s.createdBy
+            ? presenterAvatars.get(s.createdBy)?.avatarId ?? null
+            : null,
           youtubeVideoId: null,
           channelId: s.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
         };
@@ -1028,11 +1037,14 @@ export function HomeScreen({ navigation }: Props) {
       // presenter.
       channelAvatarUrl: adminPresented
         ? upcomingSession.createdBy
-          ? presenterAvatars.get(upcomingSession.createdBy) ?? null
+          ? presenterAvatars.get(upcomingSession.createdBy)?.avatarUrl ?? null
           : null
         : upcomingSession.channelId && upcomingSession.channelId !== OFFICIAL_CHANNEL_ID
           ? avatarByChannelId.get(upcomingSession.channelId) ?? null
           : avatarUrl,
+      channelAvatarBuiltInId: adminPresented && upcomingSession.createdBy
+        ? presenterAvatars.get(upcomingSession.createdBy)?.avatarId ?? null
+        : null,
       youtubeVideoId: null,
       channelId: upcomingSession.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
     };

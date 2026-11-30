@@ -47,6 +47,11 @@ import {
 } from '../../features/playback/playerBridge';
 import { ownerOf } from '../../features/playback/playerOwnership';
 import { formatClock } from '../../features/library/format';
+import {
+  liveLineNextFloor,
+  liveLineRenderFraction,
+  liveLineSeekFloor,
+} from '../../features/playback/liveLineStability';
 import { persistDockPosition, usePlaybackStore } from '../../features/playback/playbackStore';
 import { planOverlayHide } from '../../features/playback/overlayAutoHide';
 import {
@@ -382,6 +387,30 @@ function SessionLiveOverlay({
     return () => clearInterval(timer);
   }, [startedAt, durationSeconds]);
 
+  // LINE STABILITY (player-system fix item D, 30 Nov 2026): the
+  // raw fraction reportedPosition/liveEdge jittered back and
+  // forth — position reports regress between polls, a stall or
+  // pause freezes the position while the edge advances (the
+  // fraction drains backward), a clock re-sync steps the edge.
+  // The line renders the MONOTONIC fraction from
+  // liveLineStability (see the fill computation below): it never
+  // walks backward within the session, a few seconds of lag
+  // leaves it pinned where it was (at the edge for a viewer who
+  // was at the edge — YouTube's read), and the honest behind
+  // state stays on the ● Live pill + the "N behind" text, which
+  // keep using the RAW position. Deliberate seeks (scrub commit,
+  // ±10 steps) reset this floor to the committed target; the
+  // floor resets per player key. Declared above the seek
+  // handlers that reset it (hooks-compiler declaration order).
+  const [lineFloor, setLineFloor] = useState(0);
+  const [lineFloorKey, setLineFloorKey] = useState(playerKey);
+  if (lineFloorKey !== playerKey) {
+    // Render-phase reset (the pattern this repo's hooks lint
+    // accepts): a new session's line starts from its own floor.
+    setLineFloorKey(playerKey);
+    setLineFloor(0);
+  }
+
   const seekFromTrackX = (locationX: number) => {
     const width = trackWidth.current;
     if (width <= 0 || liveEdge <= 0) return;
@@ -402,6 +431,9 @@ function SessionLiveOverlay({
     const clamped = Math.max(0, Math.min(target, edge));
     onSeek(clamped);
     setLivePos(clamped);
+    // A deliberate scrub is the one legitimate way back: the
+    // line's floor restarts from the committed target.
+    setLineFloor(liveLineSeekFloor(clamped, edge));
   };
   const cancelScrub = () => {
     scrubTargetRef.current = null;
@@ -411,8 +443,10 @@ function SessionLiveOverlay({
   const shownPos = scrubPos ?? livePos;
   const behindSeconds = Math.max(0, Math.floor(liveEdge - shownPos));
   const behind = liveEdge - shownPos > LIVE_BEHIND_THRESHOLD_SECONDS;
-  const fillPct =
-    liveEdge > 0 ? Math.max(0, Math.min(100, (shownPos / liveEdge) * 100)) : 0;
+  const rawFraction = liveEdge > 0 ? shownPos / liveEdge : 0;
+  const nextLineFloor = liveLineNextFloor(lineFloor, rawFraction, scrubbing);
+  if (nextLineFloor !== lineFloor) setLineFloor(nextLineFloor);
+  const fillPct = liveLineRenderFraction(lineFloor, rawFraction, scrubbing) * 100;
 
   // The centre cluster's ±10s steps (the reference layout): back
   // floors at 0, forward caps at the live edge, and both commit
@@ -429,6 +463,7 @@ function SessionLiveOverlay({
     const target = Math.max(0, Math.min(shownPos + deltaSeconds, edge));
     onSeek(target);
     setLivePos(target);
+    setLineFloor(liveLineSeekFloor(target, edge));
     keepAlive();
   };
 
@@ -618,6 +653,14 @@ function SessionLiveOverlay({
                 <Pressable
                   onPress={() => {
                     onGoLive();
+                    // Unstick the line's floor to the true
+                    // fraction: the resync seek lands the player
+                    // at the edge and the reports re-derive the
+                    // (monotonic) line from there — the floor
+                    // must not hold the line short of the edge
+                    // the viewer just asked for, nor fake it
+                    // there before the player arrives.
+                    setLineFloor(Math.max(0, Math.min(1, rawFraction)));
                     keepAlive();
                   }}
                   hitSlop={8}

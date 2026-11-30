@@ -6,6 +6,7 @@ import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColo
 import { formatDuration } from './VideoCard';
 import { ICON_HIT_SLOP } from '../../lib/touch';
 import type { CardVideoData } from './cardData';
+import { avatarById } from '../../config/avatars';
 import { LiveWatchingMetaText } from '../../features/presence/WatchingCount';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { IkOnkarMark } from '../layout/IkOnkarMark';
@@ -123,7 +124,20 @@ export const FeedCard = memo(function FeedCard({
       ) : null}
     </View>
   );
-  const avatar = data.channelAvatarUrl ? (
+  const avatarBuiltIn = avatarById(data.channelAvatarBuiltInId);
+  const avatar = avatarBuiltIn ? (
+    // Presenter's built-in pick (item E): transparent busts sit
+    // on the surface-variant disc, framed from the top — the
+    // UserAvatar built-in treatment.
+    <View style={[styles.avatar, styles.avatarBuiltInDisc]}>
+      <Image
+        source={avatarBuiltIn.image}
+        style={styles.avatar}
+        contentFit="cover"
+        contentPosition="top"
+      />
+    </View>
+  ) : data.channelAvatarUrl ? (
     <Image
       source={{ uri: data.channelAvatarUrl }}
       style={styles.avatar}
@@ -397,6 +411,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   title: { ...typography.cardTitle, color: colors.text },
   row: { flexDirection: 'row', alignItems: 'center', marginTop: 10, gap: spacing.md },
   avatar: { width: 40, height: 40, borderRadius: 20 },
+  avatarBuiltInDisc: { backgroundColor: colors.surfaceVariant, overflow: 'hidden' },
   avatarFallback: {
     backgroundColor: colors.surfaceVariant,
     alignItems: 'center',
