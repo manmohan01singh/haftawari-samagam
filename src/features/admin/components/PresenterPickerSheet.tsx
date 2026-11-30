@@ -4,7 +4,7 @@ import { Image as ExpoImage, type ImageSource } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { Video } from '../../../types/database';
-import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
+import { APP_REGISTRY_CHANNELS, useActiveChannels, type AppChannel } from '../../channels/channelsService';
 import {
   ADMIN_PRESENTER_CHANNEL_ID,
   ADMIN_PRESENTER_TITLE,
@@ -69,10 +69,27 @@ export function presenterPickLabel(pick: string, video: Video | null): string {
   );
 }
 
-/** Pick → avatar URL (admin DP or channel logo); null = letter/icon fallback. */
-export function presenterPickAvatarUrl(pick: string, adminAvatarUrl: string | null): string | null {
+/**
+ * Pick → avatar URL (admin DP or channel logo); null = letter/icon fallback.
+ *
+ * Channel logos come from the RESOLVED channel list (the optional
+ * `channels` argument — fetchActiveChannels output, whose registry
+ * entries carry the real YouTube DP filled in from the API) whenever
+ * the caller has it. The static registry alone is NOT a logo source:
+ * 7 of its 9 entries ship avatarUrl: null by design (only the two
+ * Amritvela entries carry hard-coded URLs), so a surface that reads
+ * the constant directly shows initial letters for the rest — the
+ * missing-DP fault the user screenshotted on 30 Nov 2026.
+ */
+export function presenterPickAvatarUrl(
+  pick: string,
+  adminAvatarUrl: string | null,
+  channels?: AppChannel[],
+): string | null {
   if (pick === PRESENTER_PICK_ADMIN) return adminAvatarUrl;
   if (pick === PRESENTER_PICK_ORIGINAL) return null;
+  const resolved = channels?.find((c) => c.youtubeChannelId === pick)?.avatarUrl;
+  if (resolved) return resolved;
   return APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === pick)?.avatarUrl ?? null;
 }
 
@@ -102,7 +119,11 @@ export function PresenterRow({
 }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const avatarUrl = presenterPickAvatarUrl(pick, adminAvatarUrl);
+  // Resolved channels (registry ∪ DB with API-filled logos) — the
+  // row's channel DP comes from here, never the static registry
+  // alone (see presenterPickAvatarUrl).
+  const { channels } = useActiveChannels();
+  const avatarUrl = presenterPickAvatarUrl(pick, adminAvatarUrl, channels);
   const showBuiltIn = pick === PRESENTER_PICK_ADMIN && adminBuiltInSource != null;
   const text = presenterPickLabel(pick, video);
   return (
@@ -166,6 +187,20 @@ export function PresenterPickerSheet({
 }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // The option list stays the frozen registry 9 (pick semantics —
+  // resolvePresenterPick resolves ids against the registry), but
+  // each option's LOGO is overlaid from the resolved channel list:
+  // the registry constant itself carries avatarUrl: null for 7 of
+  // the 9, which is exactly why this sheet showed initial letters
+  // for every channel except the two Amritvela entries (user
+  // screenshot, 30 Nov 2026). The resolved list is module-cached
+  // and deduped, so opening the sheet costs no extra API call.
+  const { channels } = useActiveChannels();
+  const resolvedAvatarById = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const c of channels) map.set(c.youtubeChannelId, c.avatarUrl);
+    return map;
+  }, [channels]);
   const choose = (pick: string) => {
     onPick(pick);
     onClose();
@@ -204,7 +239,7 @@ export function PresenterPickerSheet({
             {APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => (
               <OptionCard
                 key={c.youtubeChannelId}
-                avatarUrl={c.avatarUrl}
+                avatarUrl={resolvedAvatarById.get(c.youtubeChannelId) ?? c.avatarUrl}
                 avatarLetter={c.title.charAt(0)}
                 title={c.title}
                 sub={c.handle ?? undefined}

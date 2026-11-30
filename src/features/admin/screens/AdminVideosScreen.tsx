@@ -34,7 +34,7 @@ import {
   updateVideoTitle,
 } from '../adminService';
 import { deriveStatus } from '../../sessions/stateMachine';
-import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
+import { APP_REGISTRY_CHANNELS, useActiveChannels } from '../../channels/channelsService';
 import {
   ADMIN_PRESENTER_CHANNEL_ID,
   ADMIN_PRESENTER_TITLE,
@@ -90,6 +90,14 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   const styles = useMemo(() => createStyles(colors), [colors]);
   const adminStyles = useMemo(() => createAdminStyles(colors), [colors]);
   const navigation = useNavigation<NavigationProp<AdminStackParamList>>();
+  // Resolved channel logos for the rows' presenter lines — the
+  // static registry carries avatarUrl: null for 7 of 9 channels.
+  const { channels: resolvedChannels } = useActiveChannels();
+  const resolvedAvatarById = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const c of resolvedChannels) map.set(c.youtubeChannelId, c.avatarUrl);
+    return map;
+  }, [resolvedChannels]);
   const [videos, setVideos] = useState<Video[] | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -502,7 +510,7 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
       if (reg) {
         return {
           name: video.channel_title ?? reg.title,
-          avatarUrl: reg.avatarUrl,
+          avatarUrl: resolvedAvatarById.get(video.channel_id) ?? reg.avatarUrl,
           letter: reg.title.charAt(0),
         };
       }
