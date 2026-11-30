@@ -136,6 +136,32 @@ export async function recordWatchHistory(
   if (error) throw new Error(error.message);
 }
 
+/**
+ * Update ONLY the resume position of an existing history row
+ * (SW v109, catalogue #53). recordWatchHistory above writes the
+ * row with position 0 — its comment predates the persistent
+ * player: PlaybackHost's players DO report real positions now,
+ * and the host writes them here while playback runs, so History
+ * cards can show the progress bar + "Left at m:ss" the library UI
+ * already renders from last_position_seconds. Update-only: a
+ * position write never creates a row (the 5 s history gate owns
+ * creation) and never touches watched_at (re-stamping on every
+ * tick would keep re-ordering History mid-watch).
+ */
+export async function updateWatchHistoryPosition(
+  userId: string,
+  videoId: string,
+  positionSeconds: number,
+): Promise<void> {
+  const client = requireSupabase();
+  const { error } = await client
+    .from('watch_history')
+    .update({ last_position_seconds: positionSeconds })
+    .eq('user_id', userId)
+    .eq('video_id', videoId);
+  if (error) throw new Error(error.message);
+}
+
 export interface HistoryItem {
   entry: WatchHistoryEntry;
   video: Video;

@@ -591,6 +591,18 @@ export function LibraryScreen({ navigation }: Props) {
                       ) : (
                         <View style={[styles.historyThumb, styles.thumbEmpty, historyAspect.heightStyle]} />
                       )}
+                      {/* SW v109 (#53): the same resume bar the
+                          account cards show, from the device-local
+                          entry's stored position (position writer)
+                          — absent until a real position exists. */}
+                      {(() => {
+                        const ratio = resumeRatio(item.lastPositionSeconds ?? 0, item.durationSeconds);
+                        return ratio != null ? (
+                          <View style={styles.progressTrack}>
+                            <View style={[styles.progressFill, { width: `${Math.round(ratio * 100)}%` }]} />
+                          </View>
+                        ) : null;
+                      })()}
                     </View>
                   </Pressable>
                   <View style={styles.historyTitleRow}>

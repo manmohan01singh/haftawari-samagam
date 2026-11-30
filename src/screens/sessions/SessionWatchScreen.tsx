@@ -28,12 +28,11 @@ import { sessionShareUrl } from '../../navigation/linking';
 import { goBackOrTab } from '../../navigation/safeBack';
 import { StackHeader, BackButton } from '../../components/layout/StackHeader';
 import { ChatPreviewCard, SessionChat } from '../../features/chat/components';
+import { useWatchingCount } from '../../features/presence/useWatchingCount';
 import {
-  joinPresence,
-  leavePresence,
-  type PresenceHandle,
-} from '../../features/presence/presenceService';
-import { getGuestPresenceId } from '../../features/presence/presenceIdentity';
+  markSessionRosterJoined,
+  markSessionRosterLeft,
+} from '../../features/sessions/sessionRoster';
 import { useOfficialChannel } from '../../features/channel';
 import { getChannelInfoCached } from '../../features/channels/channelCache';
 import { OFFICIAL_CHANNEL_ID, type YouTubeChannelInfo } from '../../lib/youtube';
@@ -221,7 +220,6 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // that channel (the presenter resolution beside the presenter
   // profile below); this hook remains the no-pick fallback.
   const officialChannel = useOfficialChannel();
-  const [presenceCount, setPresenceCount] = useState<number | null>(null);
   const [playerReady, setPlayerReady] = useState(false);
   // Join gate (live-join repair, 29 Nov 2026): the embed's ONLY
   // reliable start position is the ?start= baked into its src at
@@ -360,7 +358,6 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   const controlRef = useRef<ReturnType<typeof sessionControlOf> | null>(null);
   // Which session the one-time initial join sync (below) has run for.
   const initialSyncForRef = useRef<string | null>(null);
-  const presenceChannelRef = useRef<PresenceHandle | null>(null);
 
   const session = item?.session ?? null;
   const video = item?.video ?? null;
@@ -499,6 +496,22 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // its own: the session is still NOW PLAYING (its broadcast window
   // is honestly extended by the pause), only the recording is held.
   const sessionPaused = status === 'now_playing' && isControlPaused(control);
+
+  // SW v109 (presence ownership): this screen no longer JOINS
+  // presence. PlaybackHost owns the join for as long as the item
+  // plays — full screen OR docked — so the viewer can no longer
+  // fall out of the watching count the moment they dock into the
+  // mini player (the TV-test catalogue's proven root cause: the
+  // join lived in this screen's effect and its unmount cleanup
+  // left the room exactly when the mini started playing). The
+  // screen only OBSERVES the room for its "N watching" line and
+  // the chat headers, and only while the session is live — a
+  // completed session has no live room (its total is the roster's
+  // "N joined", a different number by design).
+  const presenceCount = useWatchingCount(
+    status === 'now_playing' ? sessionId : null,
+    user?.userId ?? null,
+  );
 
   // ── Dock on leave (user fault report, 29 Nov 2026: "Sessions da
   // mini player v nhi a") ────────────────────────────────────────
@@ -802,19 +815,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     st.updateItem({ sessionDurationSeconds: durationSeconds });
   }, [itemKey, sessionId, durationSeconds]);
 
-  // Keep the held item's watching count current for the host
-  // overlay's top-left eye chip (live-controls redesign v2): the
-  // REAL presence count, patched the same no-epoch way as the
-  // duration above — the chip renders only while this is a
-  // number, so an unknown count shows the LIVE badge alone and
-  // never an invented figure.
-  useEffect(() => {
-    if (!itemKey) return;
-    const st = usePlaybackStore.getState();
-    if (st.item?.key !== itemKey || st.item?.sessionId !== sessionId) return;
-    if ((st.item.sessionWatchingCount ?? null) === presenceCount) return;
-    st.updateItem({ sessionWatchingCount: presenceCount });
-  }, [itemKey, sessionId, presenceCount]);
+  // (The host overlay's eye-chip count is no longer patched from
+  // here — since SW v109 PlaybackHost owns the presence join and
+  // publishes the count into the item itself; see the presence
+  // ownership note beside the status derivation above.)
 
   // Slot measurement (mirrors WatchScreen): the host positions
   // its player exactly over this screen's player box.
@@ -939,6 +943,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           if (!cancelled && myState) {
             setJoined(myState === 'joined');
             setAmParticipant(true);
+            // SW v109: a row already joined is this client's live
+            // roster membership — mark it so PlaybackHost keeps the
+            // heartbeat (and the eventual leave) if the viewer docks.
+            if (myState === 'joined') markSessionRosterJoined(sessionId);
           }
         }
         void refreshJoinedCount();
@@ -966,50 +974,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     };
   }, [sessionId, refreshJoinedCount]);
 
-  // ── Presence: REAL count of EVERYONE in this session room ──────
-  // Deps are the stable userId/displayName, NOT the user object
-  // (perf3): AuthContext rebuilds that object on profile sync/retry,
-  // and depending on it tore down + re-created the realtime channel
-  // (websocket churn + count flicker) on every rebuild.
-  // Guests count too (user, 28 Nov 2026): opening the Samagam is
-  // what puts you in the watching count — nobody should have to tap
-  // Join first. A guest tracks under an ephemeral per-visit id; a
-  // member under their real user id (the effect re-runs and swaps
-  // the key if they sign in mid-visit, so the count never doubles).
-  const presenceUserId = user?.userId;
-  const presenceDisplayName = user?.displayName;
-  // SW v108: the guest id is the SHARED app-level identity
-  // (presenceIdentity), not a screen-private mint — PlaybackHost
-  // joins under the same key while the session is docked, so the
-  // viewer stays ONE entry in the count across dock/expand.
-  const [guestPresenceId] = useState(getGuestPresenceId);
-  useEffect(() => {
-    // A finished or cancelled session has no live room (N8): do
-    // not join presence for it at all — the viewer themselves
-    // would otherwise become a phantom "1 here now" on a recording
-    // that ended hours ago. Status is null until the session
-    // loads; the effect re-runs when it resolves.
-    if (status === 'completed' || status === 'cancelled') {
-      // Via a promise callback, matching the codebase's
-      // no-sync-setState-in-effect pattern.
-      void Promise.resolve().then(() => setPresenceCount(null));
-      return;
-    }
-    const handle = joinPresence(
-      sessionId,
-      {
-        userId: presenceUserId ?? guestPresenceId,
-        displayName: presenceDisplayName ?? '',
-        onlineAt: new Date().toISOString(),
-      },
-      (snapshot) => setPresenceCount(snapshot.participantCount),
-    );
-    presenceChannelRef.current = handle;
-    return () => {
-      presenceChannelRef.current = null;
-      void leavePresence(handle);
-    };
-  }, [sessionId, presenceUserId, presenceDisplayName, guestPresenceId, status]);
+  // ── Presence ────────────────────────────────────────────────────
+  // SW v109: the JOIN is owned by PlaybackHost now (see the note
+  // beside the status derivation) — this screen only observes via
+  // useWatchingCount. Guests still count: the host tracks a guest
+  // under the shared presenceIdentity id, a member under their
+  // real user id, and presenceService's per-key settle keeps
+  // screen-observation + host-join at ONE viewer per person.
 
   // ── Keep my participant row fresh while joined ──────────────────────
   useEffect(() => {
@@ -1039,6 +1010,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         if (active) {
           setJoined(true);
           setAmParticipant(true);
+          markSessionRosterJoined(sessionId);
           void refreshJoinedCount();
         }
       } catch {
@@ -1452,10 +1424,12 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       if (joined) {
         await leaveSession(sessionId, user.userId);
         setJoined(false);
+        markSessionRosterLeft(sessionId);
       } else {
         await joinSession(sessionId, user.userId);
         setJoined(true);
         setAmParticipant(true);
+        markSessionRosterJoined(sessionId);
       }
       void refreshJoinedCount();
     } catch (e) {
@@ -1503,7 +1477,15 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     setChatOpen(true);
   }
 
-  // Leave the participants roster on unmount if still joined.
+  // Leave the participants roster on unmount if still joined —
+  // UNLESS the player still holds this session (SW v109): an
+  // unmount here is almost always a dock into the mini player or
+  // a hand-off, and the viewer is still watching. Leaving at that
+  // moment was the roster half of the dock-drop (the alive joined
+  // count fell while the mini played). While the store holds the
+  // item, PlaybackHost owns the roster heartbeat and the eventual
+  // leave (sessionRoster markers); the row is left for real only
+  // when nothing plays the session anymore.
   const joinedRef = useRef(joined);
   const userRef = useRef(user);
   useEffect(() => {
@@ -1512,9 +1494,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   }, [joined, user]);
   useEffect(() => {
     return () => {
-      if (joinedRef.current && userRef.current) {
-        void leaveSession(sessionId, userRef.current.userId).catch(() => undefined);
-      }
+      if (!joinedRef.current || !userRef.current) return;
+      if (usePlaybackStore.getState().item?.sessionId === sessionId) return;
+      markSessionRosterLeft(sessionId);
+      void leaveSession(sessionId, userRef.current.userId).catch(() => undefined);
     };
   }, [sessionId]);
 
@@ -1539,11 +1522,12 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onPageHide = () => {
-      if (presenceChannelRef.current) {
-        void leavePresence(presenceChannelRef.current).catch(() => undefined);
-        presenceChannelRef.current = null;
-      }
+      // Presence needs no explicit leave here any more (SW v109):
+      // the host owns the join, and presenceService's own lifecycle
+      // untracks on pagehide. The ROSTER row is still left for real
+      // — the page itself is going away, docked or not.
       if (joinedRef.current && userRef.current) {
+        markSessionRosterLeft(sessionId);
         void leaveSession(sessionId, userRef.current.userId).catch(() => undefined);
       }
     };
@@ -2214,9 +2198,21 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: spacing.lg,
     paddingHorizontal: spacing.lg,
   },
-  wideMain: { flex: 1, minWidth: 0 },
+  // SW v109 (#30): the main column is capped at the width it has
+  // when the chat rail is OPEN (row 1720 − row padding 32 − rail
+  // 380 − gap 16 = 1292). The rail seeds open only for a LIVE
+  // session, so a completed replay used to take the whole row —
+  // the catalogue measured its stage at ~1570×800 against the
+  // live path's ~1292×727 on the same TV. With the cap, live and
+  // completed share one geometry; the rail's zone simply stays
+  // empty when the rail is closed, as on YouTube's watch page.
+  wideMain: { flex: 1, minWidth: 0, maxWidth: 1292 },
   wideRail: { width: 380, flexShrink: 0 },
-  playerAreaWide: { maxWidth: 1600 },
+  // 1292 to match wideMain's cap: inside the loaded layout the
+  // area is bounded by the column anyway; the loading skeleton
+  // renders this area at root level, where the same cap keeps
+  // the skeleton in the loaded geometry (no jump on load).
+  playerAreaWide: { maxWidth: 1292 },
   playerSkeleton: {
     width: '100%',
     aspectRatio: layout.thumbnailAspectRatio,

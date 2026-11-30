@@ -31,6 +31,16 @@ export interface LocalHistoryEntry {
   title: string;
   thumbnailUrl: string | null;
   durationSeconds: number | null;
+  /** Where playback had reached when the position writer last
+   *  ticked (SW v109, catalogue #53) — the History row's progress
+   *  bar and "Left at m:ss" read it. Absent on entries recorded
+   *  before this field existed, and on entries whose playback
+   *  never reported a position; the UI then shows no bar rather
+   *  than an invented one. A fresh viewing re-records the entry
+   *  without it (recordLocalWatch replaces the entry), so a
+   *  re-watch starts its progress over — the position is always
+   *  the CURRENT viewing's, never a stale one. */
+  lastPositionSeconds?: number | null;
   watchedAt: string; // ISO 8601
 }
 
@@ -100,6 +110,33 @@ export async function recordLocalWatch(entry: Omit<LocalHistoryEntry, 'watchedAt
 
 export async function fetchLocalHistory(): Promise<LocalHistoryEntry[]> {
   return readAll();
+}
+
+/**
+ * Record the live playback position (and, once known, the real
+ * duration) onto an EXISTING local entry (SW v109, #53).
+ * PlaybackHost's position writer calls this every 5 s while a
+ * recording plays. Update-only: it never creates an entry (the
+ * 5 s history gate in the host owns creation) and never touches
+ * watchedAt — re-stamping on every tick would keep re-ordering
+ * History while the user is still watching. No-ops when the
+ * entry is absent or nothing changed.
+ */
+export async function updateLocalWatchProgress(
+  youtubeVideoId: string,
+  positionSeconds: number,
+  durationSeconds?: number | null,
+): Promise<void> {
+  const entries = await readAll();
+  const idx = entries.findIndex((e) => e.youtubeVideoId === youtubeVideoId);
+  if (idx < 0) return;
+  const entry = entries[idx];
+  const nextDuration = durationSeconds ?? entry.durationSeconds;
+  if (entry.lastPositionSeconds === positionSeconds && entry.durationSeconds === nextDuration) {
+    return;
+  }
+  entries[idx] = { ...entry, lastPositionSeconds: positionSeconds, durationSeconds: nextDuration };
+  await writeAll(entries);
 }
 
 /** Resolves true when the removal was actually persisted. */

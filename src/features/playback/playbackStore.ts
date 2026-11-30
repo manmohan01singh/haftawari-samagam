@@ -327,6 +327,17 @@ interface PlaybackState {
    */
   dockVisible: boolean;
   setDockVisible: (visible: boolean) => void;
+  /**
+   * True while the current mini item is the PERSISTED dock
+   * restored at app launch (SW v109, catalogue #2): the dock
+   * simply being there on first load read as a bug — nothing
+   * said it was yesterday's listening, resumed. The mini chrome
+   * prefixes its channel line with "Resumed ·" while this is
+   * set. Cleared by any deliberate open/expand/close; a minimize
+   * of the same viewing keeps it (it is still the same resumed
+   * dock, just re-docked).
+   */
+  dockRestored: boolean;
   open: (item: PlaybackItem) => void;
   minimize: () => void;
   expand: () => void;
@@ -374,6 +385,7 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
   setRescuePosition: (rescuePosition) => set({ rescuePosition }),
   dockVisible: false,
   setDockVisible: (dockVisible) => set({ dockVisible }),
+  dockRestored: restoredDock != null,
   open: (item) =>
     set((s) => {
       const same = s.item?.key === item.key && s.mode !== 'closed';
@@ -402,6 +414,9 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
         // its meta back until the host covers the slot. A new
         // item clears any stale settle.
         expandKey: same && s.mode === 'mini' ? item.key : same ? s.expandKey : null,
+        // Any deliberate open ends the "restored dock" labelling:
+        // from here the viewer chose what is on screen.
+        dockRestored: false,
       };
     }),
   minimize: () =>
@@ -413,7 +428,11 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
   expand: () =>
     set((s) =>
       s.item
-        ? { mode: 'full', expandKey: s.mode === 'mini' ? s.item.key : s.expandKey }
+        ? {
+            mode: 'full',
+            expandKey: s.mode === 'mini' ? s.item.key : s.expandKey,
+            dockRestored: false,
+          }
         : s,
     ),
   close: () =>
@@ -425,7 +444,7 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
       const ownerByKey = s.item
         ? releaseOwnershipPure(s.ownerByKey, s.item.key, 'host')
         : s.ownerByKey;
-      return { item: null, mode: 'closed', playing: false, slotRect: null, coveredKey: null, ownerByKey, rescuePosition: null, expandKey: null };
+      return { item: null, mode: 'closed', playing: false, slotRect: null, coveredKey: null, ownerByKey, rescuePosition: null, expandKey: null, dockRestored: false };
     }),
   setPlaying: (playing) => set({ playing }),
   setSlotRect: (slotRect) => set({ slotRect }),
@@ -455,6 +474,7 @@ if (Platform.OS !== 'web' && !restoredDock) {
         mode: 'mini',
         playing: false,
         rescuePosition: { key: dock.item.key, seconds: dock.seconds ?? 0 },
+        dockRestored: true,
       });
     })
     .catch(() => undefined);

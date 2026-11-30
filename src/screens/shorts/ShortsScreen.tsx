@@ -771,15 +771,22 @@ export function ShortsScreen({ navigation }: Props) {
             </View>
           ) : null}
           {isActive && !soundOn && playingIndex === index ? (
-            <Pressable
-              style={styles.soundPill}
-              onPress={unlockSound}
-              accessibilityRole="button"
-              accessibilityLabel="Tap for sound"
-            >
-              <MaterialIcons name="volume-off" size={16} color="#FFFFFF" />
-              <Text style={styles.soundPillText}>Tap for sound</Text>
-            </Pressable>
+            // SW v109 (#34): the pill is centred at the top. At
+            // top-left it sat on the embed's OWN top-left header
+            // furniture (avatar/title inside the iframe) — two
+            // layers of chrome stacked on the same corner. The
+            // centre-top is the one band the embed leaves empty.
+            <View style={styles.soundPillWrap} pointerEvents="box-none">
+              <Pressable
+                style={styles.soundPill}
+                onPress={unlockSound}
+                accessibilityRole="button"
+                accessibilityLabel="Tap for sound"
+              >
+                <MaterialIcons name="volume-off" size={16} color="#FFFFFF" />
+                <Text style={styles.soundPillText}>Tap for sound</Text>
+              </Pressable>
+            </View>
           ) : null}
           {isActive && userPaused ? (
             <View style={styles.pausedGlyph} pointerEvents="none">
@@ -991,10 +998,14 @@ const createStyles = (colors: ThemeColors) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    soundPill: {
+    soundPillWrap: {
       position: 'absolute',
       top: 12,
-      left: 12,
+      left: 0,
+      right: 0,
+      alignItems: 'center',
+    },
+    soundPill: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
@@ -1019,7 +1030,13 @@ const createStyles = (colors: ThemeColors) =>
       // dock when present) — the old nav-height padding dated from
       // the full-bleed stage and floated the title block far above
       // the player's own progress bar (fix round 5, N-6).
-      paddingBottom: spacing.xl,
+      // SW v109 (#34): 48, not spacing.xl — the embed paints its
+      // own bottom chrome band inside the iframe (the "0:00/0:50"
+      // readout and its progress line), and at spacing.xl the
+      // app's channel/title text sat IN that band. 48 lifts the
+      // app's whole text stack clear of the embed's band; the
+      // app's own 3px progress bar stays at the very edge below.
+      paddingBottom: 48,
       gap: spacing.md,
     },
     metaBlock: { flex: 1, minWidth: 0 },

@@ -14,7 +14,7 @@ import {
   mergeLocalHistoryEntries,
   removeHistoryEntry,
 } from '../../features/library/libraryService';
-import { formatClock, formatDateLine } from '../../features/library/format';
+import { formatClock, formatDateLine, resumeRatio } from '../../features/library/format';
 import {
   clearLocalHistory,
   removeLocalHistoryEntry,
@@ -265,7 +265,13 @@ export function HistoryScreen({ navigation }: Props) {
   /** One device-local row — same geometry in the signed-out list and
    * in the signed-in "On this device" section. */
   const renderLocalRow = useCallback(
-    (item: LocalHistoryEntry) => (
+    (item: LocalHistoryEntry) => {
+      // SW v109 (#53): resume display for device-local rows —
+      // the real stored position (position writer) against the
+      // real duration; either missing → no bar, no "Left at",
+      // never an invented place.
+      const ratio = resumeRatio(item.lastPositionSeconds ?? 0, item.durationSeconds);
+      return (
       <SwipeableRow
         key={item.youtubeVideoId}
         onRemove={() => void removeLocal(item)}
@@ -301,6 +307,11 @@ export function HistoryScreen({ navigation }: Props) {
                 <Text style={styles.durationText}>{formatClock(item.durationSeconds)}</Text>
               </View>
             ) : null}
+            {ratio != null ? (
+              <View style={styles.progressTrack} pointerEvents="none">
+                <View style={[styles.progressFill, { width: `${Math.round(ratio * 100)}%` }]} />
+              </View>
+            ) : null}
           </View>
           <View style={styles.localLines}>
             <Text style={styles.localTitle} numberOfLines={2}>
@@ -314,6 +325,9 @@ export function HistoryScreen({ navigation }: Props) {
               </Text>
             ) : null}
             <Text style={styles.localMeta} numberOfLines={1}>
+              {item.lastPositionSeconds != null && item.lastPositionSeconds > 0
+                ? `Left at ${formatClock(item.lastPositionSeconds)} · `
+                : ''}
               Watched {formatDateLine(item.watchedAt)} · On this device
             </Text>
           </View>
@@ -328,7 +342,8 @@ export function HistoryScreen({ navigation }: Props) {
           </Pressable>
         </Pressable>
       </SwipeableRow>
-    ),
+      );
+    },
     [navigation, removeLocal, colors, styles, thumbAspect],
   );
 
@@ -530,6 +545,16 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   localBannerAction: { fontSize: 14, fontWeight: '700', color: colors.text },
   localRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md, paddingVertical: spacing.sm },
   localThumbWrap: { width: '40%', maxWidth: 168, position: 'relative' },
+  // Resume progress (SW v109) — same geometry as VideoListRow's.
+  progressTrack: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 3,
+    backgroundColor: 'rgba(255,255,255,0.4)',
+  },
+  progressFill: { height: '100%', backgroundColor: colors.accent },
   // surfaceVariant, not black (deepest-audit fix): a black
   // placeholder read as a broken video while loading; every other
   // thumbnail placeholder in the app uses the neutral surface.

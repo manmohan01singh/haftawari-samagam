@@ -209,6 +209,59 @@ function toVideoMetadata(item: VideosListItem): YouTubeVideoMetadata {
 const VIDEO_PARTS = 'snippet,contentDetails,statistics,liveStreamingDetails';
 
 /**
+ * Shared metadata cache (SW v109, TV-test catalogue #12/#41/#45/#F).
+ *
+ * Before v109 every surface kept its OWN copy of a video's numbers:
+ * Home's live/stats maps, Watch's fresh fetch, Subscriptions' and
+ * Channel's uploads pages each called videos.list at a different
+ * moment, so the SAME live stream showed different watching/view
+ * counts on different pages in the same minute (and every repeat
+ * open paid a fresh network round-trip — the 2–15 s skeleton stalls
+ * of #13/#24/#48). Now both fetch funnels below read and write ONE
+ * module-level cache, and the uploads/live fetchers already route
+ * through fetchVideosMetadata, so every surface shares one
+ * freshness base:
+ *  - a broadcast live right now is trusted for 25 s (Home's live
+ *    refresh tick is 30 s, so the tick always re-fetches and every
+ *    page reading in between agrees with it);
+ *  - anything else is trusted for 5 minutes (view counts move
+ *    slowly; repeat opens inside the window are instant).
+ * The cache holds at most 300 entries, evicting the oldest first.
+ * Admin validation (validateVideoUrlOrId) BYPASSES the read side —
+ * a validation must be a real API answer, never a cached one.
+ */
+const META_CACHE_TTL_LIVE_MS = 25_000;
+const META_CACHE_TTL_RECORDED_MS = 5 * 60_000;
+const META_CACHE_MAX_ENTRIES = 300;
+const metadataCache = new Map<string, { meta: YouTubeVideoMetadata; fetchedAt: number }>();
+
+function freshCachedMetadata(youtubeVideoId: string): YouTubeVideoMetadata | null {
+  const hit = metadataCache.get(youtubeVideoId);
+  if (!hit) return null;
+  const ttl =
+    hit.meta.liveBroadcastContent === 'live' ? META_CACHE_TTL_LIVE_MS : META_CACHE_TTL_RECORDED_MS;
+  if (Date.now() - hit.fetchedAt >= ttl) return null;
+  return hit.meta;
+}
+
+/** Seed/refresh the shared cache with metadata obtained elsewhere. */
+export function noteVideosMetadata(metas: YouTubeVideoMetadata[]): void {
+  if (metas.length === 0) return;
+  const now = Date.now();
+  for (const meta of metas) {
+    // Delete-then-set keeps Map iteration order = insertion order,
+    // so the eviction below really drops the OLDEST entry.
+    metadataCache.delete(meta.youtubeVideoId);
+    metadataCache.set(meta.youtubeVideoId, { meta, fetchedAt: now });
+  }
+  while (metadataCache.size > META_CACHE_MAX_ENTRIES) {
+    const oldest = metadataCache.keys().next().value;
+    if (oldest === undefined) break;
+    metadataCache.delete(oldest);
+  }
+}
+
+/**
  * Fetch metadata for one video. Returns null when the API reports no such
  * video (invalid / private / deleted) — callers must treat that as a
  * validation failure, not substitute placeholder data.
@@ -216,13 +269,20 @@ const VIDEO_PARTS = 'snippet,contentDetails,statistics,liveStreamingDetails';
 export async function fetchVideoMetadata(
   youtubeVideoId: string,
   fetchImpl: typeof fetch = fetch,
+  options?: { bypassCache?: boolean },
 ): Promise<YouTubeVideoMetadata | null> {
+  if (!options?.bypassCache) {
+    const cached = freshCachedMetadata(youtubeVideoId);
+    if (cached) return cached;
+  }
   const data = await apiGet<VideosListResponse>(
     `videos?part=${VIDEO_PARTS}&id=${encodeURIComponent(youtubeVideoId)}`,
     fetchImpl,
   );
   const item = data.items?.[0];
-  return item ? toVideoMetadata(item) : null;
+  const meta = item ? toVideoMetadata(item) : null;
+  if (meta) noteVideosMetadata([meta]);
+  return meta;
 }
 
 /** Batch metadata fetch (one API call for up to 50 ids). Missing ids are omitted. */
@@ -231,17 +291,25 @@ export async function fetchVideosMetadata(
   fetchImpl: typeof fetch = fetch,
 ): Promise<YouTubeVideoMetadata[]> {
   if (youtubeVideoIds.length === 0) return [];
-  const out: YouTubeVideoMetadata[] = [];
-  for (let i = 0; i < youtubeVideoIds.length; i += 50) {
-    const chunk = youtubeVideoIds.slice(i, i + 50);
+  const byId = new Map<string, YouTubeVideoMetadata>();
+  const toFetch: string[] = [];
+  for (const id of youtubeVideoIds) {
+    const cached = freshCachedMetadata(id);
+    if (cached) byId.set(id, cached);
+    else toFetch.push(id);
+  }
+  const fetched: YouTubeVideoMetadata[] = [];
+  for (let i = 0; i < toFetch.length; i += 50) {
+    const chunk = toFetch.slice(i, i + 50);
     const data = await apiGet<VideosListResponse>(
       `videos?part=${VIDEO_PARTS}&id=${chunk.map(encodeURIComponent).join(',')}`,
       fetchImpl,
     );
-    for (const item of data.items ?? []) out.push(toVideoMetadata(item));
+    for (const item of data.items ?? []) fetched.push(toVideoMetadata(item));
   }
+  if (fetched.length > 0) noteVideosMetadata(fetched);
+  for (const meta of fetched) byId.set(meta.youtubeVideoId, meta);
   // Preserve the caller's ordering (the API does not guarantee it).
-  const byId = new Map(out.map((v) => [v.youtubeVideoId, v]));
   return youtubeVideoIds.map((id) => byId.get(id)).filter((v): v is YouTubeVideoMetadata => Boolean(v));
 }
 
@@ -252,7 +320,8 @@ export async function validateVideoUrlOrId(
 ): Promise<YouTubeVideoMetadata | null> {
   const id = parseYouTubeVideoId(input);
   if (!id) return null;
-  return fetchVideoMetadata(id, fetchImpl);
+  // A validation must hit the API for real — never answer from cache.
+  return fetchVideoMetadata(id, fetchImpl, { bypassCache: true });
 }
 
 // ── Channel ──────────────────────────────────────────────────────────
