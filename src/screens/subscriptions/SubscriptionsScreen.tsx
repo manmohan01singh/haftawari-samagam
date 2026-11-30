@@ -49,17 +49,27 @@ const FILTERS: { key: UploadFilter; label: string }[] = [
 ];
 
 /**
- * Subscriptions — the channels the user FOLLOWS on this device
- * (Phase 11, user order 27 Nov 2026). The candidate set is the app's
- * active channels (built-in sangat registry ∪ admin `channels`
- * table, via useActiveChannels); the rail and the feed show the
- * followed subset of it.
+ * Subscriptions — the app's sangat channel panel (Phase 11, user
+ * order 27 Nov 2026; channel-list rule corrected 30 Nov 2026).
+ * The candidate set is the app's active channels (built-in sangat
+ * registry ∪ admin `channels` table, via useActiveChannels).
  *
- *  - Default follows: on first run the app's channels are seeded as
- *    followed (ensureDefaultFollows — one-time per channel, only
- *    fills an absent follow key), so this screen starts with the
- *    full sangat panel, exactly as before. Unfollowing a channel on
- *    its Channel page removes it here and it is never re-seeded.
+ *  - Channel list (the rail): EVERY active channel, always — a
+ *    registry channel must never be absent from this list (user
+ *    report, 30 Nov 2026: the swapped-in Bhai Guriqbal Singh Ji
+ *    Official channel showed on Home but not here, because the
+ *    rail used to render only the FOLLOWED subset and that
+ *    channel is not a default follow). Follow state now only
+ *    ORDERS the rail: followed channels first, the rest after,
+ *    panel order inside each group. The feed follows the rail:
+ *    "All" merges every listed channel's uploads, and tapping
+ *    any avatar filters to that channel — listed means present,
+ *    in the rail and in the feed alike.
+ *  - Default follows: on first run the app's first 7 registry
+ *    channels are seeded as followed (ensureDefaultFollows —
+ *    one-time per channel, only fills an absent follow key).
+ *    Unfollowing a channel on its Channel page demotes it in
+ *    the rail order here; it is never re-seeded.
  *  - Rail: one avatar per followed channel (ref-2 pattern), with a
  *    red live dot ONLY when YouTube itself reports that channel as
  *    live right now (cached live check, 5 min). Tapping an avatar
@@ -151,8 +161,9 @@ export function SubscriptionsScreen({ navigation }: Props) {
   }, [channelIdsKey]);
 
   // Re-read follows on focus: unfollowing on a Channel page must
-  // remove the channel here when the user comes back (no re-seed —
-  // seeding is one-time per channel and already recorded).
+  // demote the channel in the rail order here when the user comes
+  // back (no re-seed — seeding is one-time per channel and
+  // already recorded).
   useFocusEffect(
     useCallback(() => {
       if (channels.length === 0) return;
@@ -166,21 +177,37 @@ export function SubscriptionsScreen({ navigation }: Props) {
     }, [channels]),
   );
 
-  const followedChannels = useMemo(
-    () => (followedIds ? channels.filter((c) => followedIds.has(c.youtubeChannelId)) : []),
-    [channels, followedIds],
-  );
-  const followedIdsKey = followedChannels.map((c) => c.youtubeChannelId).join(',');
+  // The rail's channel list (30 Nov 2026 rule, see the header):
+  // ALL active channels — followed first (they are the viewer's
+  // own picks), then the rest, panel order preserved inside each
+  // group. Membership NEVER depends on follow state, so a
+  // registry channel (e.g. the swapped-in Guriqbal Official,
+  // which is not a default follow) cannot vanish from this tab
+  // while it is on Home. Before the follows read lands, the
+  // plain panel order shows; the screen's loading state covers
+  // that window (isLoading waits for followedIds), so the rail
+  // never visibly reshuffles.
+  const railChannels = useMemo(() => {
+    if (!followedIds) return channels;
+    const followed = channels.filter((c) => followedIds.has(c.youtubeChannelId));
+    const rest = channels.filter((c) => !followedIds.has(c.youtubeChannelId));
+    return [...followed, ...rest];
+  }, [channels, followedIds]);
+  const railIdsKey = railChannels.map((c) => c.youtubeChannelId).join(',');
 
-  // A channel that was just unfollowed can't stay selected: the
+  // A channel that leaves the panel can't stay selected: the
   // effective selection falls back to 'all' (derived, not synced
   // state — the stale id is simply ignored until the next tap).
+  // Validity is panel membership, NOT follow state (30 Nov 2026):
+  // any listed channel can be selected and filtered to.
   const activeSelected: string | 'all' =
-    selected !== 'all' && followedIds && !followedIds.has(selected) ? 'all' : selected;
+    selected !== 'all' && !channels.some((c) => c.youtubeChannelId === selected)
+      ? 'all'
+      : selected;
 
-  // Uploads for every followed channel (cached per channel).
+  // Uploads for every listed channel (cached per channel).
   useEffect(() => {
-    if (followedChannels.length === 0) return;
+    if (railChannels.length === 0) return;
     let active = true;
     (async () => {
       try {
@@ -190,7 +217,7 @@ export function SubscriptionsScreen({ navigation }: Props) {
         // state below could never fire.
         let failures = 0;
         const entries = await Promise.all(
-          followedChannels.map(async (c) => {
+          railChannels.map(async (c) => {
             const videos = await getUploadsCached(
               c.youtubeChannelId,
               uploadsPlaylistIdFor(c.youtubeChannelId),
@@ -203,7 +230,7 @@ export function SubscriptionsScreen({ navigation }: Props) {
         );
         if (!active) return;
         setUploadsByChannel(new Map(entries));
-        if (failures === followedChannels.length) {
+        if (failures === railChannels.length) {
           setError('Could not load subscriptions.');
         } else {
           setError(null);
@@ -218,12 +245,12 @@ export function SubscriptionsScreen({ navigation }: Props) {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [followedIdsKey, reloadKey, focusPass]);
+  }, [railIdsKey, reloadKey, focusPass]);
 
   // Live checks — sequential (staggered) so N channels never burst
   // N×200 units at once; each result is cached 5 min.
   useEffect(() => {
-    if (followedChannels.length === 0) return;
+    if (railChannels.length === 0) return;
     let active = true;
     (async () => {
       // Batched state update (deepest-audit fix): results collect
@@ -231,7 +258,7 @@ export function SubscriptionsScreen({ navigation }: Props) {
       // per-channel setState re-rendered the header + list up to
       // 9 extra times on load.
       const collected = new Map<string, YouTubeVideoMetadata[]>();
-      for (const c of followedChannels) {
+      for (const c of railChannels) {
         if (!active) return;
         // A failed live check leaves this channel's entry unset (it
         // retries on the next pass) instead of killing the loop for
@@ -250,13 +277,13 @@ export function SubscriptionsScreen({ navigation }: Props) {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [followedIdsKey, reloadKey, focusPass]);
+  }, [railIdsKey, reloadKey, focusPass]);
 
   // Fill avatars the table snapshot lacks (e.g. the fallback channel)
   // from cached channel metadata (1 unit, 6h cache).
   useEffect(() => {
     let active = true;
-    for (const c of followedChannels) {
+    for (const c of railChannels) {
       if (c.avatarUrl) continue;
       void getChannelInfoCached(c.youtubeChannelId).then((info) => {
         if (active && info) {
@@ -267,7 +294,7 @@ export function SubscriptionsScreen({ navigation }: Props) {
     return () => {
       active = false;
     };
-  }, [followedChannels]);
+  }, [railChannels]);
 
   const avatarFor = useCallback(
     (channel: AppChannel): string | null => channel.avatarUrl ?? infoAvatars.get(channel.youtubeChannelId) ?? null,
@@ -282,9 +309,9 @@ export function SubscriptionsScreen({ navigation }: Props) {
   const scopeChannels = useMemo(
     () =>
       activeSelected === 'all'
-        ? followedChannels
-        : followedChannels.filter((c) => c.youtubeChannelId === activeSelected),
-    [followedChannels, activeSelected],
+        ? railChannels
+        : railChannels.filter((c) => c.youtubeChannelId === activeSelected),
+    [railChannels, activeSelected],
   );
 
   const visible = useMemo(() => {
@@ -374,15 +401,16 @@ export function SubscriptionsScreen({ navigation }: Props) {
       {/* Channels section label (Part D-N1, user order): the rail
           alone read as "~3 channels on a page" — nothing said how
           many channels there ARE or that the rail scrolls. The
-          count is the real followed count, so "more exist" is
-          explicit before the first swipe. */}
+          count is the real panel count (every active channel is
+          listed, 30 Nov 2026), so "more exist" is explicit
+          before the first swipe. */}
       <View style={styles.railHeaderRow}>
         <Text style={styles.railHeaderText}>Your channels</Text>
-        <Text style={styles.railHeaderCount}>{followedChannels.length}</Text>
+        <Text style={styles.railHeaderCount}>{railChannels.length}</Text>
       </View>
-      {/* Avatar rail — every followed channel. */}
+      {/* Avatar rail — every channel in the panel, followed first. */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rail}>
-        {followedChannels.map((c) => {
+        {railChannels.map((c) => {
           const isLiveNow = (liveByChannel.get(c.youtubeChannelId) ?? []).some(
             (v) => v.liveBroadcastContent === 'live',
           );
@@ -460,7 +488,7 @@ export function SubscriptionsScreen({ navigation }: Props) {
           // strictly date-sorted, not relevance-ranked.
           <Text style={styles.heading}>Latest from your channels</Text>
         )}
-        {followedChannels.length > 1 && activeSelected !== 'all' ? (
+        {railChannels.length > 1 && activeSelected !== 'all' ? (
           <Pressable
             onPress={() => setSelected('all')}
             accessibilityRole="button"
@@ -503,7 +531,7 @@ export function SubscriptionsScreen({ navigation }: Props) {
       </View>
     </View>
     ),
-    [styles, user, followedChannels, liveByChannel, activeSelected, avatarFor, navigation, selectedChannel, filter, sort, colors],
+    [styles, user, railChannels, liveByChannel, activeSelected, avatarFor, navigation, selectedChannel, filter, sort, colors],
   );
 
   return (
@@ -515,14 +543,7 @@ export function SubscriptionsScreen({ navigation }: Props) {
         avatarInitial={initial}
       />
 
-      {channels.length > 0 && followedIds !== null && followedChannels.length === 0 ? (
-        <EmptyState
-          title="You're not following any channel yet"
-          message="Open a channel page and tap Follow to follow it — its uploads will appear here."
-          actionLabel="Browse samagams"
-          onAction={() => navigation.navigate('MainTabs', { screen: 'Home' })}
-        />
-      ) : isLoading ? (
+      {isLoading ? (
         // Geometry-matched skeleton grid (audit A9): the loaded state
         // is a multi-row 2-column grid, so the placeholder is too —
         // one lone row left most of the screen blank while loading.

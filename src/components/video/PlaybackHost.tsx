@@ -1163,10 +1163,62 @@ export function PlaybackHost({
   // the moment the embed reports playing again, the sound comes
   // back (the Shorts autoplay pattern, completed).
   const mutedRecoveryKeyRef = useRef<string | null>(null);
+  // FRESH-OPEN PLAY (viewer fix, 30 Nov 2026): a tapped video
+  // must START — not sit on the YouTube poster waiting for a
+  // second tap. The embed URL's autoplay=1 alone does not
+  // guarantee that: browsers block unmuted autoplay when the
+  // iframe loads outside the tap's gesture chain (the open
+  // always crosses an async resolve first), and the native
+  // WebView's iframe can equally end up cued. So a fresh open
+  // COMMANDS play the moment the player reports ready (the
+  // plain player's onReady below) — on web the command queues
+  // inside the player until the IFrame API registers, so it
+  // cannot be dropped; on native two bounded retries cover a
+  // postMessage that lands before the iframe's API listener
+  // exists. A retry fires only while this mount has never
+  // reported playing (a user who played and then deliberately
+  // paused is never overridden), the intent was not cancelled
+  // by a deliberate pause (every host pause funnels through
+  // commandPause, which cancels), and the same item is still
+  // open full-screen. Hand-back mounts (a rescue position on
+  // file, incl. the restored dock) are NOT fresh opens: they
+  // inherit the saved play state exactly as before — a paused
+  // restore stays paused.
+  const freshPlayRef = useRef<{ key: string } | null>(null);
+  const freshPlayTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const playedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (playing && item) playedKeyRef.current = item.key;
+  }, [playing, item]);
+  const cancelFreshPlay = useCallback(() => {
+    freshPlayRef.current = null;
+    for (const t of freshPlayTimersRef.current) clearTimeout(t);
+    freshPlayTimersRef.current = [];
+  }, []);
+  const commandFreshPlay = useCallback(
+    (key: string) => {
+      ytRef.current?.play();
+      cancelFreshPlay();
+      freshPlayRef.current = { key };
+      for (const delay of [700, 1800]) {
+        freshPlayTimersRef.current.push(
+          setTimeout(() => {
+            if (freshPlayRef.current?.key !== key) return;
+            if (playedKeyRef.current === key) return;
+            const st = usePlaybackStore.getState();
+            if (st.item?.key !== key || st.mode !== 'full' || st.playing) return;
+            ytRef.current?.play();
+          }, delay),
+        );
+      }
+    },
+    [cancelFreshPlay],
+  );
   const commandPause = useCallback(() => {
     noteRecoveryPauseCommand(recoveryRef.current, Date.now());
+    cancelFreshPlay();
     pauseActivePlayer();
-  }, [pauseActivePlayer]);
+  }, [pauseActivePlayer, cancelFreshPlay]);
   const runRecoveryCheck = useCallback(
     (recovery: TransitionRecovery) => {
       const st = usePlaybackStore.getState();
@@ -2207,11 +2259,15 @@ export function PlaybackHost({
               hideControls={sessionHideControls}
               autoplay={
                 // Live sessions autoplay (the samagam is playing
-                // NOW); a mount inheriting a saved position (dock
-                // restore after a page load) starts PAUSED at that
+                // NOW); a completed-session replay follows the
+                // autoplay preference like any other video
+                // (viewer fix, 30 Nov 2026 — it used to load
+                // cued and wait for a second tap). A mount
+                // inheriting a saved position (dock restore
+                // after a page load) starts PAUSED at that
                 // position, like every restored dock. The embed
                 // captures this once at mount.
-                (item.sessionLive ?? false) &&
+                ((item.sessionLive ?? false) || autoplayEnabled) &&
                 !(rescuePosition && rescuePosition.key === item.key)
               }
               onPlayingChange={(p) => {
@@ -2267,6 +2323,16 @@ export function PlaybackHost({
               onPlayingChange={setPlaying}
               onReady={() => {
                 const st = usePlaybackStore.getState();
+                // Fresh-open play intent (viewer fix, 30 Nov
+                // 2026): capture the hand-back state BEFORE the
+                // seeks below clear it — a mount inheriting a
+                // rescue position is a hand-back (it inherits
+                // the saved play state), anything else is a
+                // fresh open the viewer tapped into and must
+                // start playing (see commandFreshPlay above).
+                const handBack =
+                  st.rescuePosition?.key === item.key ? st.rescuePosition : null;
+                const handBackPlaying = st.playing;
                 // Docked LIVE session: the synced position is a
                 // function of the schedule, so derive it fresh at
                 // mount — a saved position from dock time would
@@ -2292,6 +2358,14 @@ export function PlaybackHost({
                   ytRef.current?.seekTo(rp.seconds);
                 }
                 if (rp) st.setRescuePosition(null);
+                // The play command itself: a fresh open plays
+                // (when the autoplay preference is on); a
+                // hand-back plays only if what it hands back
+                // was playing — a deliberately paused video
+                // (incl. the restored dock) never auto-starts.
+                if (autoplayEnabled && (!handBack || handBackPlaying)) {
+                  commandFreshPlay(item.key);
+                }
               }}
             />
           ) : null}

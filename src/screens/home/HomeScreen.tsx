@@ -20,7 +20,7 @@ import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { apiCardData, listThumbnailUrl, supabaseCardData, type CardVideoData } from '../../components/video/cardData';
 import { useAuth } from '../../features/auth';
 import { useOfficialChannel } from '../../features/channel';
-import { isAdminPresenter } from '../../features/channel/presenter';
+import { fetchPresenterProfile, isAdminPresenter } from '../../features/channel/presenter';
 import { uploadsPlaylistIdFor, useActiveChannels } from '../../features/channels/channelsService';
 import {
   HOME_CHIPS,
@@ -422,6 +422,9 @@ export function HomeScreen({ navigation }: Props) {
       thumbnailUrl: string | null;
       channelTitle: string | null;
       channelId: string | null;
+      /** The presenting admin's user id (admin-presented sessions
+       *  only, for the DP lookup below); null otherwise. */
+      createdBy: string | null;
       startAtMs: number;
     }[]
   >([]);
@@ -439,6 +442,7 @@ export function HomeScreen({ navigation }: Props) {
     startAtMs: number;
     channelTitle: string | null;
     channelId: string | null;
+    createdBy: string | null;
   } | null>(null);
 
   useEffect(() => {
@@ -455,6 +459,7 @@ export function HomeScreen({ navigation }: Props) {
           startAtMs: number;
           channelTitle?: string | null;
           channelId?: string | null;
+          createdBy?: string | null;
         };
         // Only a card whose start is still ahead (or just passed)
         // may paint from storage; the live check below replaces it
@@ -469,6 +474,7 @@ export function HomeScreen({ navigation }: Props) {
             startAtMs: stored.startAtMs,
             channelTitle: stored.channelTitle ?? null,
             channelId: stored.channelId ?? null,
+            createdBy: stored.createdBy ?? null,
           });
         }
       } catch {
@@ -507,6 +513,7 @@ export function HomeScreen({ navigation }: Props) {
             ),
             channelTitle: row.session.channel_title ?? row.video?.channel_title ?? null,
             channelId: row.session.channel_id ?? row.video?.channel_id ?? null,
+            createdBy: row.session.created_by ?? row.video?.created_by ?? null,
             startAtMs: Date.parse(row.session.scheduled_start_at),
           })),
         );
@@ -549,6 +556,7 @@ export function HomeScreen({ navigation }: Props) {
               // session cards, not always the official channel.
               channelTitle: next.session.channel_title ?? next.video?.channel_title ?? null,
               channelId: next.session.channel_id ?? next.video?.channel_id ?? null,
+              createdBy: next.session.created_by ?? next.video?.created_by ?? null,
             }
           : null;
         setUpcomingSession(nextValue);
@@ -897,6 +905,38 @@ export function HomeScreen({ navigation }: Props) {
     };
   }, [items]);
 
+  // Admin-presented session cards (viewer fix, 30 Nov 2026): the
+  // card avatar is the presenting admin's REAL DP, resolved via
+  // fetchPresenterProfile (the presenter_avatar RPC first — every
+  // viewer once migration 0018 is applied; otherwise the
+  // RLS-limited direct read, and a viewer who may not read it
+  // gets the initial fallback — never a fake photo). Keyed by
+  // user id; a stored null means "asked, nothing readable".
+  const [presenterAvatars, setPresenterAvatars] = useState<Map<string, string | null>>(new Map());
+  const presenterAskedRef = useRef(new Set<string>());
+  useEffect(() => {
+    const ids = new Set<string>();
+    for (const s of liveSessions) {
+      if (isAdminPresenter(s.channelId) && s.createdBy) ids.add(s.createdBy);
+    }
+    if (upcomingSession && isAdminPresenter(upcomingSession.channelId) && upcomingSession.createdBy) {
+      ids.add(upcomingSession.createdBy);
+    }
+    for (const id of ids) {
+      if (presenterAskedRef.current.has(id)) continue;
+      presenterAskedRef.current.add(id);
+      // No active-flag gate: the sessions check re-runs every
+      // 30 s, and a dropped in-flight result would strand the
+      // id in the asked set forever. The merge is a pure keyed
+      // cache fill — a late landing is harmless.
+      void fetchPresenterProfile(id).then((profile) => {
+        setPresenterAvatars((prev) =>
+          prev.has(id) ? prev : new Map(prev).set(id, profile?.avatarUrl ?? null),
+        );
+      });
+    }
+  }, [liveSessions, upcomingSession]);
+
   // The NOW PLAYING sessions as NORMAL feed cards (user order,
   // 27 Nov 2026: on YouTube's home the live item is an ordinary big
   // card like every other card — no special banner). Rendered as
@@ -909,7 +949,6 @@ export function HomeScreen({ navigation }: Props) {
   const sessionCardsData = useMemo<CardVideoData[]>(
     () =>
       liveSessions.map((s) => {
-        const isOfficial = !s.channelTitle || !s.channelId || s.channelId === OFFICIAL_CHANNEL_ID;
         return {
           key: `session-${s.id}`,
           title: s.title,
@@ -923,12 +962,26 @@ export function HomeScreen({ navigation }: Props) {
           sessionStartAtMs: s.startAtMs,
           channelLine: s.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji',
           metaLine: 'Samagam Session',
-          channelAvatarUrl: isOfficial ? avatarUrl : null,
+          // Presenter avatar (viewer fix, 30 Nov 2026): the card
+          // shows the PRESENTING identity's own picture — the
+          // picked channel's logo from the panel map (registry ∪
+          // DB rows, avatars filled by fetchActiveChannels), or
+          // the admin's real DP for an admin-presented session.
+          // The old build nulled the avatar for EVERY non-official
+          // presenter, so a picked channel's logo never appeared
+          // on the live card at all.
+          channelAvatarUrl: isAdminPresenter(s.channelId)
+            ? s.createdBy
+              ? presenterAvatars.get(s.createdBy) ?? null
+              : null
+            : s.channelId && s.channelId !== OFFICIAL_CHANNEL_ID
+              ? avatarByChannelId.get(s.channelId) ?? null
+              : avatarUrl,
           youtubeVideoId: null,
           channelId: s.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
         };
       }),
-    [liveSessions, channel, avatarUrl],
+    [liveSessions, channel, avatarUrl, avatarByChannelId, presenterAvatars],
   );
 
   // The NEXT upcoming session as a NORMAL feed card too (same user
@@ -948,18 +1001,23 @@ export function HomeScreen({ navigation }: Props) {
       channelLine:
         upcomingSession.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji',
       metaLine: `Starts ${formatSessionStart(upcomingSession.startAtMs)}`,
-      // An admin-presented (or other-channel) session shows no
-      // official avatar — the standard initial fallback instead.
-      channelAvatarUrl:
-        !upcomingSession.channelTitle ||
-        !upcomingSession.channelId ||
-        upcomingSession.channelId === OFFICIAL_CHANNEL_ID
-          ? avatarUrl
-          : null,
+      // Presenter avatar, same rule as the live cards (viewer
+      // fix, 30 Nov 2026): the picked channel's own logo from
+      // the panel map, or the admin's real DP — never the
+      // official avatar standing in for another presenter, and
+      // never a null the old build forced on every non-official
+      // presenter.
+      channelAvatarUrl: isAdminPresenter(upcomingSession.channelId)
+        ? upcomingSession.createdBy
+          ? presenterAvatars.get(upcomingSession.createdBy) ?? null
+          : null
+        : upcomingSession.channelId && upcomingSession.channelId !== OFFICIAL_CHANNEL_ID
+          ? avatarByChannelId.get(upcomingSession.channelId) ?? null
+          : avatarUrl,
       youtubeVideoId: null,
       channelId: upcomingSession.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
     };
-  }, [upcomingSession, channel, avatarUrl]);
+  }, [upcomingSession, channel, avatarUrl, avatarByChannelId, presenterAvatars]);
 
   // Mirror of savedIds for the stable toggle handler below.
   const savedIdsRef = useRef(savedIds);

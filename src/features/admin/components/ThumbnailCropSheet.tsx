@@ -1,5 +1,5 @@
 import * as ImageManipulator from 'expo-image-manipulator';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -79,6 +79,31 @@ const MIN_ZOOM = 1;
 const MAX_ZOOM = 3;
 const ZOOM_STEP = 0.25;
 
+interface CropGeom {
+  frameW: number;
+  frameH: number;
+  imgW: number;
+  imgH: number;
+  cover: number;
+}
+
+/**
+ * Clamp a photo offset so the photo always COVERS the frame:
+ * offsets live in [frame − displayed, 0] on each axis. An axis
+ * whose displayed size exactly equals the frame (a photo already
+ * at the frame's aspect on that axis) has exactly one legal
+ * offset — that is the cover constraint itself; zooming in is
+ * what opens movement on that axis.
+ */
+function clampCropOffset(x: number, y: number, z: number, g: CropGeom) {
+  const dispW = g.imgW * g.cover * z;
+  const dispH = g.imgH * g.cover * z;
+  return {
+    x: Math.min(0, Math.max(g.frameW - dispW, x)),
+    y: Math.min(0, Math.max(g.frameH - dispH, y)),
+  };
+}
+
 function CropInner({
   source,
   onCancel,
@@ -100,63 +125,83 @@ function CropInner({
   // Cover scale: the smallest scale at which the photo fills the
   // 16:9 frame — zoom 1 is exactly "full frame coverage".
   const cover = Math.max(frameW / imgW, frameH / imgH);
-
-  const clampOffset = (x: number, y: number, z: number) => {
-    const dispW = imgW * cover * z;
-    const dispH = imgH * cover * z;
-    return {
-      x: Math.min(0, Math.max(frameW - dispW, x)),
-      y: Math.min(0, Math.max(frameH - dispH, y)),
-    };
-  };
+  const geom: CropGeom = { frameW, frameH, imgW, imgH, cover };
 
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState(() =>
-    clampOffset((frameW - imgW * cover) / 2, (frameH - imgH * cover) / 2, 1),
+    clampCropOffset((frameW - imgW * cover) / 2, (frameH - imgH * cover) / 2, 1, geom),
   );
   const [busy, setBusy] = useState<'crop' | 'full' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Live mirrors of the drag state (viewer fix, 30 Nov 2026):
+  // the PanResponder below is created ONCE and reads these
+  // refs. The old build rebuilt the responder on EVERY
+  // offset/zoom change (they were its useMemo deps) — i.e. on
+  // every drag move — so the active gesture's handler identity,
+  // and the grant-time drag start baked into its closure, were
+  // swapped mid-drag: the photo stuttered, stuck, or snapped
+  // back, which is exactly the user's "the crop is broken".
+  const geomRef = useRef(geom);
+  useEffect(() => {
+    geomRef.current = geom;
+  });
+  const offsetRef = useRef(offset);
+  const zoomRef = useRef(zoom);
   const dragStart = useRef({ x: 0, y: 0 });
+
+  const updateOffset = (x: number, y: number, z: number) => {
+    const next = clampCropOffset(x, y, z, geomRef.current);
+    offsetRef.current = next;
+    setOffset(next);
+  };
+
   const pan = useMemo(
     () =>
-      // The grant/move handlers read/write dragStart — that happens
-      // only while the user drags, long after render, but the refs
-      // rule cannot prove it for a PanResponder built in useMemo,
-      // so it is silenced for this one call (same pattern as
+      // The handlers read/write refs only — that happens while
+      // the user drags, long after render, but the refs rule
+      // cannot prove it for a PanResponder built in useMemo, so
+      // it is silenced for this one call (same pattern as
       // SwipeableRow / SessionChat in this codebase).
       // eslint-disable-next-line react-hooks/refs
       PanResponder.create({
-        onMoveShouldSetPanResponder: (_e, g) =>
-          Math.abs(g.dx) + Math.abs(g.dy) > 4,
+        // Claim from the first touch, not after a move
+        // threshold: the drag must track the finger from where
+        // it lands, in both axes, at any zoom.
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
         onPanResponderGrant: () => {
-          dragStart.current = offset;
+          dragStart.current = { ...offsetRef.current };
         },
         onPanResponderMove: (_e, g) => {
-          setOffset(clampOffset(dragStart.current.x + g.dx, dragStart.current.y + g.dy, zoom));
+          updateOffset(dragStart.current.x + g.dx, dragStart.current.y + g.dy, zoomRef.current);
         },
-        // Terminate settles exactly like release (house rule): the
-        // offset state already holds the last clamped position.
+        // Terminate settles exactly like release (house rule):
+        // the offset state already holds the last clamped
+        // position.
         onPanResponderTerminate: () => {},
         onPanResponderTerminationRequest: () => false,
       }),
-    // clampOffset/offset/zoom are re-created per render; the
-    // responder reads them through this memo's deps.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [offset, zoom, frameW, frameH, imgW, imgH, cover],
+    // Created ONCE: every value the handlers need arrives via
+    // the refs above, so the gesture's handler identity is
+    // stable for the whole drag.
+    [],
   );
 
   const applyZoom = (next: number) => {
     const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
-    if (z === zoom) return;
+    const cur = zoomRef.current;
+    if (z === cur) return;
     // Anchor the frame CENTRE: the photo point under the centre
     // stays under the centre across the zoom change.
-    const oldScale = cover * zoom;
-    const newScale = cover * z;
-    const cx = (frameW / 2 - offset.x) / oldScale;
-    const cy = (frameH / 2 - offset.y) / oldScale;
+    const g = geomRef.current;
+    const oldScale = g.cover * cur;
+    const newScale = g.cover * z;
+    const cx = (g.frameW / 2 - offsetRef.current.x) / oldScale;
+    const cy = (g.frameH / 2 - offsetRef.current.y) / oldScale;
+    zoomRef.current = z;
     setZoom(z);
-    setOffset(clampOffset(frameW / 2 - cx * newScale, frameH / 2 - cy * newScale, z));
+    updateOffset(g.frameW / 2 - cx * newScale, g.frameH / 2 - cy * newScale, z);
   };
 
   const finish = async (mode: 'crop' | 'full') => {
@@ -211,8 +256,9 @@ function CropInner({
         <View style={styles.cancelBtn} />
       </View>
       <Text style={styles.hint}>
-        Drag the photo to position it inside the 16:9 frame. Zoom to fill the frame the way you
-        want the thumbnail to look.
+        Drag the photo to position it inside the 16:9 frame — up, down, left, right. If one
+        direction will not move, zoom in a step: a photo that already fills the frame that way
+        needs the extra size before it can slide.
       </Text>
       <View style={[styles.frame, { width: frameW, height: frameH }]} {...pan.panHandlers}>
         <Image
