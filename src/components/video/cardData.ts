@@ -187,7 +187,21 @@ export function apiCardData(
     // refreshed live map wins over the count frozen into the feed
     // item when it was gathered — the card and the Watch page read
     // the same live source, refreshed on a timer.
-    const viewers = overrides?.liveMeta?.concurrentViewers ?? meta.concurrentViewers;
+    //
+    // SW v110 — the override is now the ONLY source. The item's
+    // own meta reaches this builder from the uploads cache, whose
+    // pages are served stale-while-revalidate for up to 6 hours:
+    // its concurrentViewers is a snapshot from whenever that page
+    // was gathered, and painting it as "watching" on first load
+    // flashed a wrong figure (v109 re-sweep: the SGPC live card
+    // opened at a subscriber-scale 2.31 lakh, then settled to the
+    // real ~11K once the live map landed). A stale cached value
+    // must never paint as the live count: before the fresh
+    // watching value lands the card honestly reads "Live now",
+    // and the override — the screens' live map, re-read on mount
+    // and patched every refresh tick — is the last consistent
+    // watching value for the item.
+    const viewers = overrides?.liveMeta?.concurrentViewers ?? null;
     metaLine = viewers != null ? `${formatCount(viewers)} watching` : 'Live now';
   } else if (meta.liveBroadcastContent === 'upcoming') {
     metaLine = `Upcoming · ${formatDateLine(meta.publishedAt)}`;

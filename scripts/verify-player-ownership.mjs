@@ -259,6 +259,54 @@ check(
   sessionWatchSrc.includes('wideSession && chatOpen ? null'),
   true,
 );
+// SW v110 wiring. Item 1: the PLAIN YouTube players (Watch page,
+// completed-session replay) gain an app-level fullscreen chrome
+// that drives the host's ONE toggle — the v109 fallback chain and
+// fsFit geometry are inherited, never re-implemented — gated off
+// exactly where the live overlay already carries its own control
+// and where the instance is a suppressed rescue standby; the
+// persistent Exit chip exists on both overlays (two render
+// sites). Item 2: the shared card builder paints a live
+// "watching" count ONLY from the caller's fresh live override —
+// the feed item's own cache-vintage concurrentViewers can never
+// flash as the count again.
+check(
+  'SW v110: the plain-player fullscreen chrome exists in PlaybackHost',
+  hostSrc.includes('function PlainPlayerFullscreenChrome') &&
+    hostSrc.includes('<PlainPlayerFullscreenChrome'),
+  true,
+);
+check(
+  'SW v110: the plain chrome is gated off the live-overlay case and the suppressed standby',
+  hostSrc.includes('!(sessionRouteOwns && item.sessionLive)') &&
+    hostSrc.includes('!suppressed &&'),
+  true,
+);
+check(
+  'SW v110: the plain chrome drives the shared stage fullscreen toggle + state',
+  hostSrc.includes('onFullscreen={toggleStageFullscreen}') &&
+    hostSrc.includes('isFullscreen={stageFsActive}'),
+  true,
+);
+check(
+  'SW v110: the persistent Exit chip renders on both overlays (live + plain)',
+  (hostSrc.match(/accessibilityLabel="Exit full screen"/g) ?? []).length >= 2,
+  true,
+);
+const cardDataSrc = fs.readFileSync(
+  path.join(repoRoot, 'src', 'components', 'video', 'cardData.ts'),
+  'utf8',
+);
+check(
+  'SW v110: the card live count comes only from the fresh live override',
+  cardDataSrc.includes('overrides?.liveMeta?.concurrentViewers ?? null'),
+  true,
+);
+check(
+  'SW v110: the stale item-meta watching fallback is gone from the card builder',
+  !cardDataSrc.includes('?? meta.concurrentViewers'),
+  true,
+);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

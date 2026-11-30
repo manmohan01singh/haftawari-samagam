@@ -1038,6 +1038,150 @@ function SessionLiveOverlay({
   );
 }
 
+/**
+ * App-level fullscreen chrome for the PLAIN YouTube players
+ * (SW v110): the Watch page's player and a completed session's
+ * replay in SessionWatch. Until v110 those surfaces carried NO
+ * app chrome at all — the only fullscreen affordance was
+ * YouTube's own in-iframe "Enter full screen" button, whose
+ * request is exactly the path old-TV engines and gesture-less
+ * clicks refuse (it failed every cloud-harness sweep from v105
+ * to v109 while a clean-Chromium check passed it, and the
+ * user's TV is the old-engine class). The live overlay's toggle
+ * is the path that lands — real requestFullscreen on the stage
+ * viewport first, the v109 fallback chain (embed wrap → iframe →
+ * the host's app-level fsFit state + Exit chip) behind it — so
+ * this chrome drives the SAME host machinery
+ * (toggleStageFullscreen / stageFsActive); there is no second
+ * fullscreen implementation.
+ *
+ * Placement mirrors the live overlay's fullscreen control: the
+ * bottom row hugging the picture's bottom edge, the button at
+ * its right end. It takes only the corner the native fullscreen
+ * button itself occupies — never the title (top), never "Watch
+ * on YouTube" (bottom-left in the cued state), never the
+ * channel branding — and the player's own native button is
+ * untouched in the embed's parameters and still works wherever
+ * it works. The disc behind the glyph (the live overlay's
+ * centre-cluster treatment) keeps the option findable over any
+ * picture: the user's standing demand is a fullscreen option
+ * that WORKS, everywhere, so this one never auto-hides. While
+ * fullscreen is active the button gives way to the SAME
+ * persistent Exit chip the live overlay renders (identical
+ * styles), which never hides either — the way back out is
+ * always on screen, and it calls the same toggle, whose exit is
+ * state-driven and restores the exact prior geometry.
+ */
+function PlainPlayerFullscreenChrome({
+  isFullscreen,
+  onFullscreen,
+}: {
+  isFullscreen: boolean;
+  onFullscreen: () => void;
+}) {
+  // TV click path (SW v105 pattern, the same belt-and-braces
+  // SessionLiveOverlay carries): on web the control ALSO gets a
+  // raw DOM click listener on its host element, bypassing React
+  // Native Web's responder system — the layer that swallowed
+  // remote clicks on the user's old webOS Chromium. Both paths
+  // funnel through fireOnce, which collapses the double-fire
+  // inside 250 ms, so a healthy engine behaves exactly as
+  // before. The effect re-runs every render (no dep array, the
+  // overlay's shape) so whichever control is mounted — the
+  // fullscreen button or the exit chip — is the bound one.
+  const webElRef = useRef<unknown>(null);
+  const fireStampRef = useRef(0);
+  const fireOnce = useCallback(() => {
+    const now = Date.now();
+    if (now - fireStampRef.current < 250) return;
+    fireStampRef.current = now;
+    onFullscreen();
+  }, [onFullscreen]);
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const el = webElRef.current as {
+      addEventListener?: (t: string, f: (e: Event) => void) => void;
+      removeEventListener?: (t: string, f: (e: Event) => void) => void;
+    } | null;
+    if (!el?.addEventListener) return;
+    const fn = () => fireOnce();
+    el.addEventListener('click', fn);
+    return () => el.removeEventListener?.('click', fn);
+  });
+  const bindWebEl = useCallback((node: unknown): void => {
+    webElRef.current = node;
+  }, []);
+
+  if (isFullscreen) {
+    return (
+      <View style={stylesLiveOverlay.exitFsWrap}>
+        <Pressable
+          ref={bindWebEl}
+          onPress={fireOnce}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel="Exit full screen"
+          style={stylesLiveOverlay.exitFsChip}
+        >
+          <MaterialIcons name="fullscreen-exit" size={20} color="#FFFFFF" />
+          <Text style={stylesLiveOverlay.exitFsText}>Exit full screen</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  return (
+    <View pointerEvents="box-none" style={stylesPlainFs.row}>
+      <Pressable
+        ref={bindWebEl}
+        onPress={fireOnce}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel="Fullscreen"
+        style={stylesPlainFs.button}
+      >
+        <View style={stylesPlainFs.disc}>
+          <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
+        </View>
+      </Pressable>
+    </View>
+  );
+}
+
+const stylesPlainFs = StyleSheet.create({
+  // The live overlay's row geometry (stylesLiveOverlay.row: a
+  // 44px row at the picture's bottom edge, 8px horizontal
+  // padding) with the single control at the right end — the
+  // spot the live overlay's fullscreen control occupies.
+  row: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    paddingHorizontal: 8,
+  },
+  button: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // The translucent dark disc (the live overlay's centre-cluster
+  // treatment): the glyph stays readable over any picture,
+  // bright broadcast frames included.
+  disc: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});
+
 // IFrame API quality levels → the labels the sheet shows, and
 // the rank that orders them best-first. Levels outside the map
 // still render (their raw string) and sort last.
@@ -3301,6 +3445,29 @@ export function PlaybackHost({
                 onFullscreen={toggleStageFullscreen}
                 isFullscreen={stageFsActive}
                 activityRef={overlayActivityRef}
+              />
+            ) : null}
+            {fullVisible &&
+            !suppressed &&
+            item.youtubeVideoId &&
+            !(sessionRouteOwns && item.sessionLive) ? (
+              // App-level fullscreen for the PLAIN players
+              // (SW v110 — see PlainPlayerFullscreenChrome): the
+              // Watch page's player and a completed session's
+              // replay. The live case above is excluded (the
+              // live overlay carries its own control in the same
+              // spot); a suppressed instance is the rescue's
+              // standby and paints nothing of its own. The
+              // chrome drives the host's ONE fullscreen toggle,
+              // so the plain surfaces inherit the whole v109
+              // fallback chain and the fsFit geometry — and a
+              // completed replay keeps YouTube's normal controls
+              // and duration exactly as before: this adds the
+              // app's button beside them, it changes nothing
+              // about the embed.
+              <PlainPlayerFullscreenChrome
+                isFullscreen={stageFsActive}
+                onFullscreen={toggleStageFullscreen}
               />
             ) : null}
           </Animated.View>
