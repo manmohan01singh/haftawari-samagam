@@ -61,12 +61,14 @@ import { PermissionSwitch } from '../components/PermissionSwitch';
 import {
   PresenterPickerSheet,
   PresenterRow,
+  PRESENTER_PICK_ORIGINAL,
   presenterPickAvatarUrl,
   presenterPickLabel,
   resolvePresenterPick,
 } from '../components/PresenterPickerSheet';
 import { ADMIN_PRESENTER_CHANNEL_ID } from '../../channel/presenter';
 import { useActiveChannels } from '../../channels/channelsService';
+import { useChannelAvatars } from '../../channels/useChannelAvatars';
 import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 import { Image as ExpoImage } from 'expo-image';
 
@@ -677,10 +679,17 @@ function WizardContent({
   const presenterLabel = video
     ? presenterPickLabel(presenterPick, video)
     : presenterPickLabel(presenterPick, null);
+  // Original-channel DP for the review step (presenter-DP fix,
+  // 30 Nov 2026): the fetched recording's own channel is often
+  // outside the panel — resolve its logo by id (cached batch).
+  const originalAvatars = useChannelAvatars([
+    presenterPick === PRESENTER_PICK_ORIGINAL ? video?.channel_id : null,
+  ]);
   const presenterAvatarUrl = presenterPickAvatarUrl(
     presenterPick,
     ctx.profile.avatar_url ?? null,
     resolvedChannels,
+    video?.channel_id ? (originalAvatars.get(video.channel_id) ?? null) : null,
   );
 
   // ── Step gating ───────────────────────────────────────────────────

@@ -27,6 +27,7 @@ import {
   type PresenterProfile,
 } from '../../features/channel/presenter';
 import { uploadsPlaylistIdFor, useActiveChannels } from '../../features/channels/channelsService';
+import { useChannelAvatars } from '../../features/channels/useChannelAvatars';
 import {
   HOME_CHIPS,
   createHomeFeedPager,
@@ -1104,6 +1105,34 @@ export function HomeScreen({ navigation }: Props) {
     }
   }, [liveSessions, upcomingSession, allSessions]);
 
+  // Presenter-logo fallback for channels OUTSIDE the panel
+  // (presenter-DP fix, 30 Nov 2026): a fetch-and-add recording
+  // keeps its OWN channel (BHSKhalsa, Maharaj Ji De Anmol Bachan),
+  // which the panel map above never covers — its session cards
+  // rendered the grey initial circle while the channel has a real
+  // YouTube DP. Only ids the panel map lacks a logo for are asked,
+  // through the same cached channels.list batch as the panel.
+  const sessionPresenterChannelIds = useMemo(() => {
+    const ids: string[] = [];
+    const collect = (channelId: string | null | undefined) => {
+      if (
+        channelId &&
+        !isAdminPresenter(channelId) &&
+        channelId !== OFFICIAL_CHANNEL_ID &&
+        !avatarByChannelId.get(channelId)
+      ) {
+        ids.push(channelId);
+      }
+    };
+    for (const s of liveSessions) collect(s.channelId);
+    collect(upcomingSession?.channelId);
+    for (const e of [...allSessions.live, ...allSessions.upcoming, ...allSessions.completed]) {
+      collect(e.channelId);
+    }
+    return ids;
+  }, [liveSessions, upcomingSession, allSessions, avatarByChannelId]);
+  const sessionChannelAvatars = useChannelAvatars(sessionPresenterChannelIds);
+
   // The NOW PLAYING sessions as NORMAL feed cards (user order,
   // 27 Nov 2026: on YouTube's home the live item is an ordinary big
   // card like every other card — no special banner). Rendered as
@@ -1148,7 +1177,7 @@ export function HomeScreen({ navigation }: Props) {
               ? presenterAvatars.get(s.createdBy)?.avatarUrl ?? null
               : null
             : s.channelId && s.channelId !== OFFICIAL_CHANNEL_ID
-              ? avatarByChannelId.get(s.channelId) ?? null
+              ? avatarByChannelId.get(s.channelId) ?? sessionChannelAvatars.get(s.channelId) ?? null
               : avatarUrl,
           // The presenter's built-in pick (item E) outranks the
           // photo on the card, exactly as in the header.
@@ -1159,7 +1188,7 @@ export function HomeScreen({ navigation }: Props) {
           channelId: s.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
         };
       }),
-    [liveSessions, channel, avatarUrl, avatarByChannelId, presenterAvatars],
+    [liveSessions, channel, avatarUrl, avatarByChannelId, presenterAvatars, sessionChannelAvatars],
   );
 
   // The NEXT upcoming session as a NORMAL feed card too (same user
@@ -1194,7 +1223,9 @@ export function HomeScreen({ navigation }: Props) {
           ? presenterAvatars.get(upcomingSession.createdBy)?.avatarUrl ?? null
           : null
         : upcomingSession.channelId && upcomingSession.channelId !== OFFICIAL_CHANNEL_ID
-          ? avatarByChannelId.get(upcomingSession.channelId) ?? null
+          ? avatarByChannelId.get(upcomingSession.channelId) ??
+            sessionChannelAvatars.get(upcomingSession.channelId) ??
+            null
           : avatarUrl,
       channelAvatarBuiltInId: adminPresented && upcomingSession.createdBy
         ? presenterAvatars.get(upcomingSession.createdBy)?.avatarId ?? null
@@ -1202,7 +1233,7 @@ export function HomeScreen({ navigation }: Props) {
       youtubeVideoId: null,
       channelId: upcomingSession.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
     };
-  }, [upcomingSession, channel, avatarUrl, avatarByChannelId, presenterAvatars]);
+  }, [upcomingSession, channel, avatarUrl, avatarByChannelId, presenterAvatars, sessionChannelAvatars]);
 
   // ── Sessions chip view ─────────────────────────────────────────
   // Completed-session join totals for the Sessions view, under the
@@ -1275,7 +1306,7 @@ export function HomeScreen({ navigation }: Props) {
           ? presenterAvatars.get(e.createdBy)?.avatarUrl ?? null
           : null
         : e.channelId && e.channelId !== OFFICIAL_CHANNEL_ID
-          ? avatarByChannelId.get(e.channelId) ?? null
+          ? avatarByChannelId.get(e.channelId) ?? sessionChannelAvatars.get(e.channelId) ?? null
           : avatarUrl;
       // The presenter's built-in pick (item E) outranks the photo,
       // exactly as on the header session cards above.
@@ -1358,6 +1389,7 @@ export function HomeScreen({ navigation }: Props) {
     allSessions,
     presenterAvatars,
     avatarByChannelId,
+    sessionChannelAvatars,
     avatarUrl,
     channel,
     sessionJoinTotals,
