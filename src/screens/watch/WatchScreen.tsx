@@ -130,6 +130,27 @@ export function WatchScreen({ route, navigation }: Props) {
   // Android (first-APK fix); the mini bar is a bottom bar, exempt.
   const insets = useSafeAreaInsets();
   const { videoRowId, youtubeVideoId, sessionId } = route.params;
+  // Session convergence (SW v106, browser-sweep defect 5): a
+  // session opened on THIS route (an old /watch?sessionId= share
+  // link — nothing in the app navigates here with a sessionId;
+  // session cards and shares all use /session/:id) used to play
+  // on this screen's legacy in-screen player: the plain Watch
+  // embed with FULL native YouTube controls — seek bar, total
+  // duration and all — even while the session was LIVE. That is
+  // a second, wrong player instance for a session (the v85
+  // chromeless rule: a live session's ONE player is
+  // PlaybackHost's session embed on the SessionWatch surface,
+  // which owns presence, chat, sync and the live overlay), and a
+  // seek on the native bar threw the viewer out of the live
+  // window with no sync path back. Sessions now converge on
+  // their own surface: replace this route with SessionWatch
+  // before anything here mounts a player. Plain watches (no
+  // sessionId) are untouched.
+  useEffect(() => {
+    if (sessionId) {
+      navigation.replace('SessionWatch', { sessionId });
+    }
+  }, [sessionId, navigation]);
   const { user, isAdmin } = useAuth();
   const autoplayEnabled = usePreferencesStore((s) => s.autoplay);
   // Desktop theatre (fix round 4, Chat 2 #12): on wide screens a

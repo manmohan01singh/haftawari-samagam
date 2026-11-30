@@ -98,7 +98,12 @@ const MINI_BOX_HEIGHT = MINI_BOX_VIDEO_HEIGHT + MINI_BOX_CHROME_HEIGHT;
  *   the full-size stage, shown through a clipping viewport — see
  *   CONSTANT STAGE / CLIPPED WINDOW below; the iframe's layout
  *   box never changes size and no transform ever touches it or
- *   its ancestors. The window shows the LIVE picture itself: the
+ *   its ancestors. (SW v106 exception, wide web only: at ≥1024px
+ *   viewport width the docked stage adopts the mini box's own
+ *   geometry and shows the WHOLE frame — desktop-class engines
+ *   resize an iframe without reloading it; the frozen stage is
+ *   an Android protection. See the dockStage note at the
+ *   derivations.) The window shows the LIVE picture itself: the
  *   29 Nov thumbnail cover is GONE (user report, 30 Nov 2026 —
  *   the still read as the video being stuck: "video atke na te
  *   ruke na"). The centre-window crop is the honest price of the
@@ -2217,6 +2222,41 @@ export function PlaybackHost({
   }
   const stageW = stageSize?.w ?? windowWidth;
   const stageH = stageSize?.h ?? (windowWidth * 9) / 16;
+  // FULLSCREEN GEOMETRY (SW v106, browser-sweep defect 1): the
+  // v105 fullscreen put the stage VIEWPORT into the browser's top
+  // layer, but the stage inside kept its frozen in-page size —
+  // the video sat at ~1060×595 in the top-left of a 1920×1080
+  // screen with the rest black. Fullscreen is now a HANDLED
+  // geometry state of the same machinery: while stageFs is true
+  // the stage adopts the largest 16:9 box that fits the screen
+  // (derived from the window dimensions, which the browser sets
+  // to the screen size in fullscreen and reports through
+  // useWindowDimensions' resize listener), centred in a
+  // screen-filling black viewport. Exiting fullscreen restores
+  // the exact frozen stage geometry — the values are derived
+  // from state on every render, nothing is stored, and the
+  // embed element/src never change: no reload, and the
+  // transition-recovery net covers a self-pause exactly as it
+  // does for dock/expand.
+  const fsFitW = Math.min(windowWidth, Math.floor((windowHeight * 16) / 9));
+  const fsFitH = Math.floor((fsFitW * 9) / 16);
+  // FULL-FRAME MINI ON WIDE WEB (SW v106, browser-sweep defect
+  // 4): the dock's centre-slice window is the price of the
+  // constant stage on ANDROID (an iframe resize there rebuffers
+  // and pauses — see the CONSTANT STAGE note). Desktop-class
+  // engines resize an iframe's layout box without reloading it
+  // (the embed's own fullscreen does the same thing), so on web
+  // at TV/desktop widths (≥1024) the docked stage adopts the
+  // mini box's own geometry and the window shows the WHOLE
+  // frame instead of a centre slice with a giant cropped play
+  // arrow. Native and phone-width web keep the frozen stage +
+  // centre slice exactly as before. The element, its parent and
+  // its src never change in either path — the no-reload dock
+  // guarantee is untouched; only the stage's layout box moves,
+  // once per dock/expand, on engines that ride it invisibly.
+  const wideFullFrameMini = Platform.OS === 'web' && windowWidth >= 1024;
+  const dockStageW = wideFullFrameMini ? MINI_BOX_WIDTH : stageW;
+  const dockStageH = wideFullFrameMini ? MINI_BOX_VIDEO_HEIGHT : stageH;
   // A rescue player on the Watch screen has taken this item over.
   // Suppression no longer unmounts (seamless-player fix): the
   // instance stays mounted — parked and paused by the suppression
@@ -2435,24 +2475,55 @@ export function PlaybackHost({
   // the still read as a stuck video; see the header note.)
   let viewportStyle: ViewStyle = {};
   let stageStyle: ViewStyle = {};
+  // The size the stage's CONTENT box (the View wrapping the
+  // player element) takes in the active placement — the frozen
+  // stage size normally, the fullscreen fit while stageFs, the
+  // mini box size in a wide-web dock. It must always equal the
+  // stageStyle's box: the embed fills its wrapper at 100%×100%.
+  let contentW = stageW;
+  let contentH = stageH;
   if (item.kind === 'youtube' && fullVisible && slotRect) {
-    viewportStyle = {
-      position: 'absolute',
-      left: slotRect.x,
-      top: slotRect.y,
-      width: stageW,
-      height: stageH,
-      // Belt-and-braces clip at the slot itself: nothing the player
-      // renders may ever paint over the sheet below it.
-      overflow: 'hidden',
-    };
-    stageStyle = {
-      position: 'absolute',
-      left: 0,
-      top: 0,
-      width: stageW,
-      height: stageH,
-    };
+    if (stageFs) {
+      // Fullscreen (SW v106): the viewport fills the screen and
+      // the stage is the largest centred 16:9 fit inside it —
+      // see the fsFit note at the derivations above.
+      viewportStyle = {
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: windowWidth,
+        height: windowHeight,
+        overflow: 'hidden',
+        backgroundColor: '#000000',
+      };
+      stageStyle = {
+        position: 'absolute',
+        left: Math.round((windowWidth - fsFitW) / 2),
+        top: Math.round((windowHeight - fsFitH) / 2),
+        width: fsFitW,
+        height: fsFitH,
+      };
+      contentW = fsFitW;
+      contentH = fsFitH;
+    } else {
+      viewportStyle = {
+        position: 'absolute',
+        left: slotRect.x,
+        top: slotRect.y,
+        width: stageW,
+        height: stageH,
+        // Belt-and-braces clip at the slot itself: nothing the player
+        // renders may ever paint over the sheet below it.
+        overflow: 'hidden',
+      };
+      stageStyle = {
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: stageW,
+        height: stageH,
+      };
+    }
   } else if (item.kind === 'youtube' && (miniCardVisible || bridgeYouTubeVisible)) {
     // The dock window: the floating BOX's video pane — 200 wide,
     // 16:9, at the bottom-right, its bottom edge resting on the
@@ -2478,11 +2549,17 @@ export function PlaybackHost({
     };
     stageStyle = {
       position: 'absolute',
-      left: (MINI_BOX_WIDTH - stageW) / 2,
-      top: (MINI_BOX_VIDEO_HEIGHT - stageH) / 2,
-      width: stageW,
-      height: stageH,
+      // Wide web (SW v106): the stage IS the window's size, so it
+      // sits at 0,0 and the whole frame shows. Everywhere else
+      // the frozen stage centres on the window — its middle slice
+      // shows through the clip; the rest is simply not painted.
+      left: wideFullFrameMini ? 0 : (MINI_BOX_WIDTH - stageW) / 2,
+      top: wideFullFrameMini ? 0 : (MINI_BOX_VIDEO_HEIGHT - stageH) / 2,
+      width: dockStageW,
+      height: dockStageH,
     };
+    contentW = dockStageW;
+    contentH = dockStageH;
   } else if (item.kind === 'youtube') {
     // Parked (a route where no mini may show, or 'full' before
     // the slot has measured): off-screen at the SAME stage size —
@@ -2626,7 +2703,7 @@ export function PlaybackHost({
             style={stageStyle}
             pointerEvents={playerVisible ? 'auto' : 'none'}
           >
-            <View style={{ width: stageW, height: stageH }}>
+            <View style={{ width: contentW, height: contentH }}>
               {mountPlayer && item.sessionId && item.youtubeVideoId ? (
             // Session item (seamless-player fix): the instance is
             // the SESSION embed — frozen ?start=, controls=0 while

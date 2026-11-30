@@ -102,6 +102,18 @@ export function ChannelScreen({ route, navigation }: Props) {
   const isOfficial = channelId === OFFICIAL_CHANNEL_ID;
   const official = useOfficialChannel();
   const [fetchedChannel, setFetchedChannel] = useState<YouTubeChannelInfo | null>(null);
+  // Banner failure memory (SW v106, browser-sweep defect 3): the
+  // banner block renders its box (a ~320px strip at TV widths)
+  // before the image lands, with only the placeholder mark and
+  // the surface background inside — if the image itself fails
+  // (a stale cached banner URL from an older URL scheme, a dead
+  // CDN edge), that box stayed on the page forever as a large
+  // blank light-grey slab. A failed banner now collapses the
+  // block entirely: the channel's real banner when it loads, no
+  // slab when it cannot. Keyed by channel id so navigating to
+  // another channel retries its banner fresh.
+  const [bannerFailedFor, setBannerFailedFor] = useState<string | null>(null);
+  const bannerFailed = bannerFailedFor === channelId;
   // The official channel's data comes from the shared cached hook; any
   // other channel is fetched by id into fetchedChannel.
   const channel = fetchedChannel ?? (isOfficial ? official : null);
@@ -363,14 +375,20 @@ export function ChannelScreen({ route, navigation }: Props) {
           }
         />
       </View>
-      {channel.bannerUrl ? (
+      {channel.bannerUrl && !bannerFailed ? (
         <View style={styles.bannerWrap} onLayout={bannerAspect.onLayout}>
           {/* Placeholder stays BEHIND the banner until the image
               itself lands (fix round 6, #36): the page used to
               open on a grey void with a lone ੴ for ~8 s while the
               channel data loaded, then jump. The mark now sits
               under the image from the first frame and the image
-              fades in over it — no void, no jump. */}
+              paints over it — no void, no jump. (The 250 ms fade
+              transition that used to sit on this Image is gone —
+              SW v106: on web a transition can strand a fast/cached
+              image at the fade's start opacity, which read as
+              exactly the blank slab the sweep reported; the
+              placeholder behind already smooths the swap, and a
+              load ERROR collapses the block via bannerFailed.) */}
           <View style={styles.bannerPlaceholder} pointerEvents="none">
             <IkOnkarMark size={40} bare />
           </View>
@@ -379,7 +397,7 @@ export function ChannelScreen({ route, navigation }: Props) {
             style={[styles.banner, bannerAspect.heightStyle]}
             contentFit="cover"
             cachePolicy="memory-disk"
-            transition={250}
+            onError={() => setBannerFailedFor(channelId)}
           />
         </View>
       ) : null}
