@@ -14,14 +14,16 @@ import { requireSupabase } from '../../lib/supabase';
  * sentinel never reaches a Channel page or a YouTube API call.
  *
  * DP honesty: the admin's REAL current DP comes from their profiles
- * row — but profiles RLS (0001: own-or-admin) means a viewer can
- * only read their OWN row (or an admin's, for admins). fetchPresenter
- * Profile attempts that read and returns null when RLS blocks it;
- * surfaces then fall back to the app's standard initial treatment
- * (the same avatarFallback circle the channel rows use) — never a
- * fake or placeholder photo. A small migration (0018, NOT applied)
- * specifies the security-definer function that would make the real
- * DP visible to EVERY viewer.
+ * row — but profiles RLS (0001: own-or-admin) means a direct read
+ * only ever returns the viewer's OWN row (or any row, for admins).
+ * fetchPresenterProfile therefore tries the presenter_avatar RPC
+ * first (migration 0018, one-time setup — a security-definer
+ * function exposing only display_name + avatar_url, so the real DP
+ * is visible to EVERY viewer once applied) and falls back to the
+ * direct read when the RPC is absent. When neither read may see the
+ * row it returns null and surfaces use the app's standard initial
+ * treatment (the same avatarFallback circle the channel rows use) —
+ * never a fake or placeholder photo.
  */
 export const ADMIN_PRESENTER_CHANNEL_ID = 'admin';
 export const ADMIN_PRESENTER_TITLE = 'Uploaded by Admin';
@@ -44,8 +46,32 @@ export async function fetchPresenterProfile(
   userId: string | null | undefined,
 ): Promise<PresenterProfile | null> {
   if (!userId) return null;
+  const supabase = requireSupabase();
+  // RPC first (migration 0018, one-time setup): presenter_avatar is
+  // a security-definer function exposing ONLY display_name +
+  // avatar_url, so when it exists EVERY viewer can render the
+  // uploader's real DP. When it is absent (the call errors), fall
+  // back to the direct profiles read below — RLS limits that read
+  // to the viewer's own row (or any row, for admins), so other
+  // viewers get null and the initial fallback, never a fake photo.
   try {
-    const supabase = requireSupabase();
+    const { data, error } = await supabase.rpc('presenter_avatar', {
+      p_user_id: userId,
+    });
+    if (!error) {
+      const rows = data as
+        | { display_name?: string | null; avatar_url?: string | null }[]
+        | null;
+      if (!rows || rows.length === 0) return null;
+      return {
+        displayName: rows[0].display_name ?? null,
+        avatarUrl: rows[0].avatar_url ?? null,
+      };
+    }
+  } catch {
+    // RPC missing — fall through to the direct read.
+  }
+  try {
     const { data, error } = await supabase
       .from('profiles')
       .select('display_name, avatar_url')

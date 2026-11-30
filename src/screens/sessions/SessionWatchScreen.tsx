@@ -171,8 +171,10 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // Completed-session TOTAL (APK v3 item 5): joinedCount above is
   // the ALIVE-window roster (decays to ~0 minutes after a session
   // ends — the user saw no viewership figure on completed sessions).
-  // totalJoined counts every participant row ever recorded. The
-  // viewer only ever SEES it when RLS lets them read the full roster
+  // totalJoined counts every participant row ever recorded. It is
+  // SET only from a number this viewer may honestly see: a verified
+  // total from the 0017 definer RPC (a true total, for everyone), or
+  // the direct-read fallback when RLS lets them read the full roster
   // (admin, or a participant of this session — amParticipant);
   // guests/non-participants get no number rather than a false one.
   const [totalJoined, setTotalJoined] = useState<number | null>(null);
@@ -799,16 +801,21 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     };
   }, [user, joined, status, sessionId, refreshJoinedCount]);
 
-  // Completed-total fetch (APK v3 item 5): only when the session is
-  // COMPLETED and this viewer may read the full roster (admin or a
-  // participant). Runs when the status flips to completed too, so a
-  // viewer who sat through the end sees the total appear.
+  // Completed-total fetch (APK v3 item 5): runs for every viewer of
+  // a COMPLETED session — the getter is RPC-first (migration 0017),
+  // and a verified RPC total is a true total anyone may see. The
+  // direct-read fallback is only taken into state when this viewer
+  // may read the full roster (admin or a participant). Runs when the
+  // status flips to completed too, so a viewer who sat through the
+  // end sees the total appear.
   useEffect(() => {
-    if (status !== 'completed' || !user) return;
-    if (!user.isAdmin && !amParticipant) return;
+    if (status !== 'completed') return;
     let active = true;
-    void getSessionTotalJoined(sessionId).then((n) => {
-      if (active) setTotalJoined(n);
+    void getSessionTotalJoined(sessionId).then((res) => {
+      if (!active || !res) return;
+      if (res.verified || user?.isAdmin || amParticipant) {
+        setTotalJoined(res.total);
+      }
     });
     return () => {
       active = false;

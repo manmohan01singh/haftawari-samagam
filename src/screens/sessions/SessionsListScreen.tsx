@@ -83,11 +83,14 @@ export function SessionsListScreen({ navigation, route }: Props) {
   const { user, isAdmin } = useAuth();
   const presenceKeyHint = user?.id ?? null;
   // Completed-session join totals (APK v3 item 5): batch-fetched for
-  // the completed set, displayed on a card ONLY when this viewer may
+  // the completed set. When the totals come from the 0017 definer RPC
+  // (totalsVerified) they are TRUE totals, displayed to every viewer;
+  // the direct-read fallback is displayed ONLY when this viewer may
   // read that session's full roster (admin, or a participant of it —
   // the RLS gate documented in sessionService). Guests and
   // non-participant members see no figure rather than a partial one.
   const [joinTotals, setJoinTotals] = useState<Map<string, number>>(new Map());
+  const [totalsVerified, setTotalsVerified] = useState(false);
   const [myJoinedIds, setMyJoinedIds] = useState<Set<string>>(new Set());
   // 15s tick: labels on this screen are minute-granularity, but the
   // UPCOMING → NOW PLAYING flip itself must be SEEN by a user sitting
@@ -245,21 +248,30 @@ export function SessionsListScreen({ navigation, route }: Props) {
     const ids = completedIdsKey ? completedIdsKey.split(',') : [];
     let cancelled = false;
     void (async () => {
-      if (!user || ids.length === 0) {
+      if (ids.length === 0) {
         if (!cancelled) {
           setJoinTotals(new Map());
+          setTotalsVerified(false);
           setMyJoinedIds(new Set());
         }
         return;
       }
-      const [totals, mine] = await Promise.all([
-        getSessionJoinTotals(ids),
-        isAdmin
-          ? Promise.resolve(new Set<string>(ids))
-          : getMyJoinedSessionIds(ids, user.id),
-      ]);
+      // RPC-first (migration 0017): verified totals are true totals
+      // for everyone — guests included — so the fetch runs without a
+      // signed-in user too. The fallback path keeps the roster gate,
+      // which needs the viewer's own joined set.
+      const res = await getSessionJoinTotals(ids);
       if (cancelled) return;
-      setJoinTotals(totals);
+      setJoinTotals(res.totals);
+      setTotalsVerified(res.verified);
+      if (res.verified || !user) {
+        setMyJoinedIds(new Set());
+        return;
+      }
+      const mine = isAdmin
+        ? new Set<string>(ids)
+        : await getMyJoinedSessionIds(ids, user.id);
+      if (cancelled) return;
       setMyJoinedIds(mine);
     })();
     return () => {
@@ -290,13 +302,22 @@ export function SessionsListScreen({ navigation, route }: Props) {
         onPress={handlePressSession}
         presenceKeyHint={presenceKeyHint}
         totalJoined={
-          section.status === 'completed' && (isAdmin || myJoinedIds.has(item.session.id))
+          section.status === 'completed' &&
+          (totalsVerified || isAdmin || myJoinedIds.has(item.session.id))
             ? (joinTotals.get(item.session.id) ?? null)
             : undefined
         }
       />
     ),
-    [nowMinute, handlePressSession, presenceKeyHint, isAdmin, myJoinedIds, joinTotals],
+    [
+      nowMinute,
+      handlePressSession,
+      presenceKeyHint,
+      isAdmin,
+      myJoinedIds,
+      joinTotals,
+      totalsVerified,
+    ],
   );
 
   const renderSectionFooter = useCallback(

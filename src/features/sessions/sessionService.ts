@@ -166,53 +166,100 @@ export async function getJoinedParticipantCount(sessionId: string): Promise<numb
  * guests are presence-only and leave no row, so a guest-inclusive
  * view count does not exist in the data and is never fabricated.
  *
- * RLS honesty gate: participants_select lets a caller read the FULL
- * roster only when they are an admin or a participant of that
- * session; anyone else's count query silently returns just their own
- * rows. Callers must therefore only DISPLAY this total when the
- * viewer is an admin or a participant of the session (see
- * getMyJoinedSessionIds) — a partial count shown as a total would be
- * a fabricated number. Returns null on any error so the UI hides the
- * figure instead of showing a wrong 0. (A count-only security-definer
- * RPC that would let EVERYONE see true totals is specified as
- * migration 0017 — not yet applied.)
+ * RPC-first (migration 0017, one-time setup): session_join_total is
+ * a count-only security-definer function — when it exists, its
+ * result is the TRUE total for every viewer, and the result is
+ * flagged `verified: true` so callers may display it to anyone.
+ * When the RPC is absent the getter falls back to the direct read
+ * below and flags `verified: false`:
+ *
+ * RLS honesty gate for the fallback: participants_select lets a
+ * caller read the FULL roster only when they are an admin or a
+ * participant of that session; anyone else's count query silently
+ * returns just their own rows. Callers must therefore only DISPLAY
+ * an unverified total when the viewer is an admin or a participant
+ * of the session (see getMyJoinedSessionIds) — a partial count shown
+ * as a total would be a fabricated number. Returns null on any error
+ * so the UI hides the figure instead of showing a wrong 0.
  */
-export async function getSessionTotalJoined(sessionId: string): Promise<number | null> {
+export interface SessionJoinTotal {
+  total: number;
+  /** True when the number came from the 0017 definer RPC (a true
+   *  total, displayable to every viewer). False = direct-read
+   *  fallback, displayable only under the admin/participant gate. */
+  verified: boolean;
+}
+
+export async function getSessionTotalJoined(
+  sessionId: string,
+): Promise<SessionJoinTotal | null> {
+  try {
+    const supabase = requireSupabase();
+    const { data, error } = await supabase.rpc('session_join_total', {
+      p_session_id: sessionId,
+    });
+    if (!error && data != null) {
+      const n = Number(data as unknown);
+      if (Number.isFinite(n)) return { total: n, verified: true };
+    }
+  } catch {
+    // RPC missing — fall through to the direct read.
+  }
   try {
     const supabase = requireSupabase();
     const { count, error } = await supabase
       .from('session_participants')
       .select('*', { count: 'exact', head: true })
       .eq('session_id', sessionId);
-    if (error) return null;
-    return count ?? null;
+    if (error || count == null) return null;
+    return { total: count, verified: false };
   } catch {
     return null;
   }
 }
 
 /**
- * Batch version of getSessionTotalJoined for list surfaces: one
- * query, aggregated client-side. Sessions missing from the map had
+ * Batch version of getSessionTotalJoined for list surfaces. RPC-first
+ * (session_join_totals, migration 0017): one call, TRUE totals,
+ * `verified: true`. Fallback: one direct query aggregated
+ * client-side, `verified: false` — sessions missing from the map had
  * no readable rows (or the query failed — fail-soft empty map);
- * callers apply the same admin/participant display gate.
+ * callers apply the admin/participant display gate to unverified
+ * totals.
  */
-export async function getSessionJoinTotals(sessionIds: string[]): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  if (sessionIds.length === 0) return out;
+export async function getSessionJoinTotals(
+  sessionIds: string[],
+): Promise<{ totals: Map<string, number>; verified: boolean }> {
+  const totals = new Map<string, number>();
+  if (sessionIds.length === 0) return { totals, verified: false };
+  try {
+    const supabase = requireSupabase();
+    const { data, error } = await supabase.rpc('session_join_totals', {
+      p_session_ids: sessionIds,
+    });
+    if (!error && Array.isArray(data)) {
+      for (const row of data as { session_id: string; total: unknown }[]) {
+        const n = Number(row.total);
+        if (Number.isFinite(n)) totals.set(row.session_id, n);
+      }
+      return { totals, verified: true };
+    }
+  } catch {
+    // RPC missing — fall through to the direct read.
+  }
   try {
     const supabase = requireSupabase();
     const { data, error } = await supabase
       .from('session_participants')
       .select('session_id')
       .in('session_id', sessionIds);
-    if (error || !data) return out;
+    if (error || !data) return { totals, verified: false };
     for (const row of data as { session_id: string }[]) {
-      out.set(row.session_id, (out.get(row.session_id) ?? 0) + 1);
+      totals.set(row.session_id, (totals.get(row.session_id) ?? 0) + 1);
     }
-    return out;
+    return { totals, verified: false };
   } catch {
-    return out;
+    return { totals, verified: false };
   }
 }
 
