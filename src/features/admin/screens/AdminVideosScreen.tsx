@@ -35,6 +35,7 @@ import {
 } from '../adminService';
 import { deriveStatus } from '../../sessions/stateMachine';
 import { APP_REGISTRY_CHANNELS, useActiveChannels } from '../../channels/channelsService';
+import { useChannelAvatars } from '../../channels/useChannelAvatars';
 import {
   ADMIN_PRESENTER_CHANNEL_ID,
   ADMIN_PRESENTER_TITLE,
@@ -98,7 +99,23 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
     for (const c of resolvedChannels) map.set(c.youtubeChannelId, c.avatarUrl);
     return map;
   }, [resolvedChannels]);
+  // Presenter-logo fallback for channels OUTSIDE the panel
+  // (presenter-DP fix, 30 Nov 2026): a fetch-and-add recording's
+  // own channel is often not in the registry ∪ DB panel, so its
+  // presenter line showed the initial letter while the channel
+  // has a real YouTube DP. Resolved through the same cached
+  // channels.list batch as the panel (see useChannelAvatars).
   const [videos, setVideos] = useState<Video[] | null>(null);
+  const outsidePanelChannelIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const v of videos ?? []) {
+      if (v.channel_id && !isAdminPresenter(v.channel_id) && !resolvedAvatarById.get(v.channel_id)) {
+        ids.push(v.channel_id);
+      }
+    }
+    return ids;
+  }, [videos, resolvedAvatarById]);
+  const outsidePanelAvatars = useChannelAvatars(outsidePanelChannelIds);
   const [categories, setCategories] = useState<Category[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -512,6 +529,15 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
           name: video.channel_title ?? reg.title,
           avatarUrl: resolvedAvatarById.get(video.channel_id) ?? reg.avatarUrl,
           letter: reg.title.charAt(0),
+        };
+      }
+      // Outside the panel (fetch-and-add's own channel): the DP
+      // resolved by the fallback hook above, else the initial.
+      if (video.channel_title) {
+        return {
+          name: video.channel_title,
+          avatarUrl: outsidePanelAvatars.get(video.channel_id) ?? null,
+          letter: video.channel_title.charAt(0),
         };
       }
     }

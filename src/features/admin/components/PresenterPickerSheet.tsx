@@ -5,6 +5,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { Video } from '../../../types/database';
 import { APP_REGISTRY_CHANNELS, useActiveChannels, type AppChannel } from '../../channels/channelsService';
+import { useChannelAvatars } from '../../channels/useChannelAvatars';
 import {
   ADMIN_PRESENTER_CHANNEL_ID,
   ADMIN_PRESENTER_TITLE,
@@ -85,9 +86,10 @@ export function presenterPickAvatarUrl(
   pick: string,
   adminAvatarUrl: string | null,
   channels?: AppChannel[],
+  originalAvatarUrl?: string | null,
 ): string | null {
   if (pick === PRESENTER_PICK_ADMIN) return adminAvatarUrl;
-  if (pick === PRESENTER_PICK_ORIGINAL) return null;
+  if (pick === PRESENTER_PICK_ORIGINAL) return originalAvatarUrl ?? null;
   const resolved = channels?.find((c) => c.youtubeChannelId === pick)?.avatarUrl;
   if (resolved) return resolved;
   return APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === pick)?.avatarUrl ?? null;
@@ -123,7 +125,20 @@ export function PresenterRow({
   // row's channel DP comes from here, never the static registry
   // alone (see presenterPickAvatarUrl).
   const { channels } = useActiveChannels();
-  const avatarUrl = presenterPickAvatarUrl(pick, adminAvatarUrl, channels);
+  // Original-channel DP (presenter-DP fix, 30 Nov 2026): the
+  // recording's own channel is often OUTSIDE the panel (a
+  // fetch-and-add channel), so its logo comes from the by-id
+  // fallback hook — the row shows the channel's real DP instead
+  // of the generic icon when one resolves.
+  const originalAvatars = useChannelAvatars([
+    pick === PRESENTER_PICK_ORIGINAL ? video?.channel_id : null,
+  ]);
+  const avatarUrl = presenterPickAvatarUrl(
+    pick,
+    adminAvatarUrl,
+    channels,
+    video?.channel_id ? (originalAvatars.get(video.channel_id) ?? null) : null,
+  );
   const showBuiltIn = pick === PRESENTER_PICK_ADMIN && adminBuiltInSource != null;
   const text = presenterPickLabel(pick, video);
   return (
