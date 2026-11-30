@@ -66,6 +66,13 @@ export interface ThemeContextValue {
   /** The dual-UI mode (Phase 5). */
   uiMode: UiMode;
   setUiMode: (mode: UiMode) => void;
+  /**
+   * True once the persisted theme + UI mode have been read from
+   * storage (APK v2 theme-flash fix). The native splash gate waits
+   * for this so the first PAINTED frame already carries the saved
+   * theme instead of painting the system default and then flipping.
+   */
+  hydrated: boolean;
 }
 
 const defaultValue: ThemeContextValue = {
@@ -75,6 +82,9 @@ const defaultValue: ThemeContextValue = {
   isDark: false,
   uiMode: 'youtube',
   setUiMode: () => undefined,
+  // Out-of-provider consumers (tests, the error boundary) must
+  // never gate on hydration — only the real provider reports false.
+  hydrated: true,
 };
 
 export const ThemeContext = createContext<ThemeContextValue>(defaultValue);
@@ -87,14 +97,49 @@ function isUiMode(value: string | null): value is UiMode {
   return value === 'youtube' || value === 'advanced';
 }
 
+/**
+ * Synchronous first read on web (the preferencesStore / avatarStore
+ * pattern): AsyncStorage on web is localStorage under the same key,
+ * so the provider can START with the saved values and the first
+ * painted frame is already correct. Native cannot read storage
+ * synchronously — there the async load below lands while the OS
+ * splash is still up (App's SplashGate waits for `hydrated`), so
+ * the first painted frame is correct there too (APK v2: the app
+ * used to paint the system scheme — dark on a dark-mode phone —
+ * and then flip to the saved light/cream theme a beat later).
+ */
+function initialPreferenceFromWebStorage(): ThemePreference {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 'system';
+    const raw = window.localStorage.getItem(THEME_PREFERENCE_KEY);
+    return isThemePreference(raw) ? raw : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+function initialUiModeFromWebStorage(): UiMode {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 'youtube';
+    const raw = window.localStorage.getItem(UI_MODE_KEY);
+    return isUiMode(raw) ? raw : 'youtube';
+  } catch {
+    return 'youtube';
+  }
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const systemScheme = useColorScheme();
-  const [preference, setPreferenceState] = useState<ThemePreference>('system');
-  const [uiMode, setUiModeState] = useState<UiMode>('youtube');
+  const [preference, setPreferenceState] = useState<ThemePreference>(
+    initialPreferenceFromWebStorage,
+  );
+  const [uiMode, setUiModeState] = useState<UiMode>(initialUiModeFromWebStorage);
+  const [hydrated, setHydrated] = useState(false);
 
-  // Load the persisted theme choice once. Until this resolves the
-  // provider renders with the default (system), which matches a
-  // fresh install exactly.
+  // Load the persisted theme choice + dual-UI mode once (one read
+  // pass, one hydration signal). On web this re-reads the same
+  // values the synchronous initialisers already applied; on native
+  // it is the read the splash gate waits for.
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -102,26 +147,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         const storedTheme = await AsyncStorage.getItem(THEME_PREFERENCE_KEY);
         if (cancelled) return;
         if (isThemePreference(storedTheme)) setPreferenceState(storedTheme);
-      } catch {
-        // Storage unavailable (web private mode etc.) — keep defaults.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Same one-shot load for the dual-UI mode (Phase 5).
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
         const storedMode = await AsyncStorage.getItem(UI_MODE_KEY);
         if (cancelled) return;
         if (isUiMode(storedMode)) setUiModeState(storedMode);
       } catch {
-        // Storage unavailable — keep the classic interface.
+        // Storage unavailable (web private mode etc.) — keep defaults.
       }
+      if (!cancelled) setHydrated(true);
     })();
     return () => {
       cancelled = true;
@@ -153,8 +185,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       isDark,
       uiMode,
       setUiMode,
+      hydrated,
     }),
-    [colors, preference, setPreference, isDark, uiMode, setUiMode],
+    [colors, preference, setPreference, isDark, uiMode, setUiMode, hydrated],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

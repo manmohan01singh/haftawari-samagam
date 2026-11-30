@@ -44,9 +44,20 @@ try {
  * Lives inside AuthProvider: hides the splash as soon as auth
  * loading resolves, with a 3.5s safety timeout so a slow or stuck
  * session check can never hold the splash forever.
+ *
+ * APK v2 (theme flash): the gate ALSO waits for the theme
+ * provider's storage hydration. Native AsyncStorage reads are
+ * async, so without this the app painted its first frames with the
+ * system scheme (dark on a dark-mode phone) and flipped to the
+ * saved light / cream theme a beat later — the user's "opens dark,
+ * then light" report. The splash now covers exactly that gap; the
+ * same 3.5s timeout backstops a stuck storage read, so startup is
+ * never held hostage. On web hideAsync is a no-op and the theme's
+ * synchronous localStorage first-read already paints correctly.
  */
 function SplashGate() {
   const { loading } = useAuth();
+  const { hydrated: themeHydrated } = useTheme();
   const hiddenRef = useRef(false);
 
   useEffect(() => {
@@ -59,13 +70,13 @@ function SplashGate() {
         // Web / unavailable — nothing to hide.
       }
     };
-    if (!loading) {
+    if (!loading && themeHydrated) {
       hide();
       return undefined;
     }
     const timer = setTimeout(hide, 3500);
     return () => clearTimeout(timer);
-  }, [loading]);
+  }, [loading, themeHydrated]);
 
   return null;
 }
