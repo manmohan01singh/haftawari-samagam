@@ -30,6 +30,8 @@ import {
   type PresenceHandle,
 } from '../../features/presence/presenceService';
 import { useOfficialChannel } from '../../features/channel';
+import { getChannelInfoCached } from '../../features/channels/channelCache';
+import { OFFICIAL_CHANNEL_ID, type YouTubeChannelInfo } from '../../lib/youtube';
 import {
   ADMIN_PRESENTER_TITLE,
   fetchPresenterProfile,
@@ -209,6 +211,9 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // Channel identity for the sheet's channel row (YouTube-live
   // parity, user request 27 Nov): catalogue sessions belong to the
   // official channel — the same source Watch uses for archive rows.
+  // A session presented under a PICKED channel overrides this with
+  // that channel (the presenter resolution beside the presenter
+  // profile below); this hook remains the no-pick fallback.
   const officialChannel = useOfficialChannel();
   const [presenceCount, setPresenceCount] = useState<number | null>(null);
   const [playerReady, setPlayerReady] = useState(false);
@@ -296,6 +301,52 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       active = false;
     };
   }, [presenterUserId]);
+  // Presenter channel (viewer fix, 30 Nov 2026): a session
+  // presented under a PICKED channel (the session/video rows'
+  // channel_id, set by the create / Go-LIVE flows) must show THAT
+  // channel's logo, name and subscriber count in the band and
+  // name it in the dock — the old build always rendered the
+  // OFFICIAL channel here, so the presenting channel's logo
+  // never appeared (user report). Info comes from the same
+  // cached channels.list path the rest of the app uses
+  // (getChannelInfoCached — one unit, 6h cache, never
+  // search.list); while it is in flight (or genuinely
+  // unresolvable) the band falls back to the session's stored
+  // channel_title + the initial-letter avatar — never a fake
+  // logo. No pick (or the official channel itself) keeps the
+  // official channel exactly as before.
+  const presenterChannelId = presenterIsAdmin
+    ? null
+    : (session?.channel_id ?? video?.channel_id ?? null);
+  const [presenterChannelState, setPresenterChannelState] = useState<{
+    id: string;
+    info: YouTubeChannelInfo | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!presenterChannelId || presenterChannelId === OFFICIAL_CHANNEL_ID) return;
+    let active = true;
+    void getChannelInfoCached(presenterChannelId)
+      .then((info) => {
+        if (active) setPresenterChannelState({ id: presenterChannelId, info });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [presenterChannelId]);
+  const presenterChannel =
+    presenterChannelState?.id === presenterChannelId ? presenterChannelState.info : null;
+  const bandChannel =
+    presenterChannelId && presenterChannelId !== OFFICIAL_CHANNEL_ID
+      ? presenterChannel
+      : officialChannel;
+  const bandChannelId = presenterChannelId ?? bandChannel?.channelId ?? OFFICIAL_CHANNEL_ID;
+  const bandTitle =
+    bandChannel?.title ??
+    session?.channel_title ??
+    video?.channel_title ??
+    officialChannel?.title ??
+    '';
   const durationSeconds = video?.duration_seconds ?? null;
   const isHosted = (video?.source ?? 'youtube') === 'hosted';
   // Unified seek/play dispatch: session sync talks to whichever
@@ -408,7 +459,9 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         youtubeVideoId: video.youtube_video_id ?? null,
         videoRowId: video.id,
         title: session.title?.trim() || video.title?.trim() || 'Samagam',
-        channelLine: presenterIsAdmin ? ADMIN_PRESENTER_TITLE : (officialChannel?.title ?? ''),
+        channelLine: presenterIsAdmin
+          ? ADMIN_PRESENTER_TITLE
+          : (session?.channel_title ?? video?.channel_title ?? officialChannel?.title ?? ''),
         thumbnailUrl:
           video.thumbnail_url ??
           (video.youtube_video_id
@@ -431,7 +484,9 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       youtubeVideoId: video.youtube_video_id ?? null,
       videoRowId: video.id,
       title: session.title?.trim() || video.title?.trim() || 'Samagam',
-      channelLine: presenterIsAdmin ? ADMIN_PRESENTER_TITLE : (officialChannel?.title ?? ''),
+      channelLine: presenterIsAdmin
+          ? ADMIN_PRESENTER_TITLE
+          : (session?.channel_title ?? video?.channel_title ?? officialChannel?.title ?? ''),
       thumbnailUrl:
         video.thumbnail_url ??
         (video.youtube_video_id
@@ -530,7 +585,9 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       youtubeVideoId: video.youtube_video_id ?? null,
       videoRowId: video.id,
       title: session.title?.trim() || video.title?.trim() || 'Samagam',
-      channelLine: presenterIsAdmin ? ADMIN_PRESENTER_TITLE : (officialChannel?.title ?? ''),
+      channelLine: presenterIsAdmin
+          ? ADMIN_PRESENTER_TITLE
+          : (session?.channel_title ?? video?.channel_title ?? officialChannel?.title ?? ''),
       thumbnailUrl:
         video.thumbnail_url ??
         (video.youtube_video_id
@@ -1795,17 +1852,17 @@ export function SessionWatchScreen({ route, navigation }: Props) {
                 </Text>
               </View>
             </View>
-          ) : officialChannel ? (
+          ) : bandChannel || bandTitle ? (
             <Pressable
               style={({ pressed }) => [styles.channelPress, pressed && styles.pressed]}
-              onPress={() => navigation.navigate('Channel', { channelId: officialChannel.channelId })}
+              onPress={() => navigation.navigate('Channel', { channelId: bandChannelId })}
               accessibilityRole="button"
-              accessibilityLabel={`View channel ${officialChannel.title}`}
+              accessibilityLabel={`View channel ${bandTitle}`}
             >
               <View style={styles.channelAvatarClip}>
-                {officialChannel.avatarUrl ? (
+                {bandChannel?.avatarUrl ? (
                   <Image
-                    source={{ uri: officialChannel.avatarUrl }}
+                    source={{ uri: bandChannel.avatarUrl }}
                     style={styles.channelAvatar}
                     contentFit="cover"
                     cachePolicy="memory-disk"
@@ -1813,18 +1870,18 @@ export function SessionWatchScreen({ route, navigation }: Props) {
                 ) : (
                   <View style={[styles.channelAvatar, styles.avatarFallback]}>
                     <Text style={styles.avatarInitial}>
-                      {officialChannel.title.charAt(0).toUpperCase()}
+                      {bandTitle.charAt(0).toUpperCase()}
                     </Text>
                   </View>
                 )}
               </View>
               <View style={styles.channelLines}>
                 <Text style={styles.channelNameText} numberOfLines={1} ellipsizeMode="tail">
-                  {officialChannel.title}
+                  {bandTitle}
                 </Text>
-                {officialChannel.subscriberCount != null ? (
+                {bandChannel?.subscriberCount != null ? (
                   <Text style={styles.channelMeta} numberOfLines={1}>
-                    {`${formatCount(officialChannel.subscriberCount)} subscribers`}
+                    {`${formatCount(bandChannel.subscriberCount)} subscribers`}
                   </Text>
                 ) : null}
               </View>

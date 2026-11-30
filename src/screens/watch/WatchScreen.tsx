@@ -158,6 +158,16 @@ export function WatchScreen({ route, navigation }: Props) {
   // hidden (there is no channel to follow).
   const presenterAdmin = isAdminPresenter(resolved?.row?.channel_id);
   const presenterUserId = presenterAdmin ? (resolved?.row?.created_by ?? null) : null;
+  // Presenter channel (viewer fix, 30 Nov 2026): a catalogue /
+  // hosted row presented under a PICKED channel (row.channel_id,
+  // written by the presenter flows) heads its Watch page with
+  // THAT channel — logo, name, handle, follow pill. The old
+  // build resolved EVERY row's channel as the official channel,
+  // so a picked presenter's logo never appeared here either.
+  const rowPresenterChannelId =
+    resolved?.row?.channel_id && !isAdminPresenter(resolved.row.channel_id)
+      ? resolved.row.channel_id
+      : null;
   const [presenterProfile, setPresenterProfile] = useState<PresenterProfile | null>(null);
   useEffect(() => {
     // State is set only in the async callback (never synchronously
@@ -184,7 +194,7 @@ export function WatchScreen({ route, navigation }: Props) {
   // which wins over the official default — and the seed-then-reload
   // below matches the Channel screen, so both pages always agree.
   const { following, toggleFollow, reload: reloadFollow } = useChannelFollow(
-    resolved?.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
+    rowPresenterChannelId ?? resolved?.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
   );
   useEffect(() => {
     void ensureDefaultFollowsSeeded().then(() => reloadFollow());
@@ -386,6 +396,11 @@ export function WatchScreen({ route, navigation }: Props) {
   // the embed allows).
   const [rescueKey, setRescueKey] = useState<string | null>(null);
   const rescueRef = useRef<YouTubePlayerHandle>(null);
+  // Whether the current rescue mount has EVER reported playing:
+  // the fresh-open retry (in the rescue's onReady below) must
+  // never override a viewer who already played and deliberately
+  // paused inside the retry window.
+  const rescuePlayedRef = useRef(false);
   const rescueActive = rescueKey != null && rescueKey === playerKey;
   useEffect(() => {
     if (!persistent || !isFocused || !resolved || !playerKey) return;
@@ -818,12 +833,14 @@ export function WatchScreen({ route, navigation }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoRowId, youtubeVideoId, watchKey]);
 
-  // Channel info for the channel row (official channel for archive rows).
+  // Channel info for the channel row (official channel for
+  // archive rows; the row's PRESENTER channel when one was
+  // picked — viewer fix, 30 Nov 2026).
   useEffect(() => {
     if (!resolved) return;
     if (!resolved.row && !resolved.channelId) return;
     let active = true;
-    const target = resolved.row ? null : resolved.channelId;
+    const target = resolved.row ? rowPresenterChannelId : resolved.channelId;
     const promise = target ? getChannelInfoCached(target) : Promise.resolve(officialChannel);
     void promise
       .then((info) => {
@@ -833,7 +850,7 @@ export function WatchScreen({ route, navigation }: Props) {
     return () => {
       active = false;
     };
-  }, [resolved, officialChannel]);
+  }, [resolved, officialChannel, rowPresenterChannelId]);
 
   // Up Next: other published archive recordings first; if the local
   // catalogue is thin (< 4), fall back to the channel's real uploads
@@ -1340,7 +1357,33 @@ export function WatchScreen({ route, navigation }: Props) {
               youtubeVideoId={resolved.youtubeVideoId}
               autoplay={autoplayEnabled}
               facadeDeadlineMs={8000}
-              onPlayingChange={(p) => usePlaybackStore.getState().setPlaying(p)}
+              onPlayingChange={(p) => {
+                if (p) rescuePlayedRef.current = true;
+                usePlaybackStore.getState().setPlaying(p);
+              }}
+              onReady={() => {
+                // Fresh-open play (viewer fix, 30 Nov 2026):
+                // the rescue IS the open the viewer tapped —
+                // command play at ready instead of trusting the
+                // embed URL's autoplay alone (blocked outside
+                // the gesture chain on web; racy in the native
+                // WebView). The web player queues the command
+                // until its IFrame API registers; one delayed
+                // retry covers the native command race, firing
+                // only while this rescue still owns the item
+                // (suppression is its ownership flag) and the
+                // mount has never reported playing.
+                if (!autoplayEnabled) return;
+                rescuePlayedRef.current = false;
+                rescueRef.current?.play();
+                const key = playerKey;
+                setTimeout(() => {
+                  if (rescuePlayedRef.current) return;
+                  if (usePlaybackStore.getState().suppressedKey === key) {
+                    rescueRef.current?.play();
+                  }
+                }, 900);
+              }}
             />
           ) : settling ? (
             // Expand settle: NO poster, NO spinner — a competing
@@ -1377,7 +1420,16 @@ export function WatchScreen({ route, navigation }: Props) {
             <YouTubePlayer
               ref={sessionYtRef}
               youtubeVideoId={resolved.youtubeVideoId}
+              autoplay={autoplayEnabled}
               facadeDeadlineMs={8000}
+              onReady={() => {
+                // A session watch the viewer tapped into starts
+                // playing (viewer fix, 30 Nov 2026): this
+                // in-screen player used to mount with NO
+                // autoplay at all and sit on the YouTube poster
+                // until a second tap on the embed.
+                if (autoplayEnabled) sessionYtRef.current?.play();
+              }}
             />
           ) : (
             <View style={styles.playerThumb} />
@@ -1493,7 +1545,9 @@ export function WatchScreen({ route, navigation }: Props) {
     // avatar or handle.
     const channelName = presenterAdmin
       ? ADMIN_PRESENTER_TITLE
-      : (channel?.title ?? resolved.channelTitle);
+      : (channel?.title ??
+        (rowPresenterChannelId ? resolved.row?.channel_title : null) ??
+        resolved.channelTitle);
     const channelAvatar = presenterAdmin
       ? (presenterProfile?.avatarUrl ?? null)
       : (channel?.avatarUrl ?? null);
