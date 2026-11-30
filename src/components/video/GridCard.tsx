@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { layout, radii, spacing, useTheme, type ThemeColors } from '../../theme';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { formatDuration } from './VideoCard';
 import type { CardVideoData } from './cardData';
@@ -26,22 +27,24 @@ interface GridCardProps {
 export const GridCard = memo(function GridCard({ data, onPress, menuActions }: GridCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the thumbnail box.
+  const thumbAspect = useAspectHeight();
   const [menuOpen, setMenuOpen] = useState(false);
   const isLive = data.broadcastState === 'live';
   return (
     <View style={styles.cell}>
       <Pressable onPress={onPress} style={({ pressed }) => [styles.card, pressed && styles.cardPressed]} accessibilityRole="button" accessibilityLabel={data.title}>
-        <View style={styles.thumbnailWrap}>
+        <View style={styles.thumbnailWrap} onLayout={thumbAspect.onLayout}>
           {data.thumbnailUrl ? (
             <Image
               source={{ uri: data.thumbnailUrl }}
-              style={styles.thumbnail}
+              style={[styles.thumbnail, thumbAspect.heightStyle]}
               contentFit="cover"
               cachePolicy="memory-disk"
               transition={150}
             />
           ) : (
-            <View style={[styles.thumbnail, styles.thumbnailEmpty]} />
+            <View style={[styles.thumbnail, styles.thumbnailEmpty, thumbAspect.heightStyle]} />
           )}
           {isLive ? (
             <View style={styles.liveBadge}>

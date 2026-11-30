@@ -6,6 +6,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { isSupabaseConfigured } from '../../lib/supabase';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { layout, radii, spacing, useTheme, type ThemeColors } from '../../theme';
 import { useCurrentUser, usePlaylistDetail } from '../../features/library/hooks';
 import { removePlaylistItem } from '../../features/library/libraryService';
@@ -34,6 +35,8 @@ type Props = NativeStackScreenProps<LibraryRootStackParamList, 'Playlist'>;
 export function PlaylistScreen({ navigation, route }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the cover box.
+  const coverAspect = useAspectHeight();
   const { playlistId } = route.params;
   const { user } = useCurrentUser();
   const detailState = usePlaylistDetail(playlistId, user?.id ?? null);
@@ -125,12 +128,13 @@ export function PlaylistScreen({ navigation, route }: Props) {
               detail.items[0]?.video.thumbnail_url ?? null,
             ) as string,
           }}
-          style={styles.cover}
+          style={[styles.cover, coverAspect.heightStyle]}
           contentFit="cover"
           cachePolicy="memory-disk"
+          onLayout={coverAspect.onLayout}
         />
       ) : (
-        <View style={[styles.cover, styles.coverEmpty]}>
+        <View style={[styles.cover, styles.coverEmpty, coverAspect.heightStyle]} onLayout={coverAspect.onLayout}>
           <MaterialIcons name="playlist-play" size={40} color={colors.textSecondary} />
         </View>
       )}
@@ -159,7 +163,7 @@ export function PlaylistScreen({ navigation, route }: Props) {
         ) : null}
         </View>
       ) : null,
-    [detail, totalSeconds, actionError, detailState.error, styles, colors, navigation],
+    [detail, totalSeconds, actionError, detailState.error, styles, colors, navigation, coverAspect],
   );
 
   return (
@@ -178,7 +182,7 @@ export function PlaylistScreen({ navigation, route }: Props) {
         // Skeletons in the real geometry (cover + rows), not a lone
         // "Loading…" label on a blank page.
         <View style={styles.listPad}>
-          <View style={styles.coverSkeleton} />
+          <View style={[styles.coverSkeleton, coverAspect.heightStyle]} onLayout={coverAspect.onLayout} />
           <SkeletonCard variant="row" />
           <SkeletonCard variant="row" />
           <SkeletonCard variant="row" />

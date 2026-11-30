@@ -10,6 +10,7 @@ import { radii, spacing, typography, useTheme, type ThemeColors } from '../../..
 import type { AdminStackParamList, RootStackParamList } from '../../../navigation/types';
 import type { HostedAsset, Video } from '../../../types/database';
 import { isYouTubeConfigured, parseYouTubeVideoId } from '../../../lib/youtube';
+import { useAspectHeight } from '../../../lib/useAspectHeight';
 import {
   createHostedVideoDraft,
   createSession,
@@ -179,6 +180,8 @@ function WizardContent({
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const adminStyles = useMemo(() => createAdminStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the preview thumb.
+  const thumbAspect = useAspectHeight();
   const rootNavigation = useNavigation<NavigationProp<RootStackParamList>>();
   // Resolved channels (API-filled logos) for the presenter review
   // line — the static registry carries no logos for 7 of 9 channels.
@@ -1200,9 +1203,9 @@ function WizardContent({
           <View>
             <Text style={adminStyles.fieldLabel}>Thumbnail</Text>
             {currentThumb ? (
-              <Image source={{ uri: currentThumb }} style={styles.bigThumb} />
+              <Image source={{ uri: currentThumb }} style={[styles.bigThumb, thumbAspect.heightStyle]} onLayout={thumbAspect.onLayout} />
             ) : (
-              <View style={[styles.bigThumb, styles.previewThumbEmpty]}>
+              <View style={[styles.bigThumb, styles.previewThumbEmpty, thumbAspect.heightStyle]} onLayout={thumbAspect.onLayout}>
                 <Text style={styles.help}>No thumbnail yet</Text>
               </View>
             )}
@@ -1255,9 +1258,9 @@ function WizardContent({
         <View style={styles.stepBody}>
           <View style={styles.reviewCard}>
             {currentThumb ? (
-              <Image source={{ uri: currentThumb }} style={styles.bigThumb} />
+              <Image source={{ uri: currentThumb }} style={[styles.bigThumb, thumbAspect.heightStyle]} onLayout={thumbAspect.onLayout} />
             ) : (
-              <View style={[styles.bigThumb, styles.previewThumbEmpty]} />
+              <View style={[styles.bigThumb, styles.previewThumbEmpty, thumbAspect.heightStyle]} onLayout={thumbAspect.onLayout} />
             )}
             <Text style={styles.cardTitle} numberOfLines={2}>
               {title.trim() || video?.title}

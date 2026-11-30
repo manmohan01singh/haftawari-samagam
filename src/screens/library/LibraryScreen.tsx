@@ -19,6 +19,7 @@ import { useFocusEffect, useScrollToTop } from '@react-navigation/native';
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { isSupabaseConfigured } from '../../lib/supabase';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { layout, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import { ICON_HIT_SLOP } from '../../lib/touch';
@@ -80,6 +81,10 @@ export function LibraryScreen({ navigation }: Props) {
   // overlay bottom bar INCLUDING the device inset (first-APK fix).
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit heights for the thumbnail
+  // boxes (aspectRatio alone collapses on old TV Chromium).
+  const historyAspect = useAspectHeight();
+  const collectionAspect = useAspectHeight();
   const { user, loading: authLoading } = useCurrentUser();
   const scrollRef = React.useRef<React.ElementRef<typeof ScrollView>>(null);
   const historyListRef = React.useRef<FlatList>(null);
@@ -205,17 +210,17 @@ export function LibraryScreen({ navigation }: Props) {
             accessibilityRole="button"
             accessibilityLabel={item.video.title}
           >
-            <View style={styles.historyThumbWrap}>
+            <View style={styles.historyThumbWrap} onLayout={historyAspect.onLayout}>
               {thumbUrl ? (
                 <Image
                   source={{ uri: thumbUrl }}
-                  style={styles.historyThumb}
+                  style={[styles.historyThumb, historyAspect.heightStyle]}
                   contentFit="cover"
                   cachePolicy="memory-disk"
                   recyclingKey={item.video.id}
                 />
               ) : (
-                <View style={[styles.historyThumb, styles.thumbEmpty]} />
+                <View style={[styles.historyThumb, styles.thumbEmpty, historyAspect.heightStyle]} />
               )}
               {ratio != null ? (
                 <View style={styles.progressTrack}>
@@ -246,7 +251,7 @@ export function LibraryScreen({ navigation }: Props) {
         </View>
       );
     },
-    [openVideo, colors, styles],
+    [openVideo, colors, styles, historyAspect],
   );
 
   const displayName = profile?.display_name ?? null;
@@ -566,17 +571,17 @@ export function LibraryScreen({ navigation }: Props) {
                     accessibilityRole="button"
                     accessibilityLabel={item.title}
                   >
-                    <View style={styles.historyThumbWrap}>
+                    <View style={styles.historyThumbWrap} onLayout={historyAspect.onLayout}>
                       {item.thumbnailUrl ? (
                         <Image
                           source={{ uri: item.thumbnailUrl }}
-                          style={styles.historyThumb}
+                          style={[styles.historyThumb, historyAspect.heightStyle]}
                           contentFit="cover"
                           cachePolicy="memory-disk"
                           recyclingKey={item.youtubeVideoId}
                         />
                       ) : (
-                        <View style={[styles.historyThumb, styles.thumbEmpty]} />
+                        <View style={[styles.historyThumb, styles.thumbEmpty, historyAspect.heightStyle]} />
                       )}
                     </View>
                   </Pressable>
@@ -649,17 +654,17 @@ export function LibraryScreen({ navigation }: Props) {
                     accessibilityRole="button"
                     accessibilityLabel={item.title}
                   >
-                    <View style={styles.historyThumbWrap}>
+                    <View style={styles.historyThumbWrap} onLayout={historyAspect.onLayout}>
                       {item.thumbnailUrl ? (
                         <Image
                           source={{ uri: item.thumbnailUrl }}
-                          style={styles.historyThumb}
+                          style={[styles.historyThumb, historyAspect.heightStyle]}
                           contentFit="cover"
                           cachePolicy="memory-disk"
                           recyclingKey={item.key}
                         />
                       ) : (
-                        <View style={[styles.historyThumb, styles.thumbEmpty]} />
+                        <View style={[styles.historyThumb, styles.thumbEmpty, historyAspect.heightStyle]} />
                       )}
                     </View>
                   </Pressable>
@@ -766,7 +771,7 @@ export function LibraryScreen({ navigation }: Props) {
             onPress={() => navigation.navigate('Saved')}
             accessibilityRole="button"
           >
-            <View style={styles.collectionThumbWrap}>
+            <View style={styles.collectionThumbWrap} onLayout={collectionAspect.onLayout}>
               <View style={styles.stackEdge} pointerEvents="none" />
               {savedPreview[0] ? (
                 <Image
@@ -777,12 +782,12 @@ export function LibraryScreen({ navigation }: Props) {
                         savedPreview[0].video.thumbnail_url,
                       ) ?? undefined,
                   }}
-                  style={styles.collectionThumb}
+                  style={[styles.collectionThumb, collectionAspect.heightStyle]}
                   contentFit="cover"
                   cachePolicy="memory-disk"
                 />
               ) : (
-                <View style={[styles.collectionThumb, styles.thumbEmptyCenter]}>
+                <View style={[styles.collectionThumb, styles.thumbEmptyCenter, collectionAspect.heightStyle]}>
                   <MaterialIcons name="bookmark-border" size={30} color={colors.textSecondary} />
                 </View>
               )}

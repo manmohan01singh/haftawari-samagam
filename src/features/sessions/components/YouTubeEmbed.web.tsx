@@ -10,6 +10,7 @@ import React, {
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import { layout, useTheme, type ThemeColors } from '../../../theme';
+import { useAspectHeight } from '../../../lib/useAspectHeight';
 import type {
   EmbedQualityState,
   EmbedVolumeState,
@@ -64,6 +65,9 @@ export const YouTubeEmbed = memo(
   ) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
+    // TV fix (SW v104): measured explicit height for the 16:9 wrap —
+    // aspectRatio alone is ignored by old TV Chromium.
+    const aspect = useAspectHeight();
     // Freeze the start offset at mount (UX perf pass): the caller
     // passes a LIVE session offset that changes on every clock tick,
     // and the iframe src is built from it — without freezing, the src
@@ -228,7 +232,7 @@ export const YouTubeEmbed = memo(
       (initialHideControls ? '&controls=0' : '');
 
     return (
-      <View style={styles.wrap}>
+      <View style={[styles.wrap, aspect.heightStyle]} onLayout={aspect.onLayout}>
         <Iframe
           ref={frameRef}
           src={src}

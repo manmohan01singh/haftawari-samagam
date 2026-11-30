@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useMemo, useRef } from 'react';
 import { Animated, StyleSheet, View } from 'react-native';
 import { layout, nativeApp, radii, spacing, useTheme, type ThemeColors } from '../../theme';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 
 /**
  * Loading placeholder with the EXACT geometry of the real card, so the
@@ -23,6 +24,10 @@ export const SkeletonCard = memo(function SkeletonCard({
 }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit heights for the skeleton
+  // thumbnail boxes (aspectRatio alone collapses on old TV Chromium).
+  const thumbAspect = useAspectHeight();
+  const rowThumbAspect = useAspectHeight();
   const pulse = useRef(new Animated.Value(0.55)).current;
   useEffect(() => {
     const loop = Animated.loop(
@@ -38,7 +43,7 @@ export const SkeletonCard = memo(function SkeletonCard({
   if (variant === 'row') {
     return (
       <Animated.View style={[styles.rowCard, { opacity: pulse }]}>
-        <View style={styles.rowThumb} />
+        <View style={[styles.rowThumb, rowThumbAspect.heightStyle]} onLayout={rowThumbAspect.onLayout} />
         <View style={styles.rowLines}>
           <View style={[styles.line, { width: '88%' }]} />
           <View style={[styles.line, { width: '70%', marginTop: 6 }]} />
@@ -56,7 +61,7 @@ export const SkeletonCard = memo(function SkeletonCard({
   const isFeed = variant === 'feed';
   return (
     <Animated.View style={[isFeed ? styles.feedCard : styles.shelfCard, { opacity: pulse }]}>
-      <View style={[styles.thumbnail, isFeed ? styles.thumbnailFeed : styles.thumbnailShelf]} />
+      <View style={[styles.thumbnail, isFeed ? styles.thumbnailFeed : styles.thumbnailShelf, thumbAspect.heightStyle]} onLayout={thumbAspect.onLayout} />
       <View style={isFeed ? styles.feedBody : styles.shelfBody}>
         {isFeed ? (
           <>

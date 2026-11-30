@@ -8,6 +8,7 @@ import {
   reportVideoDurationIfMissing,
 } from '../../features/hosted/hostedService';
 import { layout, spacing, useTheme, type ThemeColors } from '../../theme';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 
 interface HostedWatchPlayerProps {
   videoId: string;
@@ -59,6 +60,9 @@ export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlaye
   function HostedWatchPlayer({ videoId, thumbnailUrl, title, startSeconds, autoplay = true, onPlayingChange, mini = false, onReady, sessionPaused, showScrubber, liveEdgeSeconds, lockRate, onTimeUpdate, onUserSeek }, ref) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the 16:9 wrap —
+  // aspectRatio alone is ignored by old TV Chromium.
+  const aspect = useAspectHeight();
   // State is keyed by videoId (same pattern as WatchScreen): a stale
   // entry for a previous video reads as 'loading', so the effect never
   // needs a synchronous setState to reset.
@@ -136,7 +140,7 @@ export const HostedWatchPlayer = forwardRef<HostedPlayerHandle, HostedWatchPlaye
   }
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, aspect.heightStyle]} onLayout={aspect.onLayout}>
       {thumbnailUrl ? (
         <Image
           source={{ uri: thumbnailUrl }}

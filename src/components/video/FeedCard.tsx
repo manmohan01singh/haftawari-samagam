@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { formatDuration } from './VideoCard';
 import { ICON_HIT_SLOP } from '../../lib/touch';
 import type { CardVideoData } from './cardData';
@@ -75,11 +76,16 @@ export const FeedCard = memo(function FeedCard({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const isLive = data.broadcastState === 'live';
   const isUpNext = variant === 'upNext';
+  // TV fix (SW v104): measured explicit heights for the thumbnail
+  // boxes — aspectRatio alone is ignored by old TV Chromium, which
+  // collapsed every card thumbnail on the TV Home feed.
+  const thumbAspect = useAspectHeight();
+  const upNextAspect = useAspectHeight();
   const [menuOpen, setMenuOpen] = React.useState(false);
   const hasMenu = !!menuActions && menuActions.length > 0;
 
   const thumbnail = (
-    <View style={styles.thumbnailWrap}>
+    <View style={styles.thumbnailWrap} onLayout={thumbAspect.onLayout}>
       {/* Placeholder behind the image (fix round 6, R5-5): while a
           thumbnail loads (or fails) the card shows the ੴ mark on
           the surface instead of a dead grey rectangle. */}
@@ -90,14 +96,14 @@ export const FeedCard = memo(function FeedCard({
         <Image
           recyclingKey={data.key}
           source={{ uri: data.thumbnailUrl }}
-          style={styles.thumbnail}
+          style={[styles.thumbnail, thumbAspect.heightStyle]}
           contentFit="cover"
           cachePolicy="memory-disk"
           transition={200}
           pointerEvents="none"
         />
       ) : (
-        <View style={[styles.thumbnail, styles.thumbnailEmpty]}>
+        <View style={[styles.thumbnail, styles.thumbnailEmpty, thumbAspect.heightStyle]}>
           <Image
             source={require('../../../assets/icon.png')}
             style={styles.thumbnailFallbackMark}
@@ -178,17 +184,17 @@ export const FeedCard = memo(function FeedCard({
         style={({ pressed }) => [styles.upNextCard, pressed && styles.cardPressed]}
         accessibilityRole="button"
       >
-        <View style={styles.upNextThumbWrap}>
+        <View style={styles.upNextThumbWrap} onLayout={upNextAspect.onLayout}>
           {data.thumbnailUrl ? (
             <Image
               source={{ uri: data.thumbnailUrl }}
-              style={styles.upNextThumb}
+              style={[styles.upNextThumb, upNextAspect.heightStyle]}
               contentFit="cover"
               cachePolicy="memory-disk"
               transition={150}
             />
           ) : (
-            <View style={[styles.upNextThumb, styles.thumbnailEmpty]}>
+            <View style={[styles.upNextThumb, styles.thumbnailEmpty, upNextAspect.heightStyle]}>
               <Image
                 source={require('../../../assets/icon.png')}
                 style={styles.upNextFallbackMark}

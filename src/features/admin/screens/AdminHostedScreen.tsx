@@ -1065,6 +1065,6 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.dangerSurface,
     },
     fileWarningText: { ...typography.body, color: colors.danger },
-    thumbPreview: { width: 160, aspectRatio: 16 / 9, borderRadius: radii.card },
+    thumbPreview: { width: 160, height: 90, aspectRatio: 16 / 9, borderRadius: radii.card },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'center' },
   });

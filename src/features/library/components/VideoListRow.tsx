@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { layout, radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
+import { useAspectHeight } from '../../../lib/useAspectHeight';
 import type { Video } from '../../../types/database';
 import { SMALL_ICON_HIT_SLOP } from '../../../lib/touch';
 import { formatClock, resumeRatio } from '../format';
@@ -45,6 +46,8 @@ export const VideoListRow = memo(function VideoListRow({
 }: VideoListRowProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the thumbnail box.
+  const thumbAspect = useAspectHeight();
   const ratio = resumePositionSeconds != null ? resumeRatio(resumePositionSeconds, video.duration_seconds) : null;
   const thumbUrl = listThumbnailUrl(video.youtube_video_id, video.thumbnail_url);
   const metaParts: string[] = [];
@@ -60,17 +63,17 @@ export const VideoListRow = memo(function VideoListRow({
       accessibilityRole="button"
       accessibilityLabel={video.title}
     >
-      <View style={styles.thumbWrap}>
+      <View style={styles.thumbWrap} onLayout={thumbAspect.onLayout}>
         {thumbUrl ? (
           <Image
             source={{ uri: thumbUrl }}
-            style={styles.thumb}
+            style={[styles.thumb, thumbAspect.heightStyle]}
             contentFit="cover"
             cachePolicy="memory-disk"
             recyclingKey={video.id}
           />
         ) : (
-          <View style={[styles.thumb, styles.thumbEmpty]} />
+          <View style={[styles.thumb, styles.thumbEmpty, thumbAspect.heightStyle]} />
         )}
         {video.duration_seconds != null ? (
           <View style={styles.durationBadge} pointerEvents="none">

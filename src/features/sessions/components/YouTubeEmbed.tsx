@@ -11,6 +11,7 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { layout, useTheme, type ThemeColors } from '../../../theme';
+import { useAspectHeight } from '../../../lib/useAspectHeight';
 
 /** Minimal structural handle for the WebView (only what sync needs). */
 interface WebViewHandle {
@@ -103,6 +104,9 @@ export const YouTubeEmbed = memo(
   ) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
+    // TV fix (SW v104): measured explicit height for the 16:9 wrap —
+    // aspectRatio alone is ignored by old TV Chromium.
+    const aspect = useAspectHeight();
     // Freeze the start offset at mount (UX perf pass): the caller
     // passes a LIVE session offset that changes on every clock tick,
     // and the WebView source html is built from it — without freezing,
@@ -181,7 +185,7 @@ export const YouTubeEmbed = memo(
     };
 
     return (
-      <View style={styles.wrap}>
+      <View style={[styles.wrap, aspect.heightStyle]} onLayout={aspect.onLayout}>
         <WebView
           ref={setWebViewRef}
           source={{ html, baseUrl: 'https://com.haftawarisamagam.app' }}

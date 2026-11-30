@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import type { Video } from '../../types/database';
 import { layout, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { UserAvatar } from '../common/UserAvatar';
 
 interface VideoCardProps {
@@ -38,6 +39,8 @@ export const VideoCard = memo(function VideoCard({
 }: VideoCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the thumbnail box.
+  const thumbAspect = useAspectHeight();
   const initial = channelName?.replace('@', '').charAt(0).toUpperCase() ?? null;
   return (
     <Pressable
@@ -47,14 +50,14 @@ export const VideoCard = memo(function VideoCard({
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityLabel={video.title}
     >
-      <View style={styles.thumbnailWrap}>
+      <View style={styles.thumbnailWrap} onLayout={thumbAspect.onLayout}>
         {video.thumbnail_url ? (
-          <Image source={{ uri: video.thumbnail_url }} style={styles.thumbnail} contentFit="cover" cachePolicy="memory-disk" recyclingKey={video.id} />
+          <Image source={{ uri: video.thumbnail_url }} style={[styles.thumbnail, thumbAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" recyclingKey={video.id} />
         ) : (
           // No thumbnail (hosted rows before one is uploaded): show
           // the brand mark on the placeholder instead of a black void
           // (device report, 27 Nov 2026).
-          <View style={[styles.thumbnail, styles.thumbnailEmpty]}>
+          <View style={[styles.thumbnail, styles.thumbnailEmpty, thumbAspect.heightStyle]}>
             <Image
               source={require('../../../assets/icon.png')}
               style={styles.thumbnailFallbackMark}

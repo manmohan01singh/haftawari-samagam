@@ -12,6 +12,7 @@ import {
   Text,
   TextInput,
   View,
+  type LayoutChangeEvent,
 } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -21,6 +22,7 @@ import { AdminAvatarRing } from '../../components/common/AdminAvatarRing';
 import { LinkedText } from '../../components/common/LinkedText';
 import { Toast, useToast } from '../../components/common/Toast';
 import { shareContent, shareFeedback } from '../../lib/share';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { sessionShareUrl } from '../../navigation/linking';
 import { goBackOrTab } from '../../navigation/safeBack';
 import { StackHeader, BackButton } from '../../components/layout/StackHeader';
@@ -821,6 +823,20 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       if (width > 0) usePlaybackStore.getState().setSlotRect({ key, x, y, width, height });
     });
   }, []);
+  // TV fix (SW v104): the slot, poster and skeleton boxes historically
+  // took their height from aspectRatio alone, which old TV Chromium
+  // ignores — the player area collapsed to nothing. Measured explicit
+  // heights (useAspectHeight) give the identical 16:9 boxes everywhere.
+  const slotAspect = useAspectHeight();
+  const posterAspect = useAspectHeight();
+  const skeletonAspect = useAspectHeight();
+  const handleSlotLayout = useCallback(
+    (e: LayoutChangeEvent) => {
+      slotAspect.onLayout(e);
+      measureSlot();
+    },
+    [slotAspect, measureSlot],
+  );
   useEffect(() => {
     if (!isFocused) return;
     measureSlot();
@@ -1516,7 +1532,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             — uncapped, its 16:9 block outgrew wide viewports and
             the label read as floating in a pale void. */}
         <View style={[styles.playerArea, { marginTop: insets.top }]}>
-          <View style={styles.playerSkeleton}>
+          <View style={[styles.playerSkeleton, skeletonAspect.heightStyle]} onLayout={skeletonAspect.onLayout}>
             <ActivityIndicator color="#FFFFFF" />
             <Text style={styles.playerSkeletonLabel}>Loading Samagam…</Text>
           </View>
@@ -1604,11 +1620,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           // hosted session the host's player also carries the
           // mint error + Retry face over this slot — no error
           // state of this screen's own is needed here any more.
-          <View ref={slotRef} onLayout={measureSlot} style={styles.slotBox}>
+          <View ref={slotRef} onLayout={handleSlotLayout} style={[styles.slotBox, slotAspect.heightStyle]}>
             {settling ? null : thumbnailUrl ? (
-              <Image source={{ uri: thumbnailUrl }} style={styles.thumbnail} contentFit="cover" cachePolicy="memory-disk" />
+              <Image source={{ uri: thumbnailUrl }} style={[styles.thumbnail, slotAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" />
             ) : (
-              <View style={[styles.thumbnail, styles.thumbnailEmpty]}>
+              <View style={[styles.thumbnail, styles.thumbnailEmpty, slotAspect.heightStyle]}>
                 <Image source={require('../../../assets/icon.png')} style={styles.thumbnailFallbackMark} contentFit="contain" />
               </View>
             )}
@@ -1619,11 +1635,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             )}
           </View>
         ) : (
-          <View style={styles.thumbnailWrap}>
+          <View style={styles.thumbnailWrap} onLayout={posterAspect.onLayout}>
             {thumbnailUrl ? (
-              <Image source={{ uri: thumbnailUrl }} style={styles.thumbnail} contentFit="cover" cachePolicy="memory-disk" />
+              <Image source={{ uri: thumbnailUrl }} style={[styles.thumbnail, posterAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" />
             ) : (
-              <View style={[styles.thumbnail, styles.thumbnailEmpty]}>
+              <View style={[styles.thumbnail, styles.thumbnailEmpty, posterAspect.heightStyle]}>
                 <Image source={require('../../../assets/icon.png')} style={styles.thumbnailFallbackMark} contentFit="contain" />
               </View>
             )}
