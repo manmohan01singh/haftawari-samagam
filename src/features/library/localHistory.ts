@@ -37,10 +37,13 @@ export interface LocalHistoryEntry {
    *  bar and "Left at m:ss" read it. Absent on entries recorded
    *  before this field existed, and on entries whose playback
    *  never reported a position; the UI then shows no bar rather
-   *  than an invented one. A fresh viewing re-records the entry
-   *  without it (recordLocalWatch replaces the entry), so a
-   *  re-watch starts its progress over — the position is always
-   *  the CURRENT viewing's, never a stale one. */
+   *  than an invented one. SW v115: a re-record (a fresh viewing
+   *  of the same recording) PRESERVES the stored position until
+   *  the new viewing's writers overwrite it — the v114 re-check
+   *  proved the old replace-and-drop wiped the position the
+   *  Continue Watching rail was still showing from the live
+   *  item, splitting the surfaces (rail had "Left at" + bar,
+   *  /history and the shelf had neither). */
   lastPositionSeconds?: number | null;
   watchedAt: string; // ISO 8601
 }
@@ -86,8 +89,24 @@ async function writeAll(entries: LocalHistoryEntry[]): Promise<boolean> {
 
 /** Record (or move to the front) an opened recording. Fire-and-forget safe. */
 export async function recordLocalWatch(entry: Omit<LocalHistoryEntry, 'watchedAt'>): Promise<void> {
-  const stamped: LocalHistoryEntry = { ...entry, watchedAt: new Date().toISOString() };
   const entries = await readAll();
+  // SW v115 (history convergence): a re-record restamps the
+  // watch but must not ERASE the position/duration the previous
+  // viewing stored — the position writers are update-only and
+  // tick seconds later, so the replace-and-drop shape left a
+  // window (permanent, when the new viewing's writers were
+  // starved) where /history and the shelf showed the entry with
+  // no "Left at" and no bar while the rail still showed both
+  // from the live item. The stored values carry over until the
+  // new viewing's writers land fresher ones.
+  const existing = entries.find((e) => e.youtubeVideoId === entry.youtubeVideoId);
+  const stamped: LocalHistoryEntry = {
+    ...entry,
+    durationSeconds: entry.durationSeconds ?? existing?.durationSeconds ?? null,
+    lastPositionSeconds:
+      entry.lastPositionSeconds ?? existing?.lastPositionSeconds ?? null,
+    watchedAt: new Date().toISOString(),
+  };
   const next = [
     stamped,
     ...entries.filter((e) => e.youtubeVideoId !== entry.youtubeVideoId),
@@ -137,6 +156,45 @@ export async function updateLocalWatchProgress(
     return;
   }
   entries[idx] = { ...entry, lastPositionSeconds: positionSeconds, durationSeconds: nextDuration };
+  await writeAll(entries);
+}
+
+/**
+ * Ensure a history record EXISTS for a watch, with its position
+ * (SW v115, history convergence). PlaybackHost's exit flushes
+ * call this for any item with ≥5 s of observed position: the
+ * record gate's write is the normal creation path, but every
+ * writer after it is update-only — when the gate's write was the
+ * one link that failed in a live flow (the v114 re-check's
+ * hosted "Tera Eko Naam": ~60 s watched, present in Continue
+ * Watching only via the rail's docked-item synthesis, absent
+ * from the shelf and /history entirely), nothing ever created
+ * the record and the update-only flushes no-oped forever. An
+ * existing entry keeps its watchedAt (this is the same viewing,
+ * not a re-watch) and takes the fresher position/duration.
+ */
+export async function ensureLocalWatch(
+  entry: Omit<LocalHistoryEntry, 'watchedAt'> & { lastPositionSeconds: number },
+): Promise<void> {
+  const entries = await readAll();
+  const idx = entries.findIndex((e) => e.youtubeVideoId === entry.youtubeVideoId);
+  if (idx < 0) {
+    await recordLocalWatch(entry);
+    return;
+  }
+  const existing = entries[idx];
+  const nextDuration = entry.durationSeconds ?? existing.durationSeconds;
+  if (
+    existing.lastPositionSeconds === entry.lastPositionSeconds &&
+    existing.durationSeconds === nextDuration
+  ) {
+    return;
+  }
+  entries[idx] = {
+    ...existing,
+    lastPositionSeconds: entry.lastPositionSeconds,
+    durationSeconds: nextDuration,
+  };
   await writeAll(entries);
 }
 

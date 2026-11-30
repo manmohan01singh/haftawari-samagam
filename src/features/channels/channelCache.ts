@@ -312,7 +312,13 @@ export async function getTopicSearchPageCached(
  * then writes the fresh answer back for everyone else.
  */
 export async function getLiveFresh(channelId: string): Promise<YouTubeVideoMetadata[]> {
-  const key = `${PREFIX}live:${channelId}`;
+  // SW v115: the live key carries :v2: — pre-v115 entries could
+  // hold a state-poisoned result (a broadcast whose enrichment
+  // was served from a pre-live funnel copy; see
+  // fetchChannelLiveAndUpcoming) and would be re-served for the
+  // full 10 minutes. The version bump orphans them; they expire
+  // on their own TTL and are never read again.
+  const key = `${PREFIX}live:v2:${channelId}`;
   return dedupe(key, async () => {
     const items = await fetchChannelLiveAndUpcoming(channelId);
     await writeCache(key, items);
@@ -321,7 +327,7 @@ export async function getLiveFresh(channelId: string): Promise<YouTubeVideoMetad
 }
 
 export async function getLiveCached(channelId: string): Promise<YouTubeVideoMetadata[]> {
-  const key = `${PREFIX}live:${channelId}`;
+  const key = `${PREFIX}live:v2:${channelId}`;
   const entry = await readCacheEntry<YouTubeVideoMetadata[]>(key);
   if (entry && entry.ageMs <= LIVE_TTL_MS) {
     // Same serve-time unification as uploads pages (SW v111,

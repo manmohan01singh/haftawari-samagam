@@ -16,6 +16,8 @@
  * `YouTubeNotConfiguredError` so callers can show an honest empty state.
  */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
 import { parseIso8601Duration } from './format';
 import {
   getYouTubeApiKeys,
@@ -359,6 +361,77 @@ export function overlayFreshestMetadata(
   return changed ? out : metas;
 }
 
+/**
+ * DURABLE VIEW-COUNT PINS (SW v115, TV-test re-check #7).
+ *
+ * The v114 monotonicity pin lived only in the in-memory funnel:
+ * a reload rebuilt the funnel from disk/API snapshots, and an
+ * older statistics snapshot could win alternate loads — the
+ * re-check watched a Nanded card alternate 77.6K ↔ 78.2K across
+ * reloads (decreasing twice). The highest recorded viewCount the
+ * app has EVER served for a video is now persisted (AsyncStorage,
+ * capped at 500 videos) and merged into the funnel on load and on
+ * every seed, so no reload can serve a lower figure than a
+ * previous load served. concurrentViewers is exempt, exactly as
+ * in the funnel pin: a live watching count legitimately falls.
+ */
+const VIEW_COUNT_PINS_KEY = 'hs.viewCountPins.v1';
+const VIEW_COUNT_PINS_MAX = 500;
+const viewCountPins = new Map<string, number>();
+let viewCountPinsLoadStarted = false;
+
+function persistViewCountPins(): void {
+  while (viewCountPins.size > VIEW_COUNT_PINS_MAX) {
+    const oldest = viewCountPins.keys().next().value;
+    if (oldest === undefined) break;
+    viewCountPins.delete(oldest);
+  }
+  const snapshot: Record<string, number> = {};
+  for (const [id, count] of viewCountPins) snapshot[id] = count;
+  void AsyncStorage.setItem(VIEW_COUNT_PINS_KEY, JSON.stringify(snapshot)).catch(
+    () => undefined,
+  );
+}
+
+function loadViewCountPins(): void {
+  if (viewCountPinsLoadStarted) return;
+  viewCountPinsLoadStarted = true;
+  void AsyncStorage.getItem(VIEW_COUNT_PINS_KEY)
+    .then((raw) => {
+      if (!raw) return;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const raised: string[] = [];
+      for (const [id, value] of Object.entries(parsed)) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) continue;
+        const prev = viewCountPins.get(id) ?? 0;
+        if (value > prev) viewCountPins.set(id, value);
+        // Re-apply to any funnel copy seeded before the load
+        // landed: raise it to the pin and repaint its cards.
+        const hit = metadataCache.get(id);
+        if (hit && hit.meta.viewCount != null && hit.meta.viewCount < value) {
+          metadataCache.set(id, {
+            meta: { ...hit.meta, viewCount: value },
+            fetchedAt: hit.fetchedAt,
+          });
+          raised.push(id);
+        }
+      }
+      notifyMetadataUpdated(raised);
+    })
+    .catch(() => undefined);
+}
+
+// Kick the pin load at module init: the module is imported at
+// app startup, so the pins are in memory long before any card
+// can paint — a reload then applies the floor from its very
+// first seed, not a tick later.
+loadViewCountPins();
+
 /** Seed/refresh the shared cache with metadata obtained elsewhere. */
 export function noteVideosMetadata(metas: YouTubeVideoMetadata[]): void {
   noteVideosMetadataAt(metas, Date.now());
@@ -375,11 +448,27 @@ export function noteVideosMetadata(metas: YouTubeVideoMetadata[]): void {
  */
 export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: number): void {
   if (metas.length === 0) return;
+  loadViewCountPins();
   const updated: string[] = [];
   for (const meta of metas) {
     // Never let an older seed displace a fresher funnel entry.
     const existing = metadataCache.get(meta.youtubeVideoId);
     if (existing && existing.fetchedAt >= fetchedAt) continue;
+    // SW v115 (#7): the DURABLE pin joins the v114 funnel pin —
+    // the highest figure ever served for this video, in this
+    // process or any previous one (persisted), is the floor.
+    if (meta.viewCount != null) {
+      const pin = viewCountPins.get(meta.youtubeVideoId) ?? 0;
+      if (meta.viewCount > pin) {
+        viewCountPins.set(meta.youtubeVideoId, meta.viewCount);
+        persistViewCountPins();
+      }
+    }
+    const durablePin = viewCountPins.get(meta.youtubeVideoId) ?? null;
+    const pinRaised =
+      durablePin != null && meta.viewCount != null && meta.viewCount < durablePin
+        ? { ...meta, viewCount: durablePin }
+        : meta;
     // COUNT MONOTONICITY (SW v114, TV-test re-check): a recorded
     // view count only ever grows on YouTube, but the API's own
     // statistics pipeline serves older snapshots from later
@@ -396,10 +485,10 @@ export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: n
     const pinned =
       existing &&
       existing.meta.viewCount != null &&
-      meta.viewCount != null &&
-      meta.viewCount < existing.meta.viewCount
-        ? { ...meta, viewCount: existing.meta.viewCount }
-        : meta;
+      pinRaised.viewCount != null &&
+      pinRaised.viewCount < existing.meta.viewCount
+        ? { ...pinRaised, viewCount: existing.meta.viewCount }
+        : pinRaised;
     // Delete-then-set keeps Map iteration order = insertion order,
     // so the eviction below really drops the OLDEST entry.
     metadataCache.delete(meta.youtubeVideoId);
@@ -442,12 +531,20 @@ export async function fetchVideoMetadata(
 export async function fetchVideosMetadata(
   youtubeVideoIds: string[],
   fetchImpl: typeof fetch = fetch,
+  options?: { bypassCache?: boolean },
 ): Promise<YouTubeVideoMetadata[]> {
   if (youtubeVideoIds.length === 0) return [];
   const byId = new Map<string, YouTubeVideoMetadata>();
   const toFetch: string[] = [];
   for (const id of youtubeVideoIds) {
-    const cached = freshCachedMetadata(id);
+    // SW v115: bypassCache skips the funnel READ (the result
+    // still seeds the funnel) — the live-state contradiction
+    // refetch below and the surfaces' live-count refreshes use
+    // it when a funnel copy is known to contradict ground truth
+    // (a copy fetched before a broadcast went live carries the
+    // 5-minute recorded TTL and would otherwise be served as
+    // "fresh" long after the stream started).
+    const cached = options?.bypassCache ? null : freshCachedMetadata(id);
     if (cached) byId.set(id, cached);
     else toFetch.push(id);
   }
@@ -785,7 +882,45 @@ export async function fetchChannelLiveAndUpcoming(
     searchVideoIds(`channelId=${encodeURIComponent(channelId)}&eventType=upcoming`, fetchImpl),
   ]);
   const ids = [...liveIds, ...upcomingIds.filter((id) => !liveIds.includes(id))];
-  return fetchVideosMetadata(ids, fetchImpl);
+  const metas = await fetchVideosMetadata(ids, fetchImpl);
+  // SW v115 (#41/45 — the Subscriptions split): search.list
+  // membership is GROUND TRUTH for broadcast state — an id the
+  // eventType=live search just returned IS live. But the
+  // enrichment above can serve a funnel copy fetched BEFORE the
+  // broadcast started (state 'none', concurrentViewers null),
+  // which the funnel trusts for the 5-minute recorded TTL. The
+  // poisoned result then flowed into getLiveCached's 10-minute
+  // disk cache, and surfaces keyed on the meta's own state
+  // (Subscriptions' live map) never included the id at all — the
+  // channel's live card sat on bare "Live now" forever while a
+  // channel whose funnel copy happened to be genuine showed its
+  // number from t=0. Any id whose served meta CONTRADICTS its
+  // search membership (or is missing) is refetched with the
+  // funnel read bypassed — one batched videos.list call, no
+  // extra search.list — and the refetched copy wins.
+  const liveSet = new Set(liveIds);
+  const upcomingSet = new Set(upcomingIds);
+  const byId = new Map(metas.map((m) => [m.youtubeVideoId, m]));
+  const contradicted = ids.filter((id) => {
+    const meta = byId.get(id);
+    if (!meta) return true;
+    if (liveSet.has(id)) {
+      return meta.liveBroadcastContent !== 'live' || meta.concurrentViewers == null;
+    }
+    if (upcomingSet.has(id)) {
+      return meta.liveBroadcastContent === 'none';
+    }
+    return false;
+  });
+  if (contradicted.length === 0) return metas;
+  const refetched = await fetchVideosMetadata(contradicted, fetchImpl, {
+    bypassCache: true,
+  }).catch(() => [] as YouTubeVideoMetadata[]);
+  if (refetched.length === 0) return metas;
+  const freshById = new Map(refetched.map((m) => [m.youtubeVideoId, m]));
+  return ids
+    .map((id) => freshById.get(id) ?? byId.get(id))
+    .filter((v): v is YouTubeVideoMetadata => Boolean(v));
 }
 
 /**

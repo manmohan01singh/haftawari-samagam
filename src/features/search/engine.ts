@@ -137,6 +137,28 @@ function mergeRanked(local: VideoResult[], youtube: VideoResult[], limit: number
     const existing = byVideoId.get(key);
     if (!existing || (existing.source === 'youtube' && result.source === 'local')) {
       byVideoId.set(key, result);
+      continue;
+    }
+    // SW v115 (search live results): local catalogue results
+    // always carry liveBroadcastContent 'none' (the catalogue has
+    // no live flag), and the local twin wins this merge — so a
+    // YouTube twin that IS live right now lost its broadcast
+    // state to its own catalogue row, and the merged result read
+    // as a plain recording (no Live chip count, no watching
+    // line). The local entry keeps its identity (its row id is
+    // how it opens) but inherits the twin's live/upcoming state.
+    if (
+      existing.source === 'local' &&
+      result.source === 'youtube' &&
+      existing.liveBroadcastContent === 'none' &&
+      result.liveBroadcastContent !== 'none'
+    ) {
+      byVideoId.set(key, {
+        ...existing,
+        liveBroadcastContent: result.liveBroadcastContent,
+        durationSeconds:
+          result.liveBroadcastContent === 'live' ? null : existing.durationSeconds,
+      });
     }
   }
   return [...byVideoId.values()].sort(compareResults).slice(0, limit);

@@ -58,11 +58,6 @@ import { UserAvatar } from '../../components/common/UserAvatar';
 import { removeLocalHistoryEntry, useLocalHistory } from '../../features/library/localHistory';
 import { useDockInset } from '../../features/playback/useDockInset';
 import { openVideoWithDockAwareness } from '../../features/playback/openVideo';
-import {
-  playbackItemMatchesVideo,
-  usePlaybackStore,
-} from '../../features/playback/playbackStore';
-import { peekCachedMetadata } from '../../lib/youtube';
 import { PlaylistRow } from '../../features/library/components/PlaylistRow';
 import { H_LIST_PERF } from '../../lib/listPerf';
 
@@ -376,57 +371,19 @@ export function LibraryScreen({ navigation }: Props) {
         videoRowId: entry.videoRowId,
         youtubeVideoId: entry.youtubeVideoId,
       }));
-  // SW v114 (Exp B(c)): the rail must include the CURRENTLY
-  // DOCKED item's entry too — the v113 re-check watched a video
-  // for ~25 s in the mini, opened Library, and it was NOT in the
-  // rail: its history position write had not landed yet (the
-  // writers were the fragile part — see PlaybackHost), and the
-  // rail only ever read the history stores. The host now patches
-  // the live position onto the item itself at the writers'
-  // cadence; the rail merges it here: a matching entry takes the
-  // max of stored and live position, and an item with no entry
-  // yet is synthesised from the item (it is, by definition, the
-  // most recent thing watched). Session items are excluded —
-  // their resume is sessionProgress, not a rail position.
-  const dockedItem = usePlaybackStore((s) => s.item);
-  const dockedMode = usePlaybackStore((s) => s.mode);
-  const continueMerged: ContinueWatchingItem[] = (() => {
-    if (!dockedItem || dockedMode === 'closed' || dockedItem.sessionId) return continueBase;
-    const livePos = dockedItem.lastPositionSeconds ?? 0;
-    const matchIdx = continueBase.findIndex((ci) =>
-      playbackItemMatchesVideo(dockedItem, ci.videoRowId, ci.youtubeVideoId),
-    );
-    if (matchIdx >= 0) {
-      const entry = continueBase[matchIdx];
-      if (livePos <= entry.positionSeconds) return continueBase;
-      const merged = { ...entry, positionSeconds: livePos };
-      return [merged, ...continueBase.filter((_, i) => i !== matchIdx)];
-    }
-    const durationSeconds =
-      dockedItem.sessionDurationSeconds ??
-      (dockedItem.youtubeVideoId
-        ? (peekCachedMetadata(dockedItem.youtubeVideoId)?.meta.durationSeconds ?? null)
-        : null);
-    if (!isContinueWatching(livePos, durationSeconds)) return continueBase;
-    return [
-      {
-        key: `docked-${dockedItem.key}`,
-        title: dockedItem.title,
-        thumbnailUrl: dockedItem.thumbnailUrl,
-        channelTitle: dockedItem.channelLine || null,
-        positionSeconds: livePos,
-        durationSeconds,
-        videoRowId: dockedItem.videoRowId,
-        youtubeVideoId:
-          dockedItem.youtubeVideoId ??
-          (dockedItem.kind === 'hosted' && dockedItem.videoRowId
-            ? `hosted:${dockedItem.videoRowId}`
-            : null),
-      },
-      ...continueBase,
-    ];
-  })();
-  const continueItems: ContinueWatchingItem[] = continueMerged
+  // SW v115 (history convergence): the rail reads the PERSISTED
+  // history stores ONLY — the same base the History shelf and
+  // /history read. The v114 docked-item synthesis is gone: it
+  // made the rail show entries (with "Left at" + bar) that the
+  // shelf and /history did not have, and those entries vanished
+  // the moment the mini closed or the page reloaded, because
+  // they lived in the live item, not in any store. The writers
+  // were the fragile part, and they are what v115 fixed
+  // (record-preserves-position + ensure-on-flush in
+  // PlaybackHost): a watch now lands in the store itself, so
+  // every surface agrees and closing a mini can never remove a
+  // rail entry.
+  const continueItems: ContinueWatchingItem[] = continueBase
     .filter((item) => isContinueWatching(item.positionSeconds, item.durationSeconds))
     .slice(0, CONTINUE_WATCHING_LIMIT);
   const savedPreview = saved.data.slice(0, 4);

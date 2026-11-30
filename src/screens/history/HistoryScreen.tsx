@@ -205,7 +205,11 @@ export function HistoryScreen({ navigation }: Props) {
     try {
       await mergeLocalHistoryEntries(
         user.id,
-        candidates.map((e) => ({ videoRowId: e.videoRowId as string, watchedAt: e.watchedAt })),
+        candidates.map((e) => ({
+          videoRowId: e.videoRowId as string,
+          watchedAt: e.watchedAt,
+          lastPositionSeconds: e.lastPositionSeconds ?? null,
+        })),
       );
       // Merged: drop those entries from local storage and refetch the
       // account list so they appear as normal history rows.

@@ -56,7 +56,12 @@ const SEARCH_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const CHANNEL_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const TITLES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const UPLOADS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const SEARCH_CACHE_PREFIX = '@haftawari/yt-search:v1:';
+// SW v115: :v2: — pre-v115 cached result sets were produced by
+// legs that dropped live broadcasts entirely (see the Shorts
+// filter note in searchChannelUncached); a cached "Sukhmani"
+// set with the live stream filtered out would otherwise be
+// re-served for the full 6 h TTL. The bump orphans them.
+const SEARCH_CACHE_PREFIX = '@haftawari/yt-search:v2:';
 const CHANNEL_CACHE_KEY = '@haftawari/yt-channel:v1';
 const TITLES_CACHE_KEY = '@haftawari/yt-titles:v1';
 const UPLOADS_CACHE_KEY = '@haftawari/yt-uploads:v1';
@@ -389,7 +394,22 @@ async function searchChannelUncached(channelId: string, queryText: string, signa
     const taggedShort =
       item.snippet.title.toLowerCase().includes('#shorts') ||
       item.snippet.description.toLowerCase().includes('#shorts');
-    if (taggedShort || (durationSeconds !== null && durationSeconds <= 60)) continue; // no Shorts, ever
+    // SW v115 (search live results): a live/upcoming broadcast
+    // is NEVER a Short — the same rule isShortVideo applies in
+    // lib/youtube. This leg (and its three siblings below)
+    // applied the duration filter ungated: a live stream's
+    // videos.list duration is PT0S, which parses to 0, so EVERY
+    // live result was discarded as a "Short" and search lost its
+    // live entries (and its Live filter chip, which hides at
+    // zero count) entirely. Broadcast state gates the filter
+    // now, and a live result's duration is honestly unknown.
+    const broadcast = item.snippet.liveBroadcastContent;
+    if (
+      broadcast === 'none' &&
+      (taggedShort || (durationSeconds !== null && durationSeconds <= 60))
+    ) {
+      continue; // no Shorts, ever
+    }
     const thumbs = item.snippet.thumbnails;
     const { score, kind } = scoreTitle(queryText, item.snippet.title);
     results.push({
@@ -399,9 +419,9 @@ async function searchChannelUncached(channelId: string, queryText: string, signa
       youtubeVideoId: item.id.videoId,
       title: item.snippet.title,
       thumbnailUrl: (thumbs.high ?? thumbs.medium ?? thumbs.default)?.url ?? null,
-      durationSeconds,
+      durationSeconds: broadcast === 'live' ? null : durationSeconds,
       publishedAt: item.snippet.publishedAt,
-      liveBroadcastContent: item.snippet.liveBroadcastContent,
+      liveBroadcastContent: broadcast,
       channelId: item.snippet.channelId,
       channelTitle: item.snippet.channelTitle,
       score,
@@ -634,7 +654,16 @@ export async function searchUploadsFallbackFor(
     const durationSeconds = detail ? parseIso8601Duration(detail.contentDetails.duration) : null;
     const taggedShort =
       item.title.toLowerCase().includes('#shorts') || item.description.toLowerCase().includes('#shorts');
-    if (taggedShort || (durationSeconds !== null && durationSeconds <= 60)) continue; // no Shorts, ever
+    // SW v115: broadcast state gates the Shorts filter (see
+    // searchChannelUncached) — a live stream's PT0S duration
+    // used to discard it here too.
+    const broadcast = detail?.snippet.liveBroadcastContent ?? 'none';
+    if (
+      broadcast === 'none' &&
+      (taggedShort || (durationSeconds !== null && durationSeconds <= 60))
+    ) {
+      continue; // no Shorts, ever
+    }
     results.push({
       kind: 'video',
       source: 'youtube',
@@ -642,9 +671,9 @@ export async function searchUploadsFallbackFor(
       youtubeVideoId: item.videoId,
       title: item.title,
       thumbnailUrl: item.thumbnailUrl,
-      durationSeconds,
+      durationSeconds: broadcast === 'live' ? null : durationSeconds,
       publishedAt: item.publishedAt,
-      liveBroadcastContent: detail?.snippet.liveBroadcastContent ?? 'none',
+      liveBroadcastContent: broadcast,
       viewCount:
         detail?.statistics?.viewCount != null ? Number(detail.statistics.viewCount) : null,
       score,
@@ -680,7 +709,15 @@ export async function fetchChannelRecentResults(
     const durationSeconds = detail ? parseIso8601Duration(detail.contentDetails.duration) : null;
     const taggedShort =
       item.title.toLowerCase().includes('#shorts') || item.description.toLowerCase().includes('#shorts');
-    if (taggedShort || (durationSeconds !== null && durationSeconds <= 60)) continue;
+    // SW v115: broadcast state gates the Shorts filter (see
+    // searchChannelUncached).
+    const broadcast = detail?.snippet.liveBroadcastContent ?? 'none';
+    if (
+      broadcast === 'none' &&
+      (taggedShort || (durationSeconds !== null && durationSeconds <= 60))
+    ) {
+      continue;
+    }
     results.push({
       kind: 'video',
       source: 'youtube',
@@ -688,9 +725,9 @@ export async function fetchChannelRecentResults(
       youtubeVideoId: item.videoId,
       title: item.title,
       thumbnailUrl: item.thumbnailUrl,
-      durationSeconds,
+      durationSeconds: broadcast === 'live' ? null : durationSeconds,
       publishedAt: item.publishedAt,
-      liveBroadcastContent: detail?.snippet.liveBroadcastContent ?? 'none',
+      liveBroadcastContent: broadcast,
       score: 0.5,
       matchKind: 'fuzzy',
     });
@@ -758,7 +795,17 @@ export async function searchYouTubeGlobalFiltered(
       const taggedShort =
         item.snippet.title.toLowerCase().includes('#shorts') ||
         item.snippet.description.toLowerCase().includes('#shorts');
-      if (taggedShort || (durationSeconds !== null && durationSeconds <= 60)) return;
+      // SW v115: broadcast state gates the Shorts filter (see
+      // searchChannelUncached) — this is the PRIMARY leg, so its
+      // ungated PT0S filter was the main live-result drop.
+      const broadcast =
+        detail?.snippet.liveBroadcastContent ?? item.snippet.liveBroadcastContent;
+      if (
+        broadcast === 'none' &&
+        (taggedShort || (durationSeconds !== null && durationSeconds <= 60))
+      ) {
+        return;
+      }
       const thumbs = item.snippet.thumbnails;
       results.push({
         kind: 'video',
@@ -767,9 +814,9 @@ export async function searchYouTubeGlobalFiltered(
         youtubeVideoId: item.id.videoId,
         title: item.snippet.title,
         thumbnailUrl: (thumbs.high ?? thumbs.medium ?? thumbs.default)?.url ?? null,
-        durationSeconds,
+        durationSeconds: broadcast === 'live' ? null : durationSeconds,
         publishedAt: item.snippet.publishedAt,
-        liveBroadcastContent: detail?.snippet.liveBroadcastContent ?? item.snippet.liveBroadcastContent,
+        liveBroadcastContent: broadcast,
         channelId: item.snippet.channelId,
         channelTitle: item.snippet.channelTitle,
         // YouTube's relevance order IS the ranking: start just under

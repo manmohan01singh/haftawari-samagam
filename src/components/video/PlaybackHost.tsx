@@ -79,8 +79,13 @@ import { serverClock } from '../../features/sessions/serverClock';
 import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { useAuth } from '../../features/auth';
-import { recordLocalWatch, updateLocalWatchProgress } from '../../features/library/localHistory';
 import {
+  ensureLocalWatch,
+  recordLocalWatch,
+  updateLocalWatchProgress,
+} from '../../features/library/localHistory';
+import {
+  ensureWatchHistory,
   fetchVideoByRowId,
   recordWatchHistory,
   updateWatchHistoryPosition,
@@ -2941,6 +2946,40 @@ export function PlaybackHost({
     seekActivePlayer(target);
   }, [mode, item, rescuePosition, seekActivePlayer]);
 
+  // PLAIN START-SECONDS ENFORCEMENT (SW v115): the plain player's
+  // onReady seek covers a fresh mount, but a mount that never
+  // re-fires onReady — the player element already mounted for the
+  // same key when a buried Watch route pops back with merged
+  // params — applied NOTHING, and the deliberate resume the
+  // opener passed (History / rail "Left at") was silently lost.
+  // This effect applies a plain item's startSeconds exactly once
+  // per (key, startSeconds) open, through the player's queueing
+  // seek (the web player queues commands until its API registers
+  // and flushes them before the host's onReady runs, so mount
+  // order cannot lose it). Two guards keep it honest: a mini →
+  // full EXPAND never enforces (the dock IS the position — the
+  // v114 rule), and while the Watch rescue owns the item the
+  // rescue's own ready path owns the seek.
+  const startSecondsEnforcedRef = useRef<{ key: string; seconds: number } | null>(null);
+  const prevModeForStartRef = useRef(mode);
+  React.useEffect(() => {
+    const prevMode = prevModeForStartRef.current;
+    prevModeForStartRef.current = mode;
+    if (!item || item.kind !== 'youtube' || item.sessionId != null) return;
+    const target = item.startSeconds ?? 0;
+    if (target <= 1 || mode !== 'full' || suppressed) return;
+    const marker = startSecondsEnforcedRef.current;
+    if (marker && marker.key === item.key && marker.seconds === target) return;
+    // Record the decision BEFORE the expand guard: an expand
+    // marks this (key, startSeconds) as deliberately NOT enforced
+    // (the dock's live position wins), so a later item patch —
+    // which re-runs this effect with prevMode already 'full' —
+    // cannot enforce it after the fact.
+    startSecondsEnforcedRef.current = { key: item.key, seconds: target };
+    if (prevMode === 'mini') return;
+    seekActivePlayer(target);
+  }, [mode, item, suppressed, seekActivePlayer]);
+
   // Suppression pause + warm hand-back (seamless-player fix): when
   // the Watch screen's rescue player takes this item over, this
   // instance parks — and must not keep sounding underneath the
@@ -3267,21 +3306,66 @@ export function PlaybackHost({
       // A LIVE session's offset is not a history position.
       if (it.sessionId && it.sessionLive) return;
       const uid = historyUserId;
+      // SW v115 (history convergence): at or past the history
+      // gate's own 5 s threshold, the flush ENSURES the record
+      // exists in both stores instead of only updating it. The
+      // v114 re-check's split — a hosted watch and a completed
+      // session present in Continue Watching (via the rail's
+      // docked-item synthesis) but absent from the shelf and
+      // /history — was an update-only flush no-oping against a
+      // record the gate's single write never landed. Below the
+      // threshold the flush stays update-only: a sub-5 s look
+      // earns no history entry, exactly as the gate rules.
+      const ensure = whole >= 5;
       if (it.kind === 'hosted') {
         if (it.videoRowId) {
-          void updateLocalWatchProgress(
-            `hosted:${it.videoRowId}`,
-            whole,
-            it.sessionDurationSeconds ?? null,
-          ).catch(() => undefined);
-          if (uid) {
-            void updateWatchHistoryPosition(uid, it.videoRowId, whole).catch(() => undefined);
+          if (ensure) {
+            void ensureLocalWatch({
+              youtubeVideoId: `hosted:${it.videoRowId}`,
+              videoRowId: it.videoRowId,
+              channelTitle: it.channelLine || null,
+              title: it.title,
+              thumbnailUrl: it.thumbnailUrl,
+              durationSeconds: it.sessionDurationSeconds ?? null,
+              lastPositionSeconds: whole,
+            }).catch(() => undefined);
+            if (uid) {
+              void ensureWatchHistory(uid, it.videoRowId, it.channelLine || null, whole).catch(
+                () => undefined,
+              );
+            }
+          } else {
+            void updateLocalWatchProgress(
+              `hosted:${it.videoRowId}`,
+              whole,
+              it.sessionDurationSeconds ?? null,
+            ).catch(() => undefined);
+            if (uid) {
+              void updateWatchHistoryPosition(uid, it.videoRowId, whole).catch(() => undefined);
+            }
           }
         }
       } else if (it.youtubeVideoId) {
-        void updateLocalWatchProgress(it.youtubeVideoId, whole, null).catch(() => undefined);
-        if (uid && it.videoRowId) {
-          void updateWatchHistoryPosition(uid, it.videoRowId, whole).catch(() => undefined);
+        if (ensure) {
+          void ensureLocalWatch({
+            youtubeVideoId: it.youtubeVideoId,
+            videoRowId: it.videoRowId,
+            channelTitle: it.channelLine || null,
+            title: it.title,
+            thumbnailUrl: it.thumbnailUrl,
+            durationSeconds: it.sessionDurationSeconds ?? null,
+            lastPositionSeconds: whole,
+          }).catch(() => undefined);
+          if (uid && it.videoRowId) {
+            void ensureWatchHistory(uid, it.videoRowId, it.channelLine || null, whole).catch(
+              () => undefined,
+            );
+          }
+        } else {
+          void updateLocalWatchProgress(it.youtubeVideoId, whole, null).catch(() => undefined);
+          if (uid && it.videoRowId) {
+            void updateWatchHistoryPosition(uid, it.videoRowId, whole).catch(() => undefined);
+          }
         }
       }
     },
@@ -3293,6 +3377,35 @@ export function PlaybackHost({
     const seconds = observedItemSeconds(it);
     if (seconds != null) flushPositionsForItem(it, seconds);
   }, [observedItemSeconds, flushPositionsForItem]);
+  // ITEM-TRANSITION FLUSH (SW v115, history convergence): when
+  // the held item is REPLACED or CLOSED, the outgoing item gets
+  // one final flush at the last position the gate observer saw
+  // for it (historyObservedRef — updated every 500 ms from the
+  // players' own mirrors). The close path in particular had no
+  // flush at all for plain/hosted items: X-closing the mini
+  // cleared the item, the writers' cleanups carried only their
+  // own last tick, and a watch whose record-gate write had been
+  // the failed link vanished from every history surface while
+  // the rail's docked synthesis had shown it moments earlier.
+  // The flush helper's ≥5 s ensure rule decides whether the
+  // outgoing watch earns its record; live sessions are excluded
+  // inside the helper, as everywhere.
+  const prevFlushItemRef = useRef<PlaybackItem | null>(null);
+  useEffect(() => {
+    const prev = prevFlushItemRef.current;
+    prevFlushItemRef.current = item;
+    if (!prev || prev.key === item?.key) return;
+    const observed = historyObservedRef.current;
+    const seconds =
+      observed && observed.key === prev.key
+        ? observed.seconds
+        : prev.kind === 'hosted'
+          ? hostedTimeRef.current
+          : prev.sessionId != null
+            ? sessionTimeRef.current
+            : null;
+    if (seconds != null) flushPositionsForItem(prev, seconds);
+  }, [item, flushPositionsForItem]);
   // Pause edge: the moment playback stops — deliberate pause,
   // transition self-pause, park-pause — the position reached is
   // final for this stretch; land it now instead of waiting for a
@@ -3881,10 +3994,20 @@ export function PlaybackHost({
                 // follow-up — the fresh instance otherwise begins
                 // at 0 / jumps a live stream to the edge).
                 const rp = st.rescuePosition;
-                if (rp && rp.key === item.key && rp.seconds > 1) {
-                  ytRef.current?.seekTo(rp.seconds);
+                const rpForItem =
+                  rp && rp.key === item.key && rp.seconds > 1 ? rp : null;
+                if (rpForItem) {
+                  ytRef.current?.seekTo(rpForItem.seconds);
                 }
-                if (rp) st.setRescuePosition(null);
+                // SW v115: only THIS item's hand-back is cleared
+                // here — the old line cleared ANY rescuePosition
+                // on file, and the startSeconds gate below read
+                // the mere EXISTENCE of an rp (another item's, or
+                // a restored dock's `seconds: 0` seed) as a reason
+                // to skip the deliberate resume, so a rail open
+                // carrying startSeconds started at ~0:00 whenever
+                // a stale hand-back was lying around.
+                if (rp && rp.key === item.key) st.setRescuePosition(null);
                 // SW v114 (Exp B(b)): a deliberate resume position
                 // the opener passed on the item (History / the
                 // Continue Watching rail's "Left at m:ss") — the
@@ -3895,7 +4018,7 @@ export function PlaybackHost({
                 // rescue hand-back already placed the playhead;
                 // the play command below treats the open as a
                 // fresh one (the viewer tapped to continue).
-                if (!rp && (item.startSeconds ?? 0) > 1) {
+                if (!rpForItem && (item.startSeconds ?? 0) > 1) {
                   ytRef.current?.seekTo(item.startSeconds as number);
                 }
                 // The play command itself: a fresh open plays

@@ -28,7 +28,12 @@ import {
   useActiveChannels,
   type AppChannel,
 } from '../../features/channels';
-import { fetchVideosMetadata, isShortVideo, type YouTubeVideoMetadata } from '../../lib/youtube';
+import {
+  fetchVideosMetadata,
+  freshCachedMetadata,
+  isShortVideo,
+  type YouTubeVideoMetadata,
+} from '../../lib/youtube';
 import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
 import { FEED_LIST_PERF } from '../../lib/listPerf';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -376,7 +381,18 @@ export function SubscriptionsScreen({ navigation }: Props) {
     const map = new Map<string, YouTubeVideoMetadata>();
     for (const items of liveByChannel.values()) {
       for (const v of items) {
-        if (v.liveBroadcastContent === 'live') map.set(v.youtubeVideoId, v);
+        // SW v115 (#41/45): MEMBERSHIP, not the meta's own state.
+        // The live check's search.list membership is the ground
+        // truth that these ids are broadcasts; filtering the map
+        // on the enriched meta's liveBroadcastContent dropped
+        // every channel whose enrichment copy predated the
+        // broadcast (state 'none') — those ids never entered
+        // this map, never joined the 30 s refresh below, and
+        // their cards never got a number. (The enrichment itself
+        // is now contradiction-corrected in
+        // fetchChannelLiveAndUpcoming; this map no longer
+        // re-filters its answer.)
+        map.set(v.youtubeVideoId, v);
       }
     }
     return map;
@@ -394,9 +410,29 @@ export function SubscriptionsScreen({ navigation }: Props) {
   useEffect(() => {
     if (!isFocused || liveIdsKey.length === 0) return;
     const ids = liveIdsKey.split(',');
-    const iv = setInterval(() => {
-      void fetchVideosMetadata(ids).catch(() => undefined);
-    }, 30_000);
+    // SW v115 (#41/45): an id whose funnel copy still carries no
+    // watching number is refetched with the funnel READ bypassed
+    // — a plain fetch would be served the very copy that lacks
+    // the number (a pre-live 'none' copy is "fresh" for 5 min)
+    // and the card would stay bare until the TTL expired. Ids
+    // with a current counted copy ride the plain path. Runs once
+    // on landing and then at the 30 s cadence.
+    const refresh = () => {
+      const uncounted = ids.filter(
+        (id) => freshCachedMetadata(id)?.concurrentViewers == null,
+      );
+      if (uncounted.length > 0) {
+        void fetchVideosMetadata(uncounted, undefined, { bypassCache: true }).catch(
+          () => undefined,
+        );
+      }
+      const counted = ids.filter((id) => !uncounted.includes(id));
+      if (counted.length > 0) {
+        void fetchVideosMetadata(counted).catch(() => undefined);
+      }
+    };
+    refresh();
+    const iv = setInterval(refresh, 30_000);
     return () => clearInterval(iv);
   }, [isFocused, liveIdsKey]);
 

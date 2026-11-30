@@ -55,7 +55,11 @@ import {
 import { avatarById } from '../../config/avatars';
 import { uploadsPlaylistIdFor } from '../../features/channels/channelsService';
 import { getChannelInfoCached, getLiveCached, getUploadsPageCached } from '../../features/channels/channelCache';
-import { usePlaybackStore, type PlaybackItem } from '../../features/playback/playbackStore';
+import {
+  playbackItemMatchesVideo,
+  usePlaybackStore,
+  type PlaybackItem,
+} from '../../features/playback/playbackStore';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { AddToPlaylistSheet } from '../../features/library';
 import { formatCount } from '../../lib/format';
@@ -111,6 +115,83 @@ interface ResolvedWatch {
    *  #13), with the sangat member's own like added on top when
    *  they have tapped it. */
   ytLikeCount?: number | null;
+  /** SW v115: true only for the docked-item paint seed — never
+   *  cached, always replaced by the real resolve in the same
+   *  mount. */
+  provisional?: boolean;
+}
+
+/**
+ * Resolved-watch cache (SW v115, rail-tap load UX).
+ *
+ * A tap on the Continue Watching rail / History card of the video
+ * CURRENTLY DOCKED expands the dock and navigates here — but this
+ * screen used to re-resolve from scratch on every mount: its
+ * state was keyed by the exact param form (`row:<id>` vs the
+ * YouTube id), so a form the buried/fresh route hadn't used
+ * missed everything and the screen paid the full resolve (row
+ * fetch + metadata, ~10 s on a cold TV) behind "Loading
+ * recording…" skeletons — while the host player underneath had
+ * bridged correctly the whole time. Resolutions are now cached
+ * module-level under BOTH id forms (10 min): a hit seeds the
+ * screen's very first state, so a docked-match landing paints
+ * instantly with no loading state at all, and the resolve effect
+ * still runs behind it and merges fresh data in. A cold cache
+ * with a matching docked item seeds a provisional resolution from
+ * the item itself (the title/channel/thumbnail the dock already
+ * shows); the real resolve replaces it within the same mount.
+ */
+const RESOLVED_WATCH_CACHE_TTL_MS = 10 * 60_000;
+const resolvedWatchCache = new Map<
+  string,
+  { resolved: ResolvedWatch; at: number }
+>();
+
+function readResolvedWatchCache(
+  videoRowId: string | null,
+  youtubeVideoId: string | null,
+): ResolvedWatch | null {
+  const keys = [
+    videoRowId ? `row:${videoRowId}` : null,
+    youtubeVideoId ? `yt:${youtubeVideoId}` : null,
+  ];
+  for (const key of keys) {
+    if (!key) continue;
+    const hit = resolvedWatchCache.get(key);
+    if (hit && Date.now() - hit.at < RESOLVED_WATCH_CACHE_TTL_MS) return hit.resolved;
+  }
+  return null;
+}
+
+function writeResolvedWatchCache(resolved: ResolvedWatch): void {
+  const entry = { resolved, at: Date.now() };
+  if (resolved.row?.id) resolvedWatchCache.set(`row:${resolved.row.id}`, entry);
+  if (resolved.youtubeVideoId) {
+    resolvedWatchCache.set(`yt:${resolved.youtubeVideoId}`, entry);
+  }
+  // The cache is a paint accelerator, not a store: keep it small.
+  while (resolvedWatchCache.size > 60) {
+    const oldest = resolvedWatchCache.keys().next().value;
+    if (oldest === undefined) break;
+    resolvedWatchCache.delete(oldest);
+  }
+}
+
+function provisionalResolvedFromItem(item: PlaybackItem): ResolvedWatch {
+  return {
+    youtubeVideoId: item.youtubeVideoId,
+    source: item.kind === 'hosted' ? 'hosted' : 'youtube',
+    title: item.title,
+    description: '',
+    channelId: null,
+    channelTitle: item.channelLine,
+    metaLine: '',
+    thumbnailUrl: item.thumbnailUrl,
+    durationSeconds: item.sessionDurationSeconds ?? null,
+    row: null,
+    isLive: false,
+    provisional: true,
+  };
 }
 
 /**
@@ -186,10 +267,36 @@ export function WatchScreen({ route, navigation }: Props) {
     key: string;
     resolved: ResolvedWatch | null;
     error: string | null;
-  }>({ key: '', resolved: null, error: null });
+  }>(() => {
+    // SW v115: seed from the resolved-watch cache (either id
+    // form), else from the currently docked item when this open
+    // IS that item — a docked-match landing then has a resolved
+    // watch from its first render: no "Loading recording…", no
+    // skeletons. The resolve effect below still runs and merges
+    // the authoritative data in.
+    const cached = readResolvedWatchCache(videoRowId ?? null, youtubeVideoId ?? null);
+    if (cached) return { key: watchKey, resolved: cached, error: null };
+    const docked = usePlaybackStore.getState().item;
+    if (
+      docked &&
+      !sessionId &&
+      playbackItemMatchesVideo(docked, videoRowId ?? null, youtubeVideoId ?? null)
+    ) {
+      return { key: watchKey, resolved: provisionalResolvedFromItem(docked), error: null };
+    }
+    return { key: '', resolved: null, error: null };
+  });
   const resolved = watchState.key === watchKey ? watchState.resolved : null;
   const error = watchState.key === watchKey ? watchState.error : null;
   const loading = watchState.key !== watchKey;
+  // SW v115: every authoritative resolution feeds the cache
+  // (provisional seeds carry no row and are skipped — they are
+  // paint, not data).
+  useEffect(() => {
+    if (resolved && !resolved.provisional && (resolved.row || resolved.youtubeVideoId)) {
+      writeResolvedWatchCache(resolved);
+    }
+  }, [resolved]);
   const [channel, setChannel] = useState<YouTubeChannelInfo | null>(null);
   // Admin presenter (APK v3 item 10, user 30 Nov 2026): a catalogue
   // row whose channel_id is the 'admin' sentinel is presented by
@@ -497,14 +604,37 @@ export function WatchScreen({ route, navigation }: Props) {
   // Leaving a plain watch (back, tab switch, deep link) minimizes
   // the persistent player instead of killing it. The bar's X is the
   // only full stop.
+  //
+  // SW v115 (dock gate): the old listener minimized ONLY when the
+  // store already held this screen's item. The item reaches the
+  // store through the focus hand-off above — a 60 ms timer behind
+  // `resolved` landing and buildItem stabilising — so a Back that
+  // arrived while that chain had not completed (the TV Test
+  // re-check: Back at 25–30 s of play did NOT dock, on a hosted
+  // video twice and a plain video once, while 55–65 s attempts
+  // did) found no item, minimized nothing, and the video was
+  // simply gone. The leave path now falls back to building the
+  // item from the resolved watch itself and opening it straight
+  // into the dock: Back docks whenever a video is playing or
+  // paused on this screen, at ANY watch length. When nothing has
+  // resolved there is no player on screen and nothing to dock —
+  // the plain leave stands.
   useEffect(() => {
     if (!persistent) return;
     const unsub = navigation.addListener('beforeRemove', () => {
       const st = usePlaybackStore.getState();
-      if (st.item && st.item.key === playerKey) st.minimize();
+      if (st.item && st.item.key === playerKey) {
+        st.minimize();
+        return;
+      }
+      const item = buildItem();
+      if (item) {
+        st.open(item);
+        st.minimize();
+      }
     });
     return unsub;
-  }, [navigation, persistent, playerKey]);
+  }, [navigation, persistent, playerKey, buildItem]);
 
   const measureSlot = useCallback(() => {
     if (!persistent || !playerKey) return;
@@ -1553,6 +1683,20 @@ export function WatchScreen({ route, navigation }: Props) {
                 usePlaybackStore.getState().setPlaying(p);
               }}
               onReady={() => {
+                // SW v115 (startSeconds): a deliberate resume the
+                // opener passed (History / rail "Left at") must
+                // land on the RESCUE too — on slow devices the
+                // rescue is the player that actually plays, and
+                // its old ready path never sought at all: the
+                // video started at ~0:00, and the hand-back then
+                // published the rescue's own ~0 position as
+                // rescuePosition, which outranked startSeconds
+                // in the host. The web player queues the seek
+                // until its API registers, so firing it here at
+                // ready cannot be lost.
+                if ((routeStartSeconds ?? 0) > 1) {
+                  rescueRef.current?.seekTo(routeStartSeconds as number);
+                }
                 // Fresh-open play (viewer fix, 30 Nov 2026):
                 // the rescue IS the open the viewer tapped —
                 // command play at ready instead of trusting the

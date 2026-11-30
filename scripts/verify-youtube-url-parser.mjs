@@ -10,10 +10,14 @@
  * pins every accepted form — watch?v=, youtu.be/, /live/, /shorts/,
  * /embed/, bare ID — plus the strict 11-character ID rule and
  * garbage rejection, so a URL form can never silently fall out
- * again. youtube.ts's only imports (./format, ./youtubeKeys) are
+ * again. youtube.ts's own imports (./format, ./youtubeKeys) are
  * import-free pure modules, so the three files are transpiled with
  * the project's own TypeScript and the REAL parser is required —
  * the same pattern as verify-overlay-autohide.mjs.
+ *
+ * SW v115: youtube.ts also imports AsyncStorage now (the durable
+ * view-count pins) — stubbed below with the flow harnesses' Map
+ * stub; the parser under test never touches it.
  *
  * Run:  node scripts/verify-youtube-url-parser.mjs   (exit 1 on any FAIL)
  */
@@ -22,11 +26,24 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Module from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const require = createRequire(path.join(repoRoot, 'package.json'));
 const ts = require('typescript');
+
+const storageData = new Map();
+const asyncStorageStub = {
+  getItem: async (k) => (storageData.has(k) ? storageData.get(k) : null),
+  setItem: async (k, v) => void storageData.set(k, v),
+  removeItem: async (k) => void storageData.delete(k),
+};
+const origLoad = Module._load;
+Module._load = function (request, ...rest) {
+  if (request === '@react-native-async-storage/async-storage') return asyncStorageStub;
+  return origLoad.call(this, request, ...rest);
+};
 
 const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-verify-urlparser-'));
 for (const name of ['youtube', 'format', 'youtubeKeys']) {

@@ -67,14 +67,17 @@ export async function fetchHistory(userId: string, limit = 100): Promise<History
  */
 export async function mergeLocalHistoryEntries(
   userId: string,
-  entries: { videoRowId: string; watchedAt: string }[],
+  entries: { videoRowId: string; watchedAt: string; lastPositionSeconds?: number | null }[],
 ): Promise<void> {
   if (entries.length === 0) return;
   const client = requireSupabase();
+  // SW v115: the merged row carries the device-local entry's
+  // real position — hard-coding 0 here threw away the "Left at"
+  // place the moment a guest's history merged into the account.
   const rows = entries.map((e) => ({
     user_id: userId,
     video_id: e.videoRowId,
-    last_position_seconds: 0,
+    last_position_seconds: Math.max(0, Math.floor(e.lastPositionSeconds ?? 0)),
     watched_at: e.watchedAt,
   }));
   const { error } = await client

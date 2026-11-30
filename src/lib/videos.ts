@@ -115,10 +115,33 @@ export async function recordWatchHistory(
   channelTitle?: string | null,
 ): Promise<void> {
   const client = requireSupabase();
+  // SW v115 (history convergence): a re-record must not ZERO the
+  // stored position — the account twin of the device-local wipe
+  // (recordLocalWatch). The gate's record can land AFTER the
+  // position writers have already stored a place (they are
+  // update-only and tick from the same 5 s mark); zeroing it
+  // split the surfaces exactly as the local wipe did. The
+  // existing row's position is read first and carried into the
+  // upsert; a first-ever record still starts at 0.
+  let preservedPosition = 0;
+  try {
+    const { data } = await client
+      .from('watch_history')
+      .select('last_position_seconds')
+      .eq('user_id', userId)
+      .eq('video_id', videoRowId)
+      .maybeSingle();
+    const existing = data as { last_position_seconds?: number } | null;
+    if (existing && typeof existing.last_position_seconds === 'number') {
+      preservedPosition = existing.last_position_seconds;
+    }
+  } catch {
+    // A failed pre-read must not block the record itself.
+  }
   const base = {
     user_id: userId,
     video_id: videoRowId,
-    last_position_seconds: 0,
+    last_position_seconds: preservedPosition,
     watched_at: new Date().toISOString(),
   };
   // channel_title exists only after migration 0007 is applied; if
@@ -159,6 +182,53 @@ export async function updateWatchHistoryPosition(
     .update({ last_position_seconds: positionSeconds })
     .eq('user_id', userId)
     .eq('video_id', videoId);
+  if (error) throw new Error(error.message);
+}
+
+/**
+ * Ensure an account history row EXISTS for a watch, carrying its
+ * position (SW v115, history convergence — the account twin of
+ * ensureLocalWatch). PlaybackHost's exit flushes call this for
+ * any item with ≥5 s of observed position: when the record
+ * gate's write was the link that failed, the update-only writers
+ * no-oped forever and the watch existed only in the rail's
+ * docked-item synthesis. An existing row takes the position
+ * only (its watched_at is the same viewing's, untouched); a
+ * missing row is inserted with the position and a fresh
+ * watched_at.
+ */
+export async function ensureWatchHistory(
+  userId: string,
+  videoRowId: string,
+  channelTitle: string | null,
+  positionSeconds: number,
+): Promise<void> {
+  const client = requireSupabase();
+  const { data } = await client
+    .from('watch_history')
+    .select('last_position_seconds')
+    .eq('user_id', userId)
+    .eq('video_id', videoRowId)
+    .maybeSingle();
+  if (data) {
+    await updateWatchHistoryPosition(userId, videoRowId, positionSeconds);
+    return;
+  }
+  const base = {
+    user_id: userId,
+    video_id: videoRowId,
+    last_position_seconds: positionSeconds,
+    watched_at: new Date().toISOString(),
+  };
+  if (channelTitle) {
+    const { error } = await client
+      .from('watch_history')
+      .upsert({ ...base, channel_title: channelTitle }, { onConflict: 'user_id,video_id' });
+    if (!error) return;
+  }
+  const { error } = await client
+    .from('watch_history')
+    .upsert(base, { onConflict: 'user_id,video_id' });
   if (error) throw new Error(error.message);
 }
 

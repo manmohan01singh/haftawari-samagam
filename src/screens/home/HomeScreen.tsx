@@ -43,6 +43,7 @@ import {
   OFFICIAL_CHANNEL_ID,
   ensureMetadataFresh,
   fetchVideosMetadata,
+  freshCachedMetadata,
   isYouTubeConfigured,
   type YouTubeVideoMetadata,
 } from '../../lib/youtube';
@@ -473,8 +474,36 @@ export function HomeScreen({ navigation }: Props) {
       }
     }
     if (ids.size === 0) return;
-    const fresh = await fetchVideosMetadata([...ids]).catch(() => null);
-    if (!fresh) return;
+    // SW v115 (#41/45 — Home half): on a FRESH load this refresh
+    // is what paints the numbers, and it raced its own funnel: a
+    // live id whose funnel copy predates the broadcast (state
+    // 'none', no viewers — trusted for the 5-minute recorded
+    // TTL) was served straight back by the plain fetch, the
+    // merge below had nothing counted to land, and the card
+    // stayed on bare "Live now" until a later tick by luck —
+    // present on one fresh load, absent on the next three.
+    // Ids whose funnel copy carries no watching number are now
+    // fetched with the funnel read bypassed (the discovery data
+    // itself — search.list membership via refreshLive — is the
+    // fresh source; the v110 anti-flash rule is untouched: the
+    // item's stale uploads snapshot is still never painted).
+    const idList = [...ids];
+    const uncounted = idList.filter(
+      (id) => freshCachedMetadata(id)?.concurrentViewers == null,
+    );
+    const counted = idList.filter((id) => !uncounted.includes(id));
+    const [forced, plain] = await Promise.all([
+      uncounted.length > 0
+        ? fetchVideosMetadata(uncounted, undefined, { bypassCache: true }).catch(
+            () => [] as YouTubeVideoMetadata[],
+          )
+        : Promise.resolve([] as YouTubeVideoMetadata[]),
+      counted.length > 0
+        ? fetchVideosMetadata(counted).catch(() => [] as YouTubeVideoMetadata[])
+        : Promise.resolve([] as YouTubeVideoMetadata[]),
+    ]);
+    const fresh = [...forced, ...plain];
+    if (fresh.length === 0) return;
     setLiveMap((prev) => {
       // Deepest-audit fix (29 Nov 2026): return `prev` untouched
       // when no count actually moved. A fresh Map identity every
