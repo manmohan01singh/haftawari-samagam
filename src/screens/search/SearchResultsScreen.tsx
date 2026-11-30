@@ -29,7 +29,8 @@ import {
   type VideoResult,
 } from '../../features/search';
 import { formatCount } from '../../lib/format';
-import { OFFICIAL_CHANNEL_HANDLE, fetchVideosMetadata, type YouTubeVideoMetadata } from '../../lib/youtube';
+import { OFFICIAL_CHANNEL_HANDLE, fetchVideosMetadata, freshCachedMetadata, type YouTubeVideoMetadata } from '../../lib/youtube';
+import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
 import { getUploadsCached, uploadsPlaylistIdFor } from '../../features/channels';
 import { nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import { goBackOrTab } from '../../navigation/safeBack';
@@ -69,9 +70,21 @@ function searchResultCardData(
     // showed a bare date while Home cards show views — the caller
     // backfills real view counts (one batched statistics call) and
     // the line becomes "▷ views · date"; unknown stays date-only.
+    // SW v114 (#41/45): a LIVE result resolves its watching count
+    // from the same metadata funnel every other surface reads —
+    // this builder used to hardcode 'Live now', so a stream Home
+    // showed at "9 watching" read bare "Live now" here forever.
+    // The stats backfill below seeds the funnel for every result
+    // id (live included); the funnel repaint re-renders the list
+    // when the figure lands.
     metaLine:
       v.liveBroadcastContent === 'live'
-        ? 'Live now'
+        ? (() => {
+            const watchers = v.youtubeVideoId
+              ? freshCachedMetadata(v.youtubeVideoId)?.concurrentViewers
+              : null;
+            return watchers != null ? `${formatCount(watchers)} watching` : 'Live now';
+          })()
         : viewCount != null
           ? formatDateLine(v.publishedAt)
             ? `▷ ${formatCount(viewCount)} views · ${formatDateLine(v.publishedAt)}`
@@ -324,6 +337,30 @@ export function SearchResultsScreen({ route, navigation }: Props) {
       })
       .catch(() => undefined);
   }, [allItems]);
+  // SW v114 (#41/45): live results resolve their watching count
+  // from the metadata funnel (see searchResultCardData) — this
+  // tick repaints the list when a fresher figure lands, and the
+  // focused refresh below keeps live figures moving at the same
+  // 30 s cadence Subscriptions uses. The funnel's own 25 s live
+  // TTL gates the real API cost; this never touches search.list.
+  const funnelTick = useMetadataRepaint();
+  const liveResultIdsKey = useMemo(
+    () =>
+      allItems
+        .filter((v) => v.liveBroadcastContent === 'live' && v.youtubeVideoId)
+        .map((v) => v.youtubeVideoId as string)
+        .sort()
+        .join(','),
+    [allItems],
+  );
+  useEffect(() => {
+    if (!liveResultIdsKey) return;
+    const ids = liveResultIdsKey.split(',');
+    const t = setInterval(() => {
+      void fetchVideosMetadata(ids).catch(() => undefined);
+    }, 30_000);
+    return () => clearInterval(t);
+  }, [liveResultIdsKey]);
   const counts = useMemo(
     () => ({
       all: allItems.length,
@@ -784,6 +821,7 @@ export function SearchResultsScreen({ route, navigation }: Props) {
           <FlatList
             data={items}
             renderItem={renderItem}
+            extraData={funnelTick}
             keyExtractor={keyExtractor}
             ListHeaderComponent={header}
             contentContainerStyle={[styles.listPad, wideList ? styles.listWide : null]}

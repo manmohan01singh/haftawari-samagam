@@ -242,7 +242,11 @@ export function HistoryScreen({ navigation }: Props) {
   // surface, this screen included; see its header for the full
   // root-cause note and the harness repro.
   const openHistoryVideo = useCallback(
-    (target: { videoRowId?: string | null; youtubeVideoId?: string | null }) => {
+    (target: {
+      videoRowId?: string | null;
+      youtubeVideoId?: string | null;
+      startSeconds?: number | null;
+    }) => {
       openVideoWithDockAwareness(
         navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
         target,
@@ -268,6 +272,12 @@ export function HistoryScreen({ navigation }: Props) {
             openHistoryVideo({
               videoRowId: video.id,
               youtubeVideoId: video.youtube_video_id,
+              // SW v114 (Exp B(b)): the row's saved place rides
+              // the open (ignored when the tap expands the dock).
+              startSeconds:
+                item.entry.last_position_seconds > 10
+                  ? item.entry.last_position_seconds
+                  : null,
             })
           }
           actionIcon="close"
@@ -310,6 +320,10 @@ export function HistoryScreen({ navigation }: Props) {
             openHistoryVideo({
               videoRowId: item.videoRowId,
               youtubeVideoId: item.youtubeVideoId,
+              startSeconds:
+                (item.lastPositionSeconds ?? 0) > 10
+                  ? (item.lastPositionSeconds as number)
+                  : null,
             })
           }
           accessibilityRole="button"

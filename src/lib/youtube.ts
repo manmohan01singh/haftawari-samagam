@@ -380,10 +380,30 @@ export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: n
     // Never let an older seed displace a fresher funnel entry.
     const existing = metadataCache.get(meta.youtubeVideoId);
     if (existing && existing.fetchedAt >= fetchedAt) continue;
+    // COUNT MONOTONICITY (SW v114, TV-test re-check): a recorded
+    // view count only ever grows on YouTube, but the API's own
+    // statistics pipeline serves older snapshots from later
+    // requests — a background refresh stamped "now" could carry a
+    // SMALLER figure than the copy already served (the re-check
+    // watched a Nanded card go 71.9K → 68.9K → 73.7K across Home
+    // refreshes). The fetchedAt stamp is the local fetch moment,
+    // not the data's vintage, so the age rule above cannot catch
+    // it. Rule: within this cache's life, a video's viewCount
+    // never moves backwards — the incoming copy lands whole
+    // (title, live state, duration, and concurrentViewers, which
+    // legitimately falls and is EXEMPT), but its viewCount is
+    // pinned to the highest figure the funnel has ever held.
+    const pinned =
+      existing &&
+      existing.meta.viewCount != null &&
+      meta.viewCount != null &&
+      meta.viewCount < existing.meta.viewCount
+        ? { ...meta, viewCount: existing.meta.viewCount }
+        : meta;
     // Delete-then-set keeps Map iteration order = insertion order,
     // so the eviction below really drops the OLDEST entry.
     metadataCache.delete(meta.youtubeVideoId);
-    metadataCache.set(meta.youtubeVideoId, { meta, fetchedAt });
+    metadataCache.set(meta.youtubeVideoId, { meta: pinned, fetchedAt });
     updated.push(meta.youtubeVideoId);
   }
   while (metadataCache.size > META_CACHE_MAX_ENTRIES) {

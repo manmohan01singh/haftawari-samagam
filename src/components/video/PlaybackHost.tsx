@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   Animated,
+  AppState,
   PanResponder,
   Platform,
   Pressable,
@@ -45,6 +46,11 @@ import {
   type SessionVolumeState,
 } from '../../features/playback/playerBridge';
 import { ownerOf } from '../../features/playback/playerOwnership';
+import {
+  createHistoryGateState,
+  historyGateTick,
+  type HistoryGateState,
+} from '../../features/playback/historyGate';
 import { formatClock } from '../../features/library/format';
 import {
   liveLineNextFloor,
@@ -55,6 +61,7 @@ import {
   persistDockPosition,
   usePlaybackStore,
   watchRouteParamsForItem,
+  type PlaybackItem,
 } from '../../features/playback/playbackStore';
 import { planOverlayHide } from '../../features/playback/overlayAutoHide';
 import {
@@ -1544,6 +1551,11 @@ export function PlaybackHost({
   const claimOwnership = usePlaybackStore((s) => s.claimOwnership);
   const releaseOwnership = usePlaybackStore((s) => s.releaseOwnership);
   const { user, profile } = useAuth();
+  // The history writers/flushes below key account writes on the
+  // user id alone; the primitive is captured by their closures
+  // (SW v114 — declared here because several of those effects sit
+  // above the history gate that also uses it).
+  const historyUserId = user?.id ?? null;
 
   const ytRef = useRef<YouTubePlayerHandle>(null);
   const hostedRef = useRef<HostedPlayerHandle>(null);
@@ -2621,6 +2633,12 @@ export function PlaybackHost({
           () => undefined,
         );
       }
+      // SW v114 (Exp B(c)): publish the position on the item
+      // itself for the Continue Watching rail's docked merge.
+      const st = usePlaybackStore.getState();
+      if (item && st.item?.key === item.key && st.item.lastPositionSeconds !== whole) {
+        st.updateItem({ lastPositionSeconds: whole });
+      }
     };
     const t = setInterval(() => {
       const seconds = activePlayerTime();
@@ -2679,12 +2697,37 @@ export function PlaybackHost({
       if (sessionId) {
         void writeSessionProgress(sessionId, whole).catch(() => undefined);
       }
+      // SW v114 (Exp B(c)): publish the position on the item
+      // itself — the Continue Watching rail merges it over the
+      // history entry's stored position for the still-docked
+      // item. Guarded to the live item and to actual changes.
+      const st = usePlaybackStore.getState();
+      if (st.item?.key === item.key && st.item.lastPositionSeconds !== whole) {
+        st.updateItem({ lastPositionSeconds: whole });
+      }
     };
+    const mountRefSeconds = hostedTimeRef.current;
+    let refMoved = false;
     const t = setInterval(() => {
-      if (!usePlaybackStore.getState().playing) return;
+      // SW v114 (#53c): the old tick gated on the store's playing
+      // flag alone — a flag that lags or never lands for a hosted
+      // item starved every write below it. The position itself is
+      // the ground truth now: a newly reported whole second (the
+      // player advanced, or the viewer seeked) is written; a
+      // position identical to the last written one is not (a
+      // paused player reports a constant position, and the
+      // cleanup flush + the host's flush triggers cover exits).
+      // Until THIS item's player has reported (the mirror moved
+      // since mount, or playback is flagged on), the mirror may
+      // still hold the previous item's final time — never write
+      // that into this item's stores.
       const seconds = hostedTimeRef.current;
       if (seconds == null || seconds <= 1) return;
-      lastWhole = Math.floor(seconds);
+      if (seconds !== mountRefSeconds) refMoved = true;
+      if (!refMoved && !usePlaybackStore.getState().playing) return;
+      const whole = Math.floor(seconds);
+      if (whole === lastWhole) return;
+      lastWhole = whole;
       writePosition(lastWhole);
     }, 5000);
     return () => {
@@ -2749,12 +2792,27 @@ export function PlaybackHost({
           () => undefined,
         );
       }
+      // SW v114 (Exp B(c)): publish the position on the item
+      // itself for the Continue Watching rail's docked merge.
+      const st = usePlaybackStore.getState();
+      if (st.item?.key === item.key && st.item.lastPositionSeconds !== whole) {
+        st.updateItem({ lastPositionSeconds: whole });
+      }
     };
     const t = setInterval(() => {
-      if (!usePlaybackStore.getState().playing) return;
+      // SW v114 (#31/#53b): the tick no longer gates on the
+      // store's playing flag — the same flag dependence that
+      // starved the hosted writer. A newly reported whole second
+      // is written; an unchanged one is not (sessionTimeRef is
+      // seeded per item by the dock seed effect, so the mirror
+      // never carries a previous item's time into this writer).
+      // The pause-edge / pagehide flushes and the cleanup flush
+      // below cover the exits between ticks.
       const seconds = activePlayerTime();
       if (seconds == null || seconds <= 1) return;
-      lastWhole = Math.floor(seconds);
+      const whole = Math.floor(seconds);
+      if (whole === lastWhole) return;
+      lastWhole = whole;
       writeAll(lastWhole);
     }, 5000);
     return () => {
@@ -2771,26 +2829,59 @@ export function PlaybackHost({
   // registration effect below on purpose: on the commit where a
   // new session item registers (and resets sessionTimeRef), this
   // effect still reads the PREVIOUS session's last position.
-  const prevSessionItemRef = useRef<{ sessionId: string; kind: 'youtube' | 'hosted' } | null>(
-    null,
-  );
+  const prevSessionItemRef = useRef<{
+    sessionId: string;
+    kind: 'youtube' | 'hosted';
+    youtubeVideoId: string | null;
+    videoRowId: string | null;
+  } | null>(null);
   React.useEffect(() => {
     const prev = prevSessionItemRef.current;
     const cur =
       item?.sessionId != null && !item.sessionLive
-        ? { sessionId: item.sessionId, kind: item.kind }
+        ? {
+            sessionId: item.sessionId,
+            kind: item.kind,
+            youtubeVideoId: item.youtubeVideoId,
+            videoRowId: item.videoRowId,
+          }
         : null;
     if (prev && (!cur || cur.sessionId !== prev.sessionId)) {
       const seconds =
         prev.kind === 'hosted' ? hostedTimeRef.current : sessionTimeRef.current;
       if (seconds != null && seconds > 1) {
-        void writeSessionProgress(prev.sessionId, Math.floor(seconds)).catch(
-          () => undefined,
-        );
+        const whole = Math.floor(seconds);
+        void writeSessionProgress(prev.sessionId, whole).catch(() => undefined);
+        // SW v114 (#53b): the same position also lands in the
+        // history mirrors, keyed exactly as the record gate keyed
+        // the entry — a transition that bypassed the writers must
+        // not leave the History card without its bar.
+        const uid = historyUserId;
+        if (prev.kind === 'hosted') {
+          if (prev.videoRowId) {
+            void updateLocalWatchProgress(`hosted:${prev.videoRowId}`, whole, null).catch(
+              () => undefined,
+            );
+            if (uid) {
+              void updateWatchHistoryPosition(uid, prev.videoRowId, whole).catch(
+                () => undefined,
+              );
+            }
+          }
+        } else if (prev.youtubeVideoId) {
+          void updateLocalWatchProgress(prev.youtubeVideoId, whole, null).catch(
+            () => undefined,
+          );
+          if (uid && prev.videoRowId) {
+            void updateWatchHistoryPosition(uid, prev.videoRowId, whole).catch(
+              () => undefined,
+            );
+          }
+        }
       }
     }
     prevSessionItemRef.current = cur;
-  }, [item]);
+  }, [item, historyUserId]);
 
   // Live-edge discipline for a DOCKED session (session docking,
   // 29 Nov 2026): a session that was NOW PLAYING when it docked
@@ -3073,80 +3164,183 @@ export function PlaybackHost({
   // real playing (buffering pauses the count, never resets it)
   // writes the local history once, and the account history once
   // when signed in and the video has a catalogue row.
-  const accumRef = useRef<{ key: string; ms: number }>({ key: '', ms: 0 });
-  const localDoneRef = useRef<string | null>(null);
-  const serverDoneRef = useRef<string | null>(null);
-  // RE-WATCH RESTAMP (user, 29 Nov 2026): the done-markers below mean
-  // "already written for THIS continuous viewing" — they must not
-  // outlive the viewing. The item key is the video's stable identity
-  // (YouTube id / row id), not a per-open id, so without this reset a
-  // marker left over from an earlier viewing of the SAME video blocks
-  // its re-watch forever within one app session: watch A → close →
-  // open A again recorded nothing, and A kept its old timestamp and
-  // its old place in History instead of moving back to the top.
-  // Whenever the current item's key differs from a marker's key (a
-  // different video took over, or the player closed), the marker and
-  // the play-time accumulator reset, so the next viewing of any video
-  // earns a fresh 5 s gate and a fresh watched_at in both stores.
-  // Declared BEFORE the accumulator effect so the reset lands first
-  // on the commit where the item changes.
-  const currentItemKey = item?.key ?? null;
+  //
+  // SW v114 (#53c): the gate is now driven by ONE always-on
+  // observer interval reading the store and the players' own time
+  // mirrors, with the timing decision in the pure accumulator
+  // (features/playback/historyGate.ts). The old shape — an effect
+  // keyed on [item, playing, user] owning an interval — tore the
+  // interval down on every item republish / playing flicker /
+  // auth identity change, and for HOSTED items the chain never
+  // completed in the live flow at all: the v113 re-check's guest
+  // watched a hosted samagam ~55 s (surface + mini, with a seek)
+  // and it landed in NO history surface, even though every module
+  // the write passes through tested fine in isolation. An item
+  // now counts as active when its reported position ADVANCED
+  // since the last tick (ground truth: a player whose position
+  // moves is playing, whatever any flag claims) or the store's
+  // playing flag is set. RE-WATCH RESTAMP (user, 29 Nov 2026) is
+  // preserved by the accumulator itself: a different item key (or
+  // a close) starts a fresh viewing, so a re-watch earns a fresh
+  // record and a fresh watched_at in both stores.
+  const historyGateRef = useRef<HistoryGateState | null>(null);
+  const historyObservedRef = useRef<{ key: string; seconds: number } | null>(null);
+  // The current item's reported position, from the mirror its own
+  // player feeds — the same sources the writers below read.
+  const observedItemSeconds = useCallback((it: PlaybackItem): number | null => {
+    if (it.kind === 'hosted') return hostedTimeRef.current;
+    if (it.sessionId != null) return sessionTimeRef.current;
+    return ytRef.current?.getCurrentTime() ?? null;
+  }, []);
   useEffect(() => {
-    if (localDoneRef.current !== null && localDoneRef.current !== currentItemKey) {
-      localDoneRef.current = null;
+    if (historyGateRef.current === null) {
+      historyGateRef.current = createHistoryGateState();
     }
-    if (serverDoneRef.current !== null && serverDoneRef.current !== currentItemKey) {
-      serverDoneRef.current = null;
-    }
-    if (accumRef.current.key !== (currentItemKey ?? '')) {
-      accumRef.current = { key: currentItemKey ?? '', ms: 0 };
-    }
-  }, [currentItemKey]);
-  useEffect(() => {
-    if (!item || !playing) return;
-    const key = item.key;
-    if (accumRef.current.key !== key) accumRef.current = { key, ms: 0 };
-    const ytId = item.youtubeVideoId;
-    const rowId = item.videoRowId;
-    // SW v113 (#53c): HOSTED items have no YouTube id, and the
-    // local write below used to require one — so an admin-uploaded
-    // video watched for minutes (surface or mini) never entered
-    // device history at all, and a guest never saw it in History
-    // or Continue Watching. The local store keys hosted entries
-    // by the same `hosted:<rowId>` sentinel the engagement keys
-    // use; the entry's videoRowId is the real catalogue row, so
-    // every consumer can open it as a hosted Watch. The account
-    // write already keyed on rowId alone and is unchanged.
-    const localKey =
-      ytId ?? (item.kind === 'hosted' && rowId ? `hosted:${rowId}` : null);
-    const localPending = localKey != null && localDoneRef.current !== key;
-    const serverPending = rowId != null && user != null && serverDoneRef.current !== key;
-    if (!localPending && !serverPending) return;
-    let last = Date.now();
+    const gate = historyGateRef.current;
     const iv = setInterval(() => {
-      const now = Date.now();
-      accumRef.current.ms += now - last;
-      last = now;
-      if (accumRef.current.ms < 5000) return;
-      clearInterval(iv);
-      if (localKey && localDoneRef.current !== key) {
-        localDoneRef.current = key;
+      const st = usePlaybackStore.getState();
+      const it = st.item;
+      let advanced = false;
+      if (it) {
+        const seconds = observedItemSeconds(it);
+        const prev = historyObservedRef.current;
+        if (seconds != null && prev && prev.key === it.key && seconds > prev.seconds + 0.25) {
+          advanced = true;
+        }
+        if (seconds != null) historyObservedRef.current = { key: it.key, seconds };
+        else if (prev && prev.key !== it.key) historyObservedRef.current = null;
+      } else {
+        historyObservedRef.current = null;
+      }
+      const { record } = historyGateTick(
+        gate,
+        { key: it?.key ?? null, active: it != null && (st.playing || advanced) },
+        Date.now(),
+      );
+      if (!record || !it) return;
+      const ytId = it.youtubeVideoId;
+      const rowId = it.videoRowId;
+      // HOSTED items have no YouTube id (SW v113, #53c): the local
+      // store keys hosted entries by the same `hosted:<rowId>`
+      // sentinel the engagement keys use; the entry's videoRowId
+      // is the real catalogue row, so every consumer can open it
+      // as a hosted Watch. The account write keys on rowId alone.
+      const localKey =
+        ytId ?? (it.kind === 'hosted' && rowId ? `hosted:${rowId}` : null);
+      if (localKey) {
         void recordLocalWatch({
           youtubeVideoId: localKey,
           videoRowId: rowId,
-          channelTitle: item.channelLine || null,
-          title: item.title,
-          thumbnailUrl: item.thumbnailUrl,
+          channelTitle: it.channelLine || null,
+          title: it.title,
+          thumbnailUrl: it.thumbnailUrl,
           durationSeconds: null,
         }).catch(() => undefined);
       }
-      if (rowId && user && serverDoneRef.current !== key) {
-        serverDoneRef.current = key;
-        void recordWatchHistory(user.id, rowId, item.channelLine || null).catch(() => undefined);
+      if (rowId && historyUserId) {
+        void recordWatchHistory(historyUserId, rowId, it.channelLine || null).catch(
+          () => undefined,
+        );
       }
     }, 500);
     return () => clearInterval(iv);
-  }, [item, playing, user]);
+  }, [observedItemSeconds, historyUserId]);
+
+  // POSITION FLUSH (SW v114, #31 + #53b): one helper that lands an
+  // item's current position in EVERY store that tracks it — the
+  // session resume store (completed sessions only; a live offset
+  // is the schedule's, never a stored place) and the history
+  // mirrors (device-local + account, update-only). The interval
+  // writers below cover steady watching; this helper covers the
+  // EXITS they can miss — the pause edge and the page/app going
+  // away — where the v113 re-check's run 1 lost ~40 s: the viewer
+  // watched to ~6:10–6:30, closed, and the reopen resumed at the
+  // 5:35 an earlier run had left, because no write from the last
+  // stretch ever landed.
+  const flushPositionsForItem = useCallback(
+    (it: PlaybackItem, seconds: number) => {
+      if (!Number.isFinite(seconds) || seconds <= 1) return;
+      const whole = Math.floor(seconds);
+      if (it.sessionId && !it.sessionLive) {
+        void writeSessionProgress(it.sessionId, whole).catch(() => undefined);
+      }
+      // A LIVE session's offset is not a history position.
+      if (it.sessionId && it.sessionLive) return;
+      const uid = historyUserId;
+      if (it.kind === 'hosted') {
+        if (it.videoRowId) {
+          void updateLocalWatchProgress(
+            `hosted:${it.videoRowId}`,
+            whole,
+            it.sessionDurationSeconds ?? null,
+          ).catch(() => undefined);
+          if (uid) {
+            void updateWatchHistoryPosition(uid, it.videoRowId, whole).catch(() => undefined);
+          }
+        }
+      } else if (it.youtubeVideoId) {
+        void updateLocalWatchProgress(it.youtubeVideoId, whole, null).catch(() => undefined);
+        if (uid && it.videoRowId) {
+          void updateWatchHistoryPosition(uid, it.videoRowId, whole).catch(() => undefined);
+        }
+      }
+    },
+    [historyUserId],
+  );
+  const flushCurrentItem = useCallback(() => {
+    const it = usePlaybackStore.getState().item;
+    if (!it) return;
+    const seconds = observedItemSeconds(it);
+    if (seconds != null) flushPositionsForItem(it, seconds);
+  }, [observedItemSeconds, flushPositionsForItem]);
+  // Pause edge: the moment playback stops — deliberate pause,
+  // transition self-pause, park-pause — the position reached is
+  // final for this stretch; land it now instead of waiting for a
+  // writer tick or an unmount cleanup that may never run.
+  const prevPlayingForFlushRef = useRef(false);
+  useEffect(() => {
+    const was = prevPlayingForFlushRef.current;
+    prevPlayingForFlushRef.current = playing;
+    if (was && !playing) flushCurrentItem();
+  }, [playing, flushCurrentItem]);
+  // Page/app going away (SW v114, #31): on web a tab close or a
+  // backgrounded PWA may never run an effect cleanup — pagehide /
+  // visibility-hidden are the last reliable moments; on native the
+  // AppState background transition is. The flush is the same one
+  // the pause edge uses, read against the then-current item.
+  const flushCurrentItemRef = useRef(flushCurrentItem);
+  useEffect(() => {
+    flushCurrentItemRef.current = flushCurrentItem;
+  }, [flushCurrentItem]);
+  useEffect(() => {
+    if (Platform.OS === 'web') {
+      type WebWin = {
+        addEventListener?: (t: string, f: () => void) => void;
+        removeEventListener?: (t: string, f: () => void) => void;
+      };
+      type WebDoc = {
+        visibilityState?: string;
+        addEventListener?: (t: string, f: () => void) => void;
+        removeEventListener?: (t: string, f: () => void) => void;
+      };
+      const win = (globalThis as { window?: WebWin }).window;
+      const doc = (globalThis as { document?: WebDoc }).document;
+      const onPageHide = () => flushCurrentItemRef.current();
+      const onVisibility = () => {
+        if (doc?.visibilityState === 'hidden') flushCurrentItemRef.current();
+      };
+      win?.addEventListener?.('pagehide', onPageHide);
+      doc?.addEventListener?.('visibilitychange', onVisibility);
+      return () => {
+        win?.removeEventListener?.('pagehide', onPageHide);
+        doc?.removeEventListener?.('visibilitychange', onVisibility);
+      };
+    }
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'background') flushCurrentItemRef.current();
+    });
+    return () => sub.remove();
+  }, []);
 
   // NEVER hidden-but-playing (Chat 2 fault 19, 28 Nov 2026 — the
   // worst-five): when the player is parked off-screen (a route
@@ -3691,6 +3885,19 @@ export function PlaybackHost({
                   ytRef.current?.seekTo(rp.seconds);
                 }
                 if (rp) st.setRescuePosition(null);
+                // SW v114 (Exp B(b)): a deliberate resume position
+                // the opener passed on the item (History / the
+                // Continue Watching rail's "Left at m:ss") — the
+                // v113 re-check watched a rail open ignore the
+                // saved 0:58 and start at 0:02, because the
+                // position lived only in the history stores and
+                // nothing carried it into the open. Only when no
+                // rescue hand-back already placed the playhead;
+                // the play command below treats the open as a
+                // fresh one (the viewer tapped to continue).
+                if (!rp && (item.startSeconds ?? 0) > 1) {
+                  ytRef.current?.seekTo(item.startSeconds as number);
+                }
                 // The play command itself: a fresh open plays
                 // (when the autoplay preference is on); a
                 // hand-back plays only if what it hands back

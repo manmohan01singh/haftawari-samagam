@@ -29,7 +29,19 @@ export type AdminStackParamList = {
 export type RootStackParamList = {
   MainTabs: NavigatorScreenParams<MainTabParamList>;
   /** videoRowId = Supabase `videos` row id; youtubeVideoId = a YouTube id (API-sourced items). */
-  Watch: { videoRowId?: string; youtubeVideoId?: string; sessionId?: string };
+  Watch: {
+    videoRowId?: string;
+    youtubeVideoId?: string;
+    sessionId?: string;
+    /**
+     * Deliberate resume position (seconds) for a PLAIN video,
+     * passed by History / the Continue Watching rail (SW v114,
+     * Exp B(b)): the entry's saved "Left at" place. The host's
+     * plain player seeks to it at ready. Sessions never carry
+     * it — they resume from sessionProgress.
+     */
+    startSeconds?: number;
+  };
   Search: { q?: string } | undefined;
   SearchResults: { query: string };
   /** Defaults to the official channel when no id is passed. */

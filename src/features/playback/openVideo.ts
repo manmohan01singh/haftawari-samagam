@@ -28,16 +28,43 @@
  *    exactly as the dock's own expand does.
  *  - anything else → the caller's plain fresh-open navigation,
  *    unchanged.
+ *
+ * SW v114 (Exp B): the v113 re-check watched the rail tap on a
+ * DOCKED video do the full ~10 s /watch reload anyway — the
+ * match evidently failed for the rail's key form. The rail's
+ * history entries carry the catalogue ROW id; a docked item can
+ * hold only the YouTube id (opened from a feed card) with a null
+ * row id, and the sync comparison then has no shared identifier
+ * to compare. The choke point now bridges through the catalogue
+ * row: when the sync match fails and either side is missing its
+ * counterpart id, the row is resolved (target's row id, or the
+ * docked item's), the store is re-read after the lookup (the
+ * dock may have changed meanwhile), and only a true non-match
+ * falls through to the plain navigation — exactly one navigation
+ * either way. `startSeconds` on the target carries a deliberate
+ * resume (History / rail "Left at m:ss") into the plain Watch
+ * navigation for plain videos; a docked match ignores it (the
+ * dock IS the position) and completed sessions keep their own
+ * sessionProgress resume.
  */
 import {
   playbackItemMatchesVideo,
   usePlaybackStore,
   watchRouteParamsForItem,
+  type PlaybackItem,
 } from './playbackStore';
+import { fetchVideoByRowId } from '../../lib/videos';
 
 export interface OpenVideoTarget {
   videoRowId?: string | null;
   youtubeVideoId?: string | null;
+  /**
+   * Deliberate resume position (seconds) for a plain video —
+   * the history entry's saved "Left at" place. Carried into
+   * the plain Watch navigation; the host's plain player seeks
+   * to it at ready. Ignored for docked matches and sessions.
+   */
+  startSeconds?: number | null;
 }
 
 type NavigateFn = (route: string, params?: Record<string, unknown>) => void;
@@ -57,24 +84,83 @@ export function openVideoWithDockAwareness(
     target.youtubeVideoId && !target.youtubeVideoId.startsWith('hosted:')
       ? target.youtubeVideoId
       : null;
-  const st = usePlaybackStore.getState();
-  const docked = st.item;
-  if (
-    docked &&
-    st.mode !== 'closed' &&
-    playbackItemMatchesVideo(docked, target.videoRowId ?? null, ytId)
-  ) {
-    st.expand();
+  const rowId =
+    target.videoRowId ??
+    (target.youtubeVideoId?.startsWith('hosted:')
+      ? target.youtubeVideoId.slice('hosted:'.length)
+      : null);
+  const startSeconds =
+    target.startSeconds != null && target.startSeconds > 1 ? target.startSeconds : null;
+
+  const navigatePlain = () => {
+    if (rowId) {
+      navigate('Watch', {
+        videoRowId: rowId,
+        ...(startSeconds != null ? { startSeconds } : {}),
+      });
+    } else if (ytId) {
+      navigate('Watch', {
+        youtubeVideoId: ytId,
+        ...(startSeconds != null ? { startSeconds } : {}),
+      });
+    }
+  };
+  const expandDocked = (docked: PlaybackItem) => {
+    usePlaybackStore.getState().expand();
     if (docked.sessionId) {
       navigate('SessionWatch', { sessionId: docked.sessionId });
     } else {
       navigate('Watch', watchRouteParamsForItem(docked));
     }
+  };
+
+  const st = usePlaybackStore.getState();
+  const docked = st.item;
+  if (
+    docked &&
+    st.mode !== 'closed' &&
+    playbackItemMatchesVideo(docked, rowId, ytId)
+  ) {
+    expandDocked(docked);
     return;
   }
-  if (target.videoRowId) {
-    navigate('Watch', { videoRowId: target.videoRowId });
-  } else if (ytId) {
-    navigate('Watch', { youtubeVideoId: ytId });
+  // SW v114 bridge: the sync match failed, but one side may
+  // simply be missing the identifier the other side carries —
+  // the rail's row id against a dock keyed by YouTube id alone,
+  // or the reverse. Resolve the catalogue row (the target's row
+  // id when present, else the docked item's) and re-match on the
+  // row's YouTube id before falling back to a plain navigation.
+  const bridgeRowId =
+    docked && st.mode !== 'closed'
+      ? (rowId ?? (docked.videoRowId && !ytId ? docked.videoRowId : null))
+      : null;
+  if (docked && bridgeRowId) {
+    void fetchVideoByRowId(bridgeRowId)
+      .then((row) => {
+        const bridgedYt = row?.youtube_video_id ?? null;
+        const now = usePlaybackStore.getState();
+        // Direction matters: when the TARGET carried the row id,
+        // the bridged YouTube id must name the docked item (the
+        // match helper checks both id forms). When the DOCK
+        // carried the row id, the bridged id must equal the
+        // TARGET's YouTube id, and the dock must still be the
+        // item the row was bridged from — passing the dock's own
+        // row id to the helper would trivially self-match.
+        const matches =
+          bridgedYt != null &&
+          now.item != null &&
+          now.mode !== 'closed' &&
+          (rowId != null
+            ? playbackItemMatchesVideo(now.item, rowId, bridgedYt)
+            : now.item.videoRowId === bridgeRowId && bridgedYt === ytId);
+        if (matches && now.item) {
+          expandDocked(now.item);
+        } else {
+          navigatePlain();
+        }
+      })
+      .catch(() => navigatePlain());
+    return;
   }
+  navigatePlain();
 }

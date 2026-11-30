@@ -58,6 +58,11 @@ import { UserAvatar } from '../../components/common/UserAvatar';
 import { removeLocalHistoryEntry, useLocalHistory } from '../../features/library/localHistory';
 import { useDockInset } from '../../features/playback/useDockInset';
 import { openVideoWithDockAwareness } from '../../features/playback/openVideo';
+import {
+  playbackItemMatchesVideo,
+  usePlaybackStore,
+} from '../../features/playback/playbackStore';
+import { peekCachedMetadata } from '../../lib/youtube';
 import { PlaylistRow } from '../../features/library/components/PlaylistRow';
 import { H_LIST_PERF } from '../../lib/listPerf';
 
@@ -211,10 +216,17 @@ export function LibraryScreen({ navigation }: Props) {
   // re-check proved still broken after v111 fixed HistoryScreen
   // alone. See features/playback/openVideo.ts.
   const openVideo = useCallback(
-    (videoId: string, youtubeVideoId?: string | null) =>
+    (videoId: string, youtubeVideoId?: string | null, startSeconds?: number | null) =>
       openVideoWithDockAwareness(
         navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
-        { videoRowId: videoId, youtubeVideoId: youtubeVideoId ?? null },
+        {
+          videoRowId: videoId,
+          youtubeVideoId: youtubeVideoId ?? null,
+          // SW v114 (Exp B(b)): a history card's saved place
+          // rides the open (ignored when the tap expands the
+          // dock — the dock IS the position).
+          startSeconds: startSeconds ?? null,
+        },
       ),
     [navigation],
   );
@@ -250,7 +262,13 @@ export function LibraryScreen({ navigation }: Props) {
       return (
         <View style={styles.historyCard}>
           <Pressable
-            onPress={() => openVideo(item.video.id, item.video.youtube_video_id)}
+            onPress={() =>
+              openVideo(
+                item.video.id,
+                item.video.youtube_video_id,
+                item.entry.last_position_seconds > 10 ? item.entry.last_position_seconds : null,
+              )
+            }
             accessibilityRole="button"
             accessibilityLabel={item.video.title}
           >
@@ -337,37 +355,80 @@ export function LibraryScreen({ navigation }: Props) {
   // writer updates); guests read the device-local entries. The
   // rail hides entirely when nothing qualifies — no empty
   // section, no fabricated rows.
-  const continueItems: ContinueWatchingItem[] = user
-    ? history.data
-        .filter((item) =>
-          isContinueWatching(item.entry.last_position_seconds, item.video.duration_seconds),
-        )
-        .slice(0, CONTINUE_WATCHING_LIMIT)
-        .map((item) => ({
-          key: `account-${item.entry.video_id}`,
-          title: item.video.title,
-          thumbnailUrl: listThumbnailUrl(item.video.youtube_video_id, item.video.thumbnail_url),
-          channelTitle: item.entry.channel_title ?? null,
-          positionSeconds: item.entry.last_position_seconds,
-          durationSeconds: item.video.duration_seconds,
-          videoRowId: item.video.id,
-          youtubeVideoId: item.video.youtube_video_id,
-        }))
-    : local.entries
-        .filter((entry) =>
-          isContinueWatching(entry.lastPositionSeconds ?? 0, entry.durationSeconds),
-        )
-        .slice(0, CONTINUE_WATCHING_LIMIT)
-        .map((entry) => ({
-          key: `device-${entry.youtubeVideoId}`,
-          title: entry.title,
-          thumbnailUrl: entry.thumbnailUrl,
-          channelTitle: entry.channelTitle ?? null,
-          positionSeconds: entry.lastPositionSeconds ?? 0,
-          durationSeconds: entry.durationSeconds,
-          videoRowId: entry.videoRowId,
-          youtubeVideoId: entry.youtubeVideoId,
-        }));
+  const continueBase: ContinueWatchingItem[] = user
+    ? history.data.map((item) => ({
+        key: `account-${item.entry.video_id}`,
+        title: item.video.title,
+        thumbnailUrl: listThumbnailUrl(item.video.youtube_video_id, item.video.thumbnail_url),
+        channelTitle: item.entry.channel_title ?? null,
+        positionSeconds: item.entry.last_position_seconds,
+        durationSeconds: item.video.duration_seconds,
+        videoRowId: item.video.id,
+        youtubeVideoId: item.video.youtube_video_id,
+      }))
+    : local.entries.map((entry) => ({
+        key: `device-${entry.youtubeVideoId}`,
+        title: entry.title,
+        thumbnailUrl: entry.thumbnailUrl,
+        channelTitle: entry.channelTitle ?? null,
+        positionSeconds: entry.lastPositionSeconds ?? 0,
+        durationSeconds: entry.durationSeconds,
+        videoRowId: entry.videoRowId,
+        youtubeVideoId: entry.youtubeVideoId,
+      }));
+  // SW v114 (Exp B(c)): the rail must include the CURRENTLY
+  // DOCKED item's entry too — the v113 re-check watched a video
+  // for ~25 s in the mini, opened Library, and it was NOT in the
+  // rail: its history position write had not landed yet (the
+  // writers were the fragile part — see PlaybackHost), and the
+  // rail only ever read the history stores. The host now patches
+  // the live position onto the item itself at the writers'
+  // cadence; the rail merges it here: a matching entry takes the
+  // max of stored and live position, and an item with no entry
+  // yet is synthesised from the item (it is, by definition, the
+  // most recent thing watched). Session items are excluded —
+  // their resume is sessionProgress, not a rail position.
+  const dockedItem = usePlaybackStore((s) => s.item);
+  const dockedMode = usePlaybackStore((s) => s.mode);
+  const continueMerged: ContinueWatchingItem[] = (() => {
+    if (!dockedItem || dockedMode === 'closed' || dockedItem.sessionId) return continueBase;
+    const livePos = dockedItem.lastPositionSeconds ?? 0;
+    const matchIdx = continueBase.findIndex((ci) =>
+      playbackItemMatchesVideo(dockedItem, ci.videoRowId, ci.youtubeVideoId),
+    );
+    if (matchIdx >= 0) {
+      const entry = continueBase[matchIdx];
+      if (livePos <= entry.positionSeconds) return continueBase;
+      const merged = { ...entry, positionSeconds: livePos };
+      return [merged, ...continueBase.filter((_, i) => i !== matchIdx)];
+    }
+    const durationSeconds =
+      dockedItem.sessionDurationSeconds ??
+      (dockedItem.youtubeVideoId
+        ? (peekCachedMetadata(dockedItem.youtubeVideoId)?.meta.durationSeconds ?? null)
+        : null);
+    if (!isContinueWatching(livePos, durationSeconds)) return continueBase;
+    return [
+      {
+        key: `docked-${dockedItem.key}`,
+        title: dockedItem.title,
+        thumbnailUrl: dockedItem.thumbnailUrl,
+        channelTitle: dockedItem.channelLine || null,
+        positionSeconds: livePos,
+        durationSeconds,
+        videoRowId: dockedItem.videoRowId,
+        youtubeVideoId:
+          dockedItem.youtubeVideoId ??
+          (dockedItem.kind === 'hosted' && dockedItem.videoRowId
+            ? `hosted:${dockedItem.videoRowId}`
+            : null),
+      },
+      ...continueBase,
+    ];
+  })();
+  const continueItems: ContinueWatchingItem[] = continueMerged
+    .filter((item) => isContinueWatching(item.positionSeconds, item.durationSeconds))
+    .slice(0, CONTINUE_WATCHING_LIMIT);
   const savedPreview = saved.data.slice(0, 4);
   const playlistPreview = summaries.data.slice(0, 4);
 
@@ -598,7 +659,15 @@ export function LibraryScreen({ navigation }: Props) {
                       onPress={() =>
                         openVideoWithDockAwareness(
                           navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
-                          { videoRowId: item.videoRowId, youtubeVideoId: item.youtubeVideoId },
+                          {
+                            videoRowId: item.videoRowId,
+                            youtubeVideoId: item.youtubeVideoId,
+                            // SW v114 (Exp B(b)): carry the saved
+                            // place into the open — the v113
+                            // re-check's rail open ignored "Left
+                            // at 0:58" and started at 0:02.
+                            startSeconds: item.positionSeconds > 10 ? item.positionSeconds : null,
+                          },
                         )
                       }
                       accessibilityRole="button"
@@ -728,7 +797,16 @@ export function LibraryScreen({ navigation }: Props) {
                     onPress={() =>
                       openVideoWithDockAwareness(
                         navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
-                        { videoRowId: item.videoRowId, youtubeVideoId: item.youtubeVideoId },
+                        {
+                          videoRowId: item.videoRowId,
+                          youtubeVideoId: item.youtubeVideoId,
+                          // SW v114 (Exp B(b)): the entry's saved
+                          // place rides the open.
+                          startSeconds:
+                            (item.lastPositionSeconds ?? 0) > 10
+                              ? (item.lastPositionSeconds as number)
+                              : null,
+                        },
                       )
                     }
                     accessibilityRole="button"

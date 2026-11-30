@@ -130,7 +130,7 @@ export function WatchScreen({ route, navigation }: Props) {
   // Expanded player must clear the status bar on edge-to-edge
   // Android (first-APK fix); the mini bar is a bottom bar, exempt.
   const insets = useSafeAreaInsets();
-  const { videoRowId, youtubeVideoId, sessionId } = route.params;
+  const { videoRowId, youtubeVideoId, sessionId, startSeconds: routeStartSeconds } = route.params;
   // Session convergence (SW v106, browser-sweep defect 5): a
   // session opened on THIS route (an old /watch?sessionId= share
   // link — nothing in the app navigates here with a sessionId;
@@ -378,8 +378,17 @@ export function WatchScreen({ route, navigation }: Props) {
         ? ADMIN_PRESENTER_TITLE
         : (channel?.title ?? resolved.channelTitle),
       thumbnailUrl: resolved.thumbnailUrl ?? null,
+      // SW v114 (Exp B(b)): the deliberate resume the opener
+      // passed (History / rail "Left at") rides the item so the
+      // host's plain player can seek at ready. Plain items only —
+      // a session item converges to SessionWatch (above) and
+      // resumes from sessionProgress; a hosted item's own
+      // resume is the hosted writer's stores.
+      ...(sessionId == null && resolved.source !== 'hosted' && (routeStartSeconds ?? 0) > 1
+        ? { startSeconds: routeStartSeconds }
+        : {}),
     };
-  }, [resolved, playerKey, channel, presenterAdmin]);
+  }, [resolved, playerKey, channel, presenterAdmin, sessionId, routeStartSeconds]);
 
   // Hand the video to the host once this screen is focused and the
   // navigation transition has settled (same 60 ms lazy-mount delay

@@ -66,6 +66,7 @@ import { getWatchedShortsSnapshot } from '../../features/shorts/watchedShorts';
 import { serverClock } from '../../features/sessions/serverClock';
 import { layout, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import type { MainTabParamList, RootStackParamList } from '../../navigation/types';
+import type { SessionStatus } from '../../types/database';
 import { watchShareUrl } from '../../navigation/linking';
 
 type Props = CompositeScreenProps<
@@ -104,6 +105,40 @@ interface HomeSessionEntry {
    *  check time) — it renders in the JUST ENDED section, not buried
    *  in COMPLETED minutes after it was live. */
   justEnded?: boolean;
+  /** SW v114: the exact inputs check() fed deriveStatus for this
+   *  entry's row, persisted with the entry so a later paint (the
+   *  mount seed, a slow/failed re-check) can RE-derive the status
+   *  instead of trusting the status frozen at write time. */
+  derive?: SessionDeriveInputs;
+}
+
+/**
+ * The derivation inputs for one session row (SW v114) — exactly
+ * what check() passes deriveStatus (which, like the SQL mirror,
+ * deliberately carries no admin-control term).
+ */
+export interface SessionDeriveInputs {
+  storedStatus: SessionStatus;
+  scheduledStartAt: string;
+  scheduledEndAt: string | null;
+  durationSeconds: number | null;
+}
+
+/**
+ * Is an entry carrying derive inputs LIVE right now — re-derived
+ * at paint against the server clock, never the device clock and
+ * never a stored end alone (SW v114, TV-test re-check: the v112
+ * persisted hero seed painted a "LIVE" badge on the COMPLETED
+ * Evening Diwan next to "No live now" text, because its filter
+ * trusted the persisted effective end — the window end whenever
+ * the duration was unknown at persist time — and a slow/failed
+ * check() left the seeded badge standing). Entries without a
+ * payload (written by older builds) keep the caller's previous
+ * behaviour: they are not hidden on suspicion.
+ */
+export function deriveInputsLiveNow(derive: SessionDeriveInputs | undefined): boolean {
+  if (!derive) return true;
+  return deriveStatus({ ...derive, nowMs: serverClock.nowMs() }) === 'now_playing';
 }
 
 /**
@@ -516,6 +551,8 @@ export function HomeScreen({ navigation }: Props) {
     id: string;
     title: string;
     thumbnailUrl: string | null;
+    /** SW v114: paint-time revalidation inputs (see deriveInputsLiveNow). */
+    derive?: SessionDeriveInputs;
   } | null>(null);
   // EVERY now-playing session gets its own Home card (fault fix,
   // 29 Nov 2026): the old single-slot `find()` meant a second live
@@ -533,6 +570,8 @@ export function HomeScreen({ navigation }: Props) {
        *  only, for the DP lookup below); null otherwise. */
       createdBy: string | null;
       startAtMs: number;
+      /** SW v114: paint-time revalidation inputs (see deriveInputsLiveNow). */
+      derive?: SessionDeriveInputs;
     }[]
   >([]);
   const sessionsCheckRef = useRef<(() => Promise<void>) | null>(null);
@@ -616,9 +655,16 @@ export function HomeScreen({ navigation }: Props) {
         const stored = JSON.parse(raw) as HomeSessionEntry[];
         if (!Array.isArray(stored)) return;
         const now = Date.now();
-        const live = stored.filter(
-          (e) => e && e.startAtMs <= now && now < e.endAtMs,
-        );
+        // SW v114: a seeded entry must RE-derive its status at
+        // seed time — an entry whose payload no longer derives
+        // 'now_playing' never seeds the hero at all. The old
+        // window check (persisted endAtMs + device clock) is kept
+        // only for payload-less entries written by older builds.
+        const live = stored.filter((e) => {
+          if (!e) return false;
+          if (e.derive) return deriveInputsLiveNow(e.derive);
+          return e.startAtMs <= now && now < e.endAtMs;
+        });
         if (live.length === 0) return;
         setLiveSessions((prev) =>
           prev.length > 0
@@ -631,6 +677,7 @@ export function HomeScreen({ navigation }: Props) {
                 channelId: e.channelId,
                 createdBy: e.createdBy,
                 startAtMs: e.startAtMs,
+                derive: e.derive,
               })),
         );
         setLiveSession((prev) =>
@@ -638,6 +685,7 @@ export function HomeScreen({ navigation }: Props) {
             id: live[0].id,
             title: live[0].title,
             thumbnailUrl: live[0].thumbnailUrl,
+            derive: live[0].derive,
           },
         );
         setAllSessions((prev) =>
@@ -687,6 +735,12 @@ export function HomeScreen({ navigation }: Props) {
             channelId: row.session.channel_id ?? row.video?.channel_id ?? null,
             createdBy: row.session.created_by ?? row.video?.created_by ?? null,
             startAtMs: Date.parse(row.session.scheduled_start_at),
+            derive: {
+              storedStatus: row.session.status,
+              scheduledStartAt: row.session.scheduled_start_at,
+              scheduledEndAt: row.session.scheduled_end_at,
+              durationSeconds: row.video?.duration_seconds ?? null,
+            },
           })),
         );
         setLiveSession(
@@ -698,6 +752,12 @@ export function HomeScreen({ navigation }: Props) {
                   playing.video?.youtube_video_id ?? null,
                   playing.video?.thumbnail_url ?? null,
                 ),
+                derive: {
+                  storedStatus: playing.session.status,
+                  scheduledStartAt: playing.session.scheduled_start_at,
+                  scheduledEndAt: playing.session.scheduled_end_at,
+                  durationSeconds: playing.video?.duration_seconds ?? null,
+                },
               }
             : null,
         );
@@ -789,6 +849,15 @@ export function HomeScreen({ navigation }: Props) {
                 nowMs,
                 control,
               }),
+            // SW v114: the derivation inputs ride the entry (and
+            // its persisted copy) so any later paint can re-derive
+            // instead of trusting this moment's status.
+            derive: {
+              storedStatus: row.session.status,
+              scheduledStartAt: row.session.scheduled_start_at,
+              scheduledEndAt: row.session.scheduled_end_at,
+              durationSeconds,
+            },
           };
         };
         const liveEntries = withStatus
@@ -1431,9 +1500,21 @@ export function HomeScreen({ navigation }: Props) {
   // card names the session's OWN channel — the one the admin set,
   // or the recording's original channel — never a blanket official
   // label (channel option, user 29 Nov 2026).
+  // SW v114 paint gate: the LIVE badge is painted from state
+  // that can outlive the truth (the persisted seed, a check()
+  // whose fetch failed and kept the previous state). Every paint
+  // of "live" re-derives from the entry's own inputs against the
+  // server clock — an entry that no longer derives 'now_playing'
+  // paints nothing live, whatever state still holds it. Computed
+  // per render (not memoised on the raw state) so the gate is
+  // evaluated at the moment of paint.
+  const liveSessionsPaint = liveSessions.filter((s) => deriveInputsLiveNow(s.derive));
+  const liveSessionPaint =
+    liveSession && deriveInputsLiveNow(liveSession.derive) ? liveSession : null;
+
   const sessionCardsData = useMemo<CardVideoData[]>(
     () =>
-      liveSessions.map((s) => {
+      liveSessionsPaint.map((s) => {
         // Admin presenter (presenter everywhere): the card names
         // the presenter and shows their real DP (fetched above via
         // fetchPresenterProfile) — never a channel's name or photo.
@@ -1477,7 +1558,14 @@ export function HomeScreen({ navigation }: Props) {
           channelId: s.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
         };
       }),
-    [liveSessions, channel, avatarUrl, avatarByChannelId, presenterAvatars, sessionChannelAvatars],
+    // The body maps liveSessionsPaint (the per-render paint
+    // gate over liveSessions); funnelTick is a dependency so the
+    // gate re-evaluates as fresh metadata lands (~30 s cadence
+    // on an idle Home), not only when the sessions state is
+    // replaced — a session that ends while a check() is failing
+    // loses its LIVE badge at the next tick regardless.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [liveSessions, funnelTick, channel, avatarUrl, avatarByChannelId, presenterAvatars, sessionChannelAvatars],
   );
 
   // The NEXT upcoming session as a NORMAL feed card too (same user
@@ -1692,7 +1780,14 @@ export function HomeScreen({ navigation }: Props) {
     const justEndedEntries = allSessions.completed.filter((e) => e.justEnded);
     const completedEntries = allSessions.completed.filter((e) => !e.justEnded);
     return [
-      toSection('now_playing', 'NOW PLAYING', allSessions.live),
+      // SW v114 paint gate: the NOW PLAYING section re-derives
+      // each entry at build time — a seeded entry whose window
+      // has passed never renders as live here either.
+      toSection(
+        'now_playing',
+        'NOW PLAYING',
+        allSessions.live.filter((e) => deriveInputsLiveNow(e.derive)),
+      ),
       ...(justEndedEntries.length > 0
         ? [toSection('just_ended', 'JUST ENDED', justEndedEntries)]
         : []),
@@ -1923,8 +2018,8 @@ export function HomeScreen({ navigation }: Props) {
       <Pressable
         style={({ pressed }) => [styles.sessionsRow, pressed && styles.sessionsRowPressed]}
         onPress={() =>
-          liveSession
-            ? navigation.navigate('SessionWatch', { sessionId: liveSession.id })
+          liveSessionPaint
+            ? navigation.navigate('SessionWatch', { sessionId: liveSessionPaint.id })
             : justEndedSession
               ? navigation.navigate('SessionWatch', { sessionId: justEndedSession.id })
               : upcomingSession
@@ -1933,8 +2028,8 @@ export function HomeScreen({ navigation }: Props) {
         }
         accessibilityRole="button"
         accessibilityLabel={
-          liveSession
-            ? `Now playing: ${liveSession.title}`
+          liveSessionPaint
+            ? `Now playing: ${liveSessionPaint.title}`
             : justEndedSession
               ? `Just ended: ${justEndedSession.title}`
               : upcomingSession
@@ -1946,8 +2041,8 @@ export function HomeScreen({ navigation }: Props) {
         <View style={styles.sessionsLines}>
           <Text style={styles.sessionsTitle}>Samagam Sessions</Text>
           <Text style={styles.sessionsSub} numberOfLines={1}>
-            {liveSession
-              ? `NOW PLAYING · ${liveSession.title}`
+            {liveSessionPaint
+              ? `NOW PLAYING · ${liveSessionPaint.title}`
               : justEndedSession
                 ? `JUST ENDED · ${justEndedSession.title}`
                 : upcomingSession
@@ -1958,7 +2053,10 @@ export function HomeScreen({ navigation }: Props) {
         <MaterialIcons name="chevron-right" size={24} color={colors.textSecondary} />
       </Pressable>
     ),
-    [navigation, liveSession, justEndedSession, upcomingSession, colors, styles],
+    // liveSessionPaint derives from liveSession per render; the
+    // raw state stays the dependency (SW v114 paint gate).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [navigation, liveSession, funnelTick, justEndedSession, upcomingSession, colors, styles],
   );
 
   // Catalogue #5: the Shorts shelf row — YouTube's Home Shorts

@@ -42,11 +42,32 @@ const asyncStorageStub = {
 };
 const rnStub = { Platform: { OS: 'web' } };
 const zustandModule = require('zustand');
+// SW v114: openVideo now imports lib/videos (the catalogue-row
+// bridge); the harness loads it against a stubbed Supabase whose
+// row lookups find nothing (the bridge falls through to the plain
+// navigation these scenarios assert).
+function makeChain() {
+  const chain = {
+    select: () => chain,
+    eq: () => chain,
+    maybeSingle: async () => ({ data: null, error: null }),
+  };
+  return chain;
+}
+const fakeSupabaseClient = { from: () => makeChain() };
+const supabaseStub = {
+  supabase: fakeSupabaseClient,
+  requireSupabase: () => fakeSupabaseClient,
+  isSupabaseConfigured: () => true,
+};
+let videosModule = null;
 const origLoad = Module._load;
 Module._load = function (request, ...rest) {
   if (request === 'react-native') return rnStub;
   if (request === '@react-native-async-storage/async-storage') return asyncStorageStub;
   if (request === 'zustand') return zustandModule;
+  if (request === './supabase') return supabaseStub;
+  if (videosModule && /(^|\/)lib\/videos$/.test(request)) return videosModule;
   return origLoad.call(this, request, ...rest);
 };
 globalThis.window = {
@@ -74,6 +95,8 @@ function loadTs(relPath, outName) {
 loadTs('src/features/playback/playerOwnership.ts', 'playerOwnership.js');
 loadTs('src/lib/format.ts', 'format.js');
 loadTs('src/lib/youtubeKeys.ts', 'youtubeKeys.js');
+loadTs('src/lib/uuid.ts', 'uuid.js');
+videosModule = loadTs('src/lib/videos.ts', 'videos.js');
 const store = loadTs('src/features/playback/playbackStore.ts', 'playbackStore.js');
 const openVideo = loadTs('src/features/playback/openVideo.ts', 'openVideo.js');
 const progress = loadTs('src/features/sessions/sessionProgress.ts', 'sessionProgress.js');

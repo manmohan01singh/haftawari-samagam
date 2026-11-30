@@ -196,6 +196,16 @@ export interface PlaybackItem {
   /** True when the session was NOW PLAYING at dock time. */
   sessionLive?: boolean;
   /**
+   * The instance's last reported position (seconds), patched in
+   * by PlaybackHost's position writers at their 5 s cadence (SW
+   * v114, TV-test re-check Exp B(c)): the Continue Watching rail
+   * merges it over the history entry's stored position, so a
+   * video still docked and playing appears in the rail with its
+   * live position even before the next history write lands.
+   * NOT mount-captured; patching it never bumps an epoch.
+   */
+  lastPositionSeconds?: number | null;
+  /**
    * Session presentation (seamless-player fix, 29 Nov 2026): a
    * session item's player is mounted BY THE HOST even while the
    * SessionWatch surface is up — the screen owns a measured slot,

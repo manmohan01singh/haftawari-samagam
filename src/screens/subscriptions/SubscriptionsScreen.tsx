@@ -257,11 +257,15 @@ export function SubscriptionsScreen({ navigation }: Props) {
     if (railChannels.length === 0) return;
     let active = true;
     (async () => {
-      // Batched state update (deepest-audit fix): results collect
-      // into a local map and land in ONE setLiveByChannel — the
-      // per-channel setState re-rendered the header + list up to
-      // 9 extra times on load.
-      const collected = new Map<string, YouTubeVideoMetadata[]>();
+      // SW v114 (#41/45): each channel's result lands in state
+      // the moment ITS check completes. The deepest-audit batching
+      // (collect all 9, one setLiveByChannel) meant a live card's
+      // watching number only appeared when the WHOLE sequential
+      // loop finished — the v113 re-check measured ~60 s of bare
+      // "Live now" on this screen while Home already showed the
+      // numbers. The re-render cost the batching avoided is one
+      // extra render per channel on load; a card painting its
+      // number as soon as its own check lands is worth more.
       for (const c of railChannels) {
         if (!active) return;
         // A failed live check leaves this channel's entry unset (it
@@ -271,10 +275,9 @@ export function SubscriptionsScreen({ navigation }: Props) {
           () => null,
         );
         if (!active) return;
-        if (items) collected.set(c.youtubeChannelId, items);
-      }
-      if (active && collected.size > 0) {
-        setLiveByChannel((prev) => new Map([...prev, ...collected]));
+        if (items) {
+          setLiveByChannel((prev) => new Map(prev).set(c.youtubeChannelId, items));
+        }
       }
     })();
     return () => {
