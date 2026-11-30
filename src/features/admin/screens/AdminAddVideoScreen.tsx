@@ -66,6 +66,7 @@ import {
   resolvePresenterPick,
 } from '../components/PresenterPickerSheet';
 import { ADMIN_PRESENTER_CHANNEL_ID } from '../../channel/presenter';
+import { useActiveChannels } from '../../channels/channelsService';
 import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 import { Image as ExpoImage } from 'expo-image';
 
@@ -177,6 +178,9 @@ function WizardContent({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const adminStyles = useMemo(() => createAdminStyles(colors), [colors]);
   const rootNavigation = useNavigation<NavigationProp<RootStackParamList>>();
+  // Resolved channels (API-filled logos) for the presenter review
+  // line — the static registry carries no logos for 7 of 9 channels.
+  const { channels: resolvedChannels } = useActiveChannels();
 
   const [step, setStep] = useState(1);
   const [source, setSource] = useState<SourceKind | null>(null);
@@ -676,6 +680,7 @@ function WizardContent({
   const presenterAvatarUrl = presenterPickAvatarUrl(
     presenterPick,
     ctx.profile.avatar_url ?? null,
+    resolvedChannels,
   );
 
   // ── Step gating ───────────────────────────────────────────────────

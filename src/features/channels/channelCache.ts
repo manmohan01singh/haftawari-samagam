@@ -108,6 +108,18 @@ export async function getChannelInfoCached(channelId: string): Promise<YouTubeCh
  * A channel the API does not return, or a failed call, maps to null
  * and the caller's letter/initial fallback applies; failures are
  * NOT cached, so the next fetch retries.
+ *
+ * Stale fallback (channel-DP fix, 30 Nov 2026): when the live fetch
+ * fails or omits a channel, the last persisted DP is served at ANY
+ * age — the same rule getChannelInfoCached already applies to the
+ * Watch channel row. Before this, an avatar entry older than the
+ * 6h TTL plus ONE failed batch call (a quota-dead day, a network
+ * blip at the wrong moment) stripped every registry channel's DP
+ * on Home and in the channel lists while Watch, fed by the info
+ * cache, kept showing its stale copy. A channel's DP changes
+ * rarely; a slightly old DP beats an initial letter. The stale
+ * entry's timestamp is left untouched, so the next call still
+ * retries the live fetch — stale is a fallback, never the truth.
  */
 export async function getChannelAvatarsCached(
   channelIds: string[],
@@ -121,18 +133,23 @@ export async function getChannelAvatarsCached(
     else missing.push(id);
   }
   if (missing.length > 0) {
+    let byId = new Map<string, string | null>();
     try {
       const infos = await fetchChannelsByIds(missing);
-      const byId = new Map(infos.map((i) => [i.channelId, i.avatarUrl]));
-      for (const id of missing) {
-        const avatarUrl = byId.get(id) ?? null;
-        out.set(id, avatarUrl);
-        if (avatarUrl) {
-          await writeCache<string | null>(`${PREFIX}avatar:${id}`, avatarUrl);
-        }
-      }
+      byId = new Map(infos.map((i) => [i.channelId, i.avatarUrl]));
     } catch {
-      for (const id of missing) out.set(id, null);
+      // Live fetch failed outright: every missing id falls back to
+      // its persisted copy below (or null when none exists).
+    }
+    for (const id of missing) {
+      const avatarUrl = byId.get(id) ?? null;
+      if (avatarUrl) {
+        out.set(id, avatarUrl);
+        await writeCache<string | null>(`${PREFIX}avatar:${id}`, avatarUrl);
+      } else {
+        const stale = await readCacheEntry<string | null>(`${PREFIX}avatar:${id}`);
+        out.set(id, stale?.value ?? null);
+      }
     }
   }
   return out;
