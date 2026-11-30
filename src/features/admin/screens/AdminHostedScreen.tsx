@@ -1,12 +1,14 @@
 import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navigation/native';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { AdminStackParamList } from '../../../navigation/types';
 import type { HostedAsset, Video } from '../../../types/database';
 import {
   createSession,
+  goLiveNow,
   invokeR2Admin,
   listHostedVideoBundles,
   recordHostedAssetSha256,
@@ -20,13 +22,10 @@ import {
   verifyHostedAsset,
   type HostedVideoBundle,
 } from '../adminService';
-import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
-import {
-  ADMIN_PRESENTER_CHANNEL_ID,
-  ADMIN_PRESENTER_TITLE,
-} from '../../channel/presenter';
 import {
   ThumbnailCropSheet,
+  fullPhotoDataUri,
+  isSixteenNineish,
   resolveCropSource,
   type CropSource,
 } from '../components/ThumbnailCropSheet';
@@ -43,11 +42,20 @@ import {
   ErrorBanner,
   LoadingView,
   SectionTitle,
-  createAdminStyles,
   formatDuration,
   friendlyError,
   publishStateChip,
 } from '../components/AdminUi';
+import { DateTimeField } from '../components/DateTimeField';
+import { formatDateTimeHuman } from '../components/dateTimeFormat';
+import { PermissionSwitch } from '../components/PermissionSwitch';
+import {
+  PresenterPickerSheet,
+  PresenterRow,
+  presenterPickForVideo,
+  presenterPickLabel,
+  resolvePresenterPick,
+} from '../components/PresenterPickerSheet';
 import { uploadOriginalToR2 } from '../../hosted/hostedUpload';
 import { hostedFileWarnings, parseMp4Layout } from '../../hosted/mp4Layout';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -85,6 +93,13 @@ function displayError(err: unknown): string {
   return friendlyError(err);
 }
 
+/** Today at 16:00 local, as an ISO string — the schedule default. */
+function defaultStartIso(): string {
+  const d = new Date();
+  d.setHours(16, 0, 0, 0);
+  return d.toISOString();
+}
+
 function HostedContent({ ctx }: { ctx: AdminContext }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -118,19 +133,18 @@ function HostedContent({ ctx }: { ctx: AdminContext }) {
         <SectionTitle>Hosted recordings (own files)</SectionTitle>
         <Text style={styles.help}>
           Hosted videos are ORIGINAL files supplied by the rights holder — never downloaded from
-          YouTube. A hosted video cannot be published until the rights holder&apos;s permission
-          is recorded; the database itself enforces that gate. Playback uses short-lived signed
-          URLs that anyone watching can mint — watching is never gated on sign-in.
-        </Text>
-        <Text style={styles.help}>
-          New recordings are added with the one step-by-step flow — it records the permission,
-          uploads the file, and finishes with publish, Go LIVE or schedule:
+          YouTube. A hosted video cannot be published until the rights holder&rsquo;s permission
+          is recorded.
         </Text>
         <AdminButton
-          title="Add video — step by step"
+          title="Add video"
           variant="primary"
           onPress={() => navigation.navigate('AdminAddVideo')}
         />
+        <Text style={styles.help}>
+          YouTube link or upload a file — step by step. The flow records the permission, uploads
+          the file, and finishes with publish, Go LIVE or schedule.
+        </Text>
       </View>
 
       {error ? <ErrorBanner message={error} onRetry={load} /> : null}
@@ -202,47 +216,32 @@ function ManagePanel({
 }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const adminStyles = useMemo(() => createAdminStyles(colors), [colors]);
   const video: Video = bundle.video;
   const asset = bundle.asset;
   const hasAuthorization = bundle.authorizations.length > 0;
 
-  // Simplified permission step (user request, 27 Nov 2026): ONE
-  // confirmation + an optional note. The database publish gate still
-  // requires the recorded authorization row — this only removes the
-  // four-field form, not the record itself.
-  const [permissionConfirmed, setPermissionConfirmed] = useState(false);
-  const [permissionNote, setPermissionNote] = useState('');
-  const [savingAuthz, setSavingAuthz] = useState(false);
-
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  // Inline scheduling (step 5): date/time text fields, same pattern
-  // as the Sessions admin — defaults to today at 16:00.
-  const [sessionDate, setSessionDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [sessionTime, setSessionTime] = useState('16:00');
-  const [sessionDurationMin, setSessionDurationMin] = useState('');
   const [onlyCopyWarning, setOnlyCopyWarning] = useState(false);
-  // Presenter pick (APK v3 items 8 + 10, user 30 Nov 2026): who the
-  // session/video is presented under — the recording's original
-  // channel (default), any registry channel, or 'admin' (the
-  // uploading admin's DP + "Uploaded by Admin" on every surface).
-  const [presenterPick, setPresenterPick] = useState<string>('original');
-  const pickedPresenter = () => {
-    if (presenterPick === 'admin') {
-      return { channelId: ADMIN_PRESENTER_CHANNEL_ID, channelTitle: ADMIN_PRESENTER_TITLE };
-    }
-    if (presenterPick === 'original') {
-      return { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
-    }
-    const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === presenterPick);
-    return found
-      ? { channelId: found.youtubeChannelId, channelTitle: found.title }
-      : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
-  };
-  // Thumbnail crop (APK v3 item 9): the pick opens the 16:9 crop
-  // sheet; the sheet hands back the same 640w JPEG data URI.
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  // Scheduling (P0-6): ONE DateTimeField for the start; the end is
+  // ALWAYS the start + the recording's real length — the old
+  // duration-in-minutes field (a third way of expressing an end) is
+  // gone.
+  const [schedStartIso, setSchedStartIso] = useState<string>(defaultStartIso);
+  // Presenter pick: who the session/video is presented under — the
+  // recording's original channel (default), any registry channel,
+  // or 'admin' (the uploading admin's DP + "Uploaded by Admin").
+  // P1-6: a pick writes the video row IMMEDIATELY (below), so the
+  // recording itself carries the choice, not only a future session.
+  const [presenterPick, setPresenterPick] = useState<string>(() => presenterPickForVideo(video));
+  const [presenterSheetOpen, setPresenterSheetOpen] = useState(false);
+  const pickedPresenter = () => resolvePresenterPick(presenterPick, video);
+  // Thumbnail: the pick opens the 16:9 crop sheet — except a photo
+  // that is already 16:9, which applies at once with an Undo (P1-1).
   const [cropSource, setCropSource] = useState<CropSource | null>(null);
+  const [thumbUndo, setThumbUndo] = useState<string | null>(null);
 
   const run = async (action: () => Promise<void>, done: string) => {
     setBusy(true);
@@ -259,39 +258,49 @@ function ManagePanel({
     }
   };
 
-  const onSaveAuthorization = () =>
-    run(async () => {
-      if (!permissionConfirmed) {
-        throw new Error('Tick the confirmation first — publishing stays locked without it.');
-      }
+  // Permission: ONE tap on the switch records the authorization
+  // (the recorded row + the database publish gate are unchanged).
+  const savePermission = async (note: string) => {
+    await run(async () => {
       await saveContentAuthorization(
         video.id,
         {
           rightsHolder: 'Rights holder (confirmed by admin)',
-          permissionNote:
-            permissionNote.trim() || 'Permission confirmed by the admin in the app.',
+          permissionNote: note || 'Permission confirmed by the admin in the app.',
           permissionReference: null,
           permissionDate: new Date().toISOString().slice(0, 10),
         },
         ctx.userId,
       );
-      setPermissionConfirmed(false);
-      setPermissionNote('');
     }, 'Permission recorded. Publishing is now unlocked for this recording.');
+  };
+
+  // P1-6: picking a presenter applies it to the recording itself,
+  // right now — the panel's old help text promised exactly this
+  // ("the same choice also applies to the recording itself") but
+  // only wrote it at schedule time.
+  const onPresenterPick = (pick: string) => {
+    setPresenterPick(pick);
+    if (pick === 'original') return;
+    const resolved = resolvePresenterPick(pick, video);
+    void run(async () => {
+      const updated = await setVideoChannel(video, resolved.channelId, resolved.channelTitle, ctx.userId);
+      if (updated.channel_id !== resolved.channelId) {
+        throw new Error('Could not change the presenter — try again.');
+      }
+    }, `Now presented by ${presenterPickLabel(pick, video)}: "${video.title}"`);
+  };
 
   /**
    * Persist a probed duration (see hostedProbe): writes the video
-   * row's duration_seconds and pre-fills the schedule duration, so a
-   * session of this recording ends — and late joiners clamp — at the
-   * true end. Best-effort: a failed probe never blocks the upload.
+   * row's duration_seconds, so a session of this recording ends —
+   * and late joiners clamp — at the true end. Best-effort: a failed
+   * probe never blocks the upload.
    */
   const persistProbedDuration = async (seconds: number | null) => {
     if (seconds == null || seconds <= 0) return;
     try {
       await setVideoDuration(video.id, seconds, ctx.userId);
-      setSessionDurationMin((current) =>
-        current.trim() ? current : String(Math.max(1, Math.ceil(seconds / 60))),
-      );
     } catch {
       // The upload itself already succeeded; duration can also be
       // healed later by probe-on-first-play (admin watching).
@@ -351,7 +360,7 @@ function ManagePanel({
     }
   };
 
-  // The persistent half of the guard: for an asset already in R2
+  // The persistent half of the guard: for an asset already stored
   // the bitrate half can always be recomputed from the row (the
   // layout half needs the local file, so it only exists at pick
   // time — fileWarnings above wins whenever it is present).
@@ -392,12 +401,12 @@ function ManagePanel({
       );
       if (result.sha256) await recordHostedAssetSha256(assetRow.id, result.sha256);
       await persistProbedDuration(pending?.probedSeconds ?? null);
-      onNotice('Original uploaded. Now tap "Verify & make ready" below.');
+      onNotice('Original uploaded. Now tap "Check the file" below.');
       await onChanged();
     } catch (err) {
       onError(
         err instanceof HostedNotConfiguredError
-          ? 'Hosting is not configured yet (R2_NOT_CONFIGURED) — finish the Cloudflare R2 setup before uploading.'
+          ? 'Hosting is not configured yet — finish the Cloudflare storage setup before uploading.'
           : displayError(err),
       );
     }
@@ -493,12 +502,12 @@ function ManagePanel({
         ctx.userId,
       );
       await persistProbedDuration(probed);
-      onNotice('Original uploaded. Now tap "Verify & make ready" below.');
+      onNotice('Original uploaded. Now tap "Check the file" below.');
       await onChanged();
     } catch (err) {
       onError(
         err instanceof HostedNotConfiguredError
-          ? 'Hosting is not configured yet (R2_NOT_CONFIGURED) — finish the Cloudflare R2 setup before uploading.'
+          ? 'Hosting is not configured yet — finish the Cloudflare storage setup before uploading.'
           : displayError(err),
       );
     } finally {
@@ -520,12 +529,11 @@ function ManagePanel({
     input.click();
   };
 
-  // ONE ready step (simplified flow): the server verifies the
-  // uploaded object in R2 (existence, measured size, media type,
-  // file signature), then the asset is marked ready as a DIRECT-FILE
-  // asset — its playback key is the original file itself, so no HLS
-  // transcode or manual key entry is needed. r2-playback signs that
-  // single object for members; r2-admin's delete path already treats
+  // ONE ready step: the server verifies the uploaded object
+  // (existence, measured size, media type, file signature), then
+  // the asset is marked ready as a DIRECT-FILE asset — its playback
+  // key is the original file itself, so no HLS transcode or manual
+  // key entry is needed. The delete path already treats
   // hls_master_key === r2_object_key as the same object.
   const onVerifyAndReady = () =>
     run(async () => {
@@ -536,40 +544,37 @@ function ManagePanel({
         { status: 'ready', hlsMasterKey: asset.r2_object_key },
         ctx.userId,
       );
-    }, 'Verified in R2 and marked ready. You can publish now.');
+    }, 'File checked and marked ready. You can publish now.');
+
+  // Go LIVE from the panel itself (P0-6) — a hosted video no longer
+  // has to be hunted down in the Videos library to take it live.
+  const durationKnown = video.duration_seconds != null && video.duration_seconds > 0;
+  const liveBlockedReason = !hasAuthorization
+    ? 'Record the permission below to go live.'
+    : !asset
+      ? 'Upload the file first (below).'
+      : asset.status !== 'ready'
+        ? 'Check the file first (below) — it must be ready.'
+        : !durationKnown
+          ? "The recording's length is not measured yet — it is measured when the file is uploaded."
+          : null;
+  const onGoLive = () =>
+    run(async () => {
+      const presenter = pickedPresenter();
+      await goLiveNow(video, ctx.userId, presenterPick === 'original' ? null : presenter);
+    }, `LIVE now: "${video.title}" — playing as a session from this moment.`);
 
   const onScheduleSession = () =>
     run(async () => {
-      const start = new Date(`${sessionDate.trim()}T${sessionTime.trim()}:00`);
+      const start = new Date(schedStartIso);
       if (Number.isNaN(start.getTime())) {
-        throw new Error('Enter the date as YYYY-MM-DD and the time as HH:MM (24-hour).');
+        throw new Error('Pick a start date and time.');
       }
-      // Window end: the typed minutes win; otherwise the recording's
-      // own probed duration — a session scheduled without any end is
-      // what used to sit at NOW PLAYING long past the video's end.
-      const durationMin = sessionDurationMin.trim()
-        ? Number(sessionDurationMin.trim())
-        : video.duration_seconds
-          ? Math.ceil(video.duration_seconds / 60)
-          : null;
-      const end =
-        durationMin && durationMin > 0
-          ? new Date(start.getTime() + durationMin * 60_000)
-          : null;
-      // Presenter (items 8 + 10): the pick is written to BOTH rows
-      // — the session's channel columns (createSession's args) and,
-      // best-effort, the video row itself (so the Watch page and
-      // cards present the same presenter even without a session).
-      // 'original' leaves the video row untouched (its channel is
-      // whatever it already is, or none for a hosted original).
+      // Window end: ALWAYS the start + the recording's real length.
+      const end = durationKnown
+        ? new Date(start.getTime() + (video.duration_seconds as number) * 1000)
+        : null;
       const presenter = pickedPresenter();
-      if (presenterPick !== 'original') {
-        try {
-          await setVideoChannel(video, presenter.channelId, presenter.channelTitle, ctx.userId);
-        } catch {
-          // Session is what matters; the video row write is a bonus.
-        }
-      }
       await createSession(
         {
           videoId: video.id,
@@ -581,15 +586,15 @@ function ManagePanel({
         },
         ctx.userId,
       );
-    }, `Session scheduled for ${sessionDate.trim()} at ${sessionTime.trim()} — it will show as UPCOMING, then NOW PLAYING at that time.`);
+    }, `Session scheduled for ${formatDateTimeHuman(schedStartIso)} — it will show as UPCOMING, then NOW PLAYING at that time.`);
 
-  // Thumbnail upload (user request, 27 Nov 2026): hosted videos have
-  // no YouTube thumbnail to borrow, so without one every card renders
+  // Thumbnail (user request, 27 Nov 2026): hosted videos have no
+  // YouTube thumbnail to borrow, so without one every card renders
   // black. The picked image is compressed to a small JPEG and stored
-  // on the video row as a data URI (the catalogue holds essentially
-  // one hosted video at a time — no separate image host needed).
-  // Thumbnail pick → 16:9 CROP sheet (APK v3 item 9); the sheet's
-  // data URI is saved through setVideoThumbnail, as before.
+  // on the video row as a data URI. A photo that is already 16:9
+  // applies immediately with an Undo (P1-1); anything else opens
+  // the 16:9 crop sheet, and the sheet's data URI is saved through
+  // setVideoThumbnail, as before.
   const pickThumbnail = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
@@ -602,10 +607,29 @@ function ManagePanel({
     });
     if (result.canceled || !result.assets?.[0]) return;
     try {
-      setCropSource(await resolveCropSource(result.assets[0]));
+      const source = await resolveCropSource(result.assets[0]);
+      if (isSixteenNineish(source)) {
+        const dataUri = await fullPhotoDataUri(source);
+        const previous = video.thumbnail_url;
+        await run(async () => {
+          await setVideoThumbnail(video.id, dataUri, ctx.userId);
+        }, `Thumbnail saved: "${video.title}" — your photo was already the right shape (16:9), so no crop was needed.`);
+        if (previous) setThumbUndo(previous);
+        return;
+      }
+      setCropSource(source);
     } catch (err) {
       onError(displayError(err));
     }
+  };
+
+  const undoThumbnail = () => {
+    const previous = thumbUndo;
+    if (!previous) return;
+    setThumbUndo(null);
+    void run(async () => {
+      await setVideoThumbnail(video.id, previous, ctx.userId);
+    }, 'Thumbnail put back as it was.');
   };
 
   const onDeleteAsset = (confirmOnlyCopy: boolean) =>
@@ -620,13 +644,13 @@ function ManagePanel({
         }
         throw err;
       }
-    }, 'Asset deleted from R2 and removed.');
+    }, 'File deleted from storage and removed.');
 
   const onReplaceAsset = () =>
     run(async () => {
       if (!asset) throw new Error('There is no asset to replace.');
       await invokeR2Admin('replace', asset.id);
-    }, 'Replacement is now the active copy; the old files were deleted from R2.');
+    }, 'Replacement is now the active copy; the old files were deleted from storage.');
 
   // The resumable banner covers both a paused upload and a failed
   // one that kept its parts (a failed small-file upload has no
@@ -638,48 +662,125 @@ function ManagePanel({
         ? upload.state.summary
         : null;
 
+  const isPublished = video.publish_state === 'published';
+  const isReady = asset?.status === 'ready';
+
   return (
     <View style={styles.panel}>
       <SectionTitle>Manage: {video.title}</SectionTitle>
 
-      {/* ── Permission (the publish gate, one-tap form) ── */}
-      <Text style={styles.subhead}>1 · Permission (required to publish)</Text>
+      {/* ── Status first (P0-6): where is this recording? ── */}
+      <View style={styles.chipRow}>
+        <Chip label={asset ? 'File ✓' : 'File —'} tone={asset ? 'dark' : 'outline'} />
+        <Chip
+          label={hasAuthorization ? 'Permission ✓' : 'Permission —'}
+          tone={hasAuthorization ? 'dark' : 'outline'}
+        />
+        <Chip label={isReady ? 'Ready ✓' : 'Ready —'} tone={isReady ? 'dark' : 'outline'} />
+        <Chip
+          label={isPublished ? 'Published' : 'Draft'}
+          tone={isPublished ? 'dark' : 'neutral'}
+        />
+      </View>
+
+      <PresenterRow
+        pick={presenterPick}
+        video={video}
+        adminAvatarUrl={ctx.profile.avatar_url ?? null}
+        onPress={() => setPresenterSheetOpen(true)}
+      />
+
+      {/* ── Primary actions ── */}
+      <View style={styles.actions}>
+        {isPublished ? (
+          <AdminButton
+            title="Unpublish"
+            disabled={panelBusy}
+            onPress={() =>
+              run(async () => {
+                await setVideoPublishState(video, 'unpublished', ctx.userId);
+              }, `Unpublished: "${video.title}"`)
+            }
+          />
+        ) : (
+          <AdminButton
+            title="Publish"
+            variant="primary"
+            disabled={panelBusy || !hasAuthorization}
+            onPress={() =>
+              run(async () => {
+                await setVideoPublishState(video, 'published', ctx.userId);
+              }, `Published: "${video.title}"`)
+            }
+          />
+        )}
+        <AdminButton
+          title="Go LIVE now"
+          variant="primary"
+          disabled={panelBusy || liveBlockedReason != null}
+          onPress={onGoLive}
+        />
+        <AdminButton
+          title={scheduleOpen ? 'Close schedule' : 'Schedule…'}
+          disabled={panelBusy || !isPublished}
+          onPress={() => setScheduleOpen((v) => !v)}
+        />
+      </View>
+      {!hasAuthorization ? (
+        <Text style={styles.help}>
+          Without permission this recording can only be saved as a draft.
+        </Text>
+      ) : null}
+      {hasAuthorization && liveBlockedReason ? (
+        <Text style={styles.help}>{liveBlockedReason}</Text>
+      ) : null}
+      {!isPublished ? (
+        <Text style={styles.help}>Publish first — then you can schedule the Samagam from here.</Text>
+      ) : null}
+
+      {scheduleOpen && isPublished ? (
+        <View style={styles.expandBox}>
+          <Text style={styles.help}>
+            Set the day and time once — at that time the recording starts for everyone as NOW
+            PLAYING, with live chat and the real sangat count. You do not need to be here when it
+            starts.
+          </Text>
+          <DateTimeField
+            label="Starts"
+            value={schedStartIso}
+            onChange={setSchedStartIso}
+            minimumDate={new Date()}
+          />
+          <Text style={styles.help}>
+            {durationKnown
+              ? `Ends ${formatDateTimeHuman(new Date(Date.parse(schedStartIso) + (video.duration_seconds as number) * 1000).toISOString())} — the recording's real length.`
+              : "The recording's length is not measured yet — it is needed before this can be scheduled."}
+          </Text>
+          <AdminButton
+            title="Schedule Samagam session"
+            variant="primary"
+            disabled={panelBusy || !durationKnown}
+            onPress={onScheduleSession}
+          />
+        </View>
+      ) : null}
+
+      {/* ── Permission (the publish gate, one tap) ── */}
+      <Text style={styles.subhead}>Permission (required to publish)</Text>
       {bundle.authorizations.map((a) => (
         <Text key={a.id} style={styles.meta}>
           {a.rights_holder} · {a.permission_date}
           {a.permission_reference ? ` · ${a.permission_reference}` : ''}
         </Text>
       ))}
-      {hasAuthorization ? (
-        <Text style={styles.help}>Permission is recorded — publishing is unlocked.</Text>
-      ) : (
-        <>
-          <AdminButton
-            title={
-              permissionConfirmed
-                ? '☑ I have the rights holder\u2019s permission for this recording'
-                : '☐ I have the rights holder\u2019s permission for this recording'
-            }
-            variant={permissionConfirmed ? 'primary' : 'secondary'}
-            disabled={panelBusy}
-            onPress={() => setPermissionConfirmed((v) => !v)}
-          />
-          <Text style={adminStyles.fieldLabel}>Permission note (optional)</Text>
-          <TextInput style={adminStyles.input} value={permissionNote} onChangeText={setPermissionNote} placeholder="Note (optional — who gave permission, when)" placeholderTextColor={colors.textSecondary}  accessibilityLabel="Note (optional — who gave permission, when)" />
-          <AdminButton
-            title={savingAuthz ? 'Saving…' : 'Save permission'}
-            variant="primary"
-            disabled={savingAuthz || panelBusy || !permissionConfirmed}
-            onPress={() => {
-              setSavingAuthz(true);
-              void onSaveAuthorization().finally(() => setSavingAuthz(false));
-            }}
-          />
-        </>
-      )}
+      <PermissionSwitch
+        hasAuthorization={hasAuthorization}
+        disabled={panelBusy}
+        onSave={savePermission}
+      />
 
-      {/* ── Upload ── */}
-      <Text style={styles.subhead}>2 · Original file</Text>
+      {/* ── File (upload machinery, unchanged) ── */}
+      <Text style={styles.subhead}>File</Text>
       {asset ? (
         <Text style={styles.meta}>
           {asset.original_filename ?? asset.r2_object_key} · {asset.status} ·{' '}
@@ -797,7 +898,21 @@ function ManagePanel({
         />
       )}
 
-      {/* ── Thumbnail (hosted videos have no YouTube thumb) ── */}
+      {/* ── Check the file (the old "Verify & make ready") ── */}
+      <Text style={styles.subhead}>Check the file</Text>
+      <Text style={styles.help}>
+        We check the uploaded file and mark it ready to publish.
+      </Text>
+      <View style={styles.actions}>
+        <AdminButton
+          title="Check the file"
+          variant="primary"
+          disabled={panelBusy || !asset}
+          onPress={onVerifyAndReady}
+        />
+      </View>
+
+      {/* ── Thumbnail ── */}
       <Text style={styles.subhead}>Thumbnail</Text>
       {video.thumbnail_url ? (
         <Image
@@ -807,7 +922,7 @@ function ManagePanel({
         />
       ) : (
         <Text style={styles.help}>
-          No thumbnail yet — without one, this recording&apos;s cards render black in the app.
+          No thumbnail yet — without one, this recording&rsquo;s cards render black in the app.
         </Text>
       )}
       <View style={styles.actions}>
@@ -816,140 +931,62 @@ function ManagePanel({
           disabled={panelBusy}
           onPress={() => void pickThumbnail()}
         />
+        {thumbUndo ? <AdminButton title="Undo" onPress={undoThumbnail} /> : null}
       </View>
 
-      {/* ── Make ready (direct-file: no transcode step) ── */}
-      <Text style={styles.subhead}>3 · Make ready</Text>
-      <Text style={styles.help}>
-        One tap: the server checks the uploaded file in Cloudflare (real video, size, type) and
-        marks it ready to publish. The file plays as-is in the app&apos;s own player — no extra
-        conversion step.
-      </Text>
-      <View style={styles.actions}>
-        <AdminButton
-          title={asset?.status === 'ready' ? 'Ready ✓ (verify again)' : 'Verify & make ready'}
-          variant="primary"
-          disabled={panelBusy || !asset}
-          onPress={onVerifyAndReady}
+      {/* ── More actions: the rare and the dangerous, plainly named ── */}
+      <Pressable
+        style={styles.moreHeader}
+        onPress={() => setMoreOpen((v) => !v)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: moreOpen }}
+        accessibilityLabel="More actions"
+      >
+        <Text style={styles.subhead}>More actions</Text>
+        <MaterialIcons
+          name={moreOpen ? 'expand-less' : 'expand-more'}
+          size={22}
+          color={colors.textSecondary}
         />
-      </View>
-
-      {/* ── Publish ── */}
-      <Text style={styles.subhead}>4 · Publish</Text>
-      {!hasAuthorization ? (
-        <Text style={styles.help}>
-          Publishing is locked until an authorization is saved above — the database trigger will
-          refuse it even if this button were enabled.
-        </Text>
-      ) : null}
-      <View style={styles.actions}>
-        {video.publish_state === 'published' ? (
-          <AdminButton
-            title="Unpublish"
-            disabled={panelBusy}
-            onPress={() =>
-              run(async () => {
-                await setVideoPublishState(video, 'unpublished', ctx.userId);
-              }, `Unpublished: "${video.title}"`)
-            }
-          />
-        ) : (
-          <AdminButton
-            title="Publish"
-            variant="primary"
-            disabled={panelBusy || !hasAuthorization}
-            onPress={() =>
-              run(async () => {
-                await setVideoPublishState(video, 'published', ctx.userId);
-              }, `Published: "${video.title}"`)
-            }
-          />
-        )}
-      </View>
-
-      {/* ── Schedule the Samagam (goes live on its own) ── */}
-      <Text style={styles.subhead}>5 · Schedule the Samagam</Text>
-      {video.publish_state === 'published' ? (
+      </Pressable>
+      {moreOpen ? (
         <>
-          <Text style={styles.help}>
-            Set the day and time once — at that time the recording starts for everyone as NOW
-            PLAYING, with live chat and the real sangat count. You do not need to be here when it
-            starts.
-          </Text>
-          <Text style={adminStyles.fieldLabel}>Date</Text>
-          <TextInput style={adminStyles.input} value={sessionDate} onChangeText={setSessionDate} placeholder="Date (YYYY-MM-DD)" placeholderTextColor={colors.textSecondary} autoCapitalize="none"  accessibilityLabel="Date (YYYY-MM-DD)" />
-          <Text style={adminStyles.fieldLabel}>Start time</Text>
-          <TextInput style={adminStyles.input} value={sessionTime} onChangeText={setSessionTime} placeholder="Start time (HH:MM, 24-hour)" placeholderTextColor={colors.textSecondary} autoCapitalize="none"  accessibilityLabel="Start time (HH:MM, 24-hour)" />
-          <Text style={adminStyles.fieldLabel}>Duration (optional)</Text>
-          <TextInput style={adminStyles.input} value={sessionDurationMin} onChangeText={setSessionDurationMin} placeholder="Duration in minutes (optional — e.g. 135)" placeholderTextColor={colors.textSecondary} keyboardType="numeric"  accessibilityLabel="Duration in minutes (optional — e.g. 135)" />
-          <Text style={adminStyles.fieldLabel}>Presented by</Text>
-          <Text style={styles.help}>
-            Who this Samagam shows under. Default: the channel this recording originally came
-            from. “Uploaded by Admin” shows your profile photo with that label instead of a
-            channel — the same choice also applies to the recording itself.
-          </Text>
-          <Pressable
-            style={[styles.channelOption, presenterPick === 'admin' && styles.channelOptionOn]}
-            onPress={() => setPresenterPick('admin')}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: presenterPick === 'admin' }}
-          >
-            <Text style={styles.channelOptionText}>Uploaded by Admin</Text>
-          </Pressable>
-          <Pressable
-            style={[styles.channelOption, presenterPick === 'original' && styles.channelOptionOn]}
-            onPress={() => setPresenterPick('original')}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: presenterPick === 'original' }}
-          >
-            <Text style={styles.channelOptionText}>
-              Original channel{video.channel_title ? ` — ${video.channel_title}` : ''}
-            </Text>
-          </Pressable>
-          {APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => (
-            <Pressable
-              key={c.youtubeChannelId}
-              style={[
-                styles.channelOption,
-                presenterPick === c.youtubeChannelId && styles.channelOptionOn,
-              ]}
-              onPress={() => setPresenterPick(c.youtubeChannelId)}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: presenterPick === c.youtubeChannelId }}
-            >
-              <Text style={styles.channelOptionText}>{c.title}</Text>
-            </Pressable>
-          ))}
-          <AdminButton title="Schedule Samagam session" variant="primary" disabled={panelBusy} onPress={onScheduleSession} />
+          <View style={styles.actions}>
+            <AdminButton title="Replace the file with a new one" disabled={panelBusy || !asset} onPress={onReplaceAsset} />
+            <ConfirmButton
+              title="Delete the file from storage"
+              confirmTitle="Tap again to delete the file"
+              disabled={panelBusy || !asset}
+              onConfirm={() => void onDeleteAsset(false)}
+            />
+          </View>
+          {onlyCopyWarning ? (
+            <View style={styles.actions}>
+              <Text style={styles.help}>
+                That was refused: this is the ONLY ready copy and no ready replacement exists.
+              </Text>
+              <ConfirmButton
+                title="Delete the only copy anyway"
+                confirmTitle="Tap again — really delete the only copy"
+                disabled={panelBusy}
+                onConfirm={() => void onDeleteAsset(true)}
+              />
+            </View>
+          ) : null}
         </>
-      ) : (
-        <Text style={styles.help}>Publish first (step 4) — then you can schedule the Samagam from here.</Text>
-      )}
-
-      {/* ── R2 danger zone ── */}
-      <Text style={styles.subhead}>6 · Storage actions (R2)</Text>
-      <View style={styles.actions}>
-        <AdminButton title="Rotate to ready replacement" disabled={panelBusy || !asset} onPress={onReplaceAsset} />
-        <ConfirmButton
-          title="Delete asset from R2"
-          confirmTitle="Tap again to delete from R2"
-          disabled={panelBusy || !asset}
-          onConfirm={() => void onDeleteAsset(false)}
-        />
-      </View>
-      {onlyCopyWarning ? (
-        <View style={styles.actions}>
-          <Text style={styles.help}>
-            That was refused: this is the ONLY ready copy and no ready replacement exists.
-          </Text>
-          <ConfirmButton
-            title="Delete the only copy anyway"
-            confirmTitle="Tap again — really delete the only copy"
-            disabled={panelBusy}
-            onConfirm={() => void onDeleteAsset(true)}
-          />
-        </View>
       ) : null}
+
+      <PresenterPickerSheet
+        visible={presenterSheetOpen}
+        onClose={() => setPresenterSheetOpen(false)}
+        value={presenterPick}
+        onPick={onPresenterPick}
+        adminAvatarUrl={ctx.profile.avatar_url ?? null}
+        originalTitle={video.channel_title ?? null}
+        showOriginal={
+          video.source !== 'hosted' || presenterPickForVideo(video) === 'original'
+        }
+      />
       <ThumbnailCropSheet
         source={cropSource}
         onCancel={() => setCropSource(null)}
@@ -996,18 +1033,21 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surface,
     },
     subhead: { ...typography.chip, color: colors.text, marginTop: spacing.sm },
-    // Presenter/channel picker options (same geometry as the
-    // Sessions screen's channelOption).
-    channelOption: {
+    chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+    expandBox: {
+      gap: spacing.md,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 10,
-      paddingVertical: 10,
-      paddingHorizontal: 12,
-      marginTop: 8,
+      borderRadius: radii.card,
+      padding: spacing.md,
+      backgroundColor: colors.background,
     },
-    channelOptionOn: { borderColor: colors.accent, backgroundColor: colors.surfaceVariant },
-    channelOptionText: { ...typography.body, color: colors.text },
+    moreHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      minHeight: 44,
+    },
     uploadBanner: {
       gap: spacing.sm,
       borderWidth: 1,
@@ -1027,5 +1067,4 @@ const createStyles = (colors: ThemeColors) =>
     fileWarningText: { ...typography.body, color: colors.danger },
     thumbPreview: { width: 160, aspectRatio: 16 / 9, borderRadius: radii.card },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'center' },
-    pickerOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   });

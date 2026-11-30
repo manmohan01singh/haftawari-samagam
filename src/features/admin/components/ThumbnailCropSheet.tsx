@@ -58,6 +58,36 @@ export async function resolveCropSource(asset: {
   return { uri: asset.uri, width: probed.width, height: probed.height };
 }
 
+/**
+ * True when the photo already IS (within ~2%) the 16:9 frame
+ * aspect (P1-1): such a photo needs no crop decision at all, so
+ * callers apply it immediately through fullPhotoDataUri instead of
+ * opening the crop sheet — one tap saved, and an Undo notice at the
+ * call site covers mistakes.
+ */
+export function isSixteenNineish(source: CropSource): boolean {
+  if (source.width <= 0 || source.height <= 0) return false;
+  const target = 16 / 9;
+  const aspect = source.width / source.height;
+  return Math.abs(aspect - target) / target <= 0.02;
+}
+
+/**
+ * The crop sheet's "Use full photo" pipeline without the sheet:
+ * resize to 640w JPEG and return the base64 data URI that
+ * setVideoThumbnail stores — byte-for-byte the same output the
+ * sheet's full-photo path produces.
+ */
+export async function fullPhotoDataUri(source: CropSource): Promise<string> {
+  const result = await ImageManipulator.manipulateAsync(
+    source.uri,
+    [{ resize: { width: 640 } }],
+    { compress: 0.72, format: ImageManipulator.SaveFormat.JPEG, base64: true },
+  );
+  if (!result.base64) throw new Error('Could not process that image.');
+  return `data:image/jpeg;base64,${result.base64}`;
+}
+
 interface ThumbnailCropSheetProps {
   source: CropSource | null;
   onCancel: () => void;

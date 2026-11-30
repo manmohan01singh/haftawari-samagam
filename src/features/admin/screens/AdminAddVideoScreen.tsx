@@ -3,13 +3,13 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { AdminStackParamList, RootStackParamList } from '../../../navigation/types';
 import type { HostedAsset, Video } from '../../../types/database';
-import { isYouTubeConfigured } from '../../../lib/youtube';
+import { isYouTubeConfigured, parseYouTubeVideoId } from '../../../lib/youtube';
 import {
   createHostedVideoDraft,
   createSession,
@@ -27,11 +27,6 @@ import {
   upsertHostedAsset,
   verifyHostedAsset,
 } from '../adminService';
-import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
-import {
-  ADMIN_PRESENTER_CHANNEL_ID,
-  ADMIN_PRESENTER_TITLE,
-} from '../../channel/presenter';
 import { probeVideoDuration } from '../../hosted/hostedProbe';
 import { uploadOriginalToR2 } from '../../hosted/hostedUpload';
 import { useHostedUpload } from '../../hosted/useHostedUpload';
@@ -39,6 +34,8 @@ import { HostedNotConfiguredError } from '../../hosted/hostedService';
 import { hostedFileWarnings, parseMp4Layout } from '../../hosted/mp4Layout';
 import {
   ThumbnailCropSheet,
+  fullPhotoDataUri,
+  isSixteenNineish,
   resolveCropSource,
   type CropSource,
 } from '../components/ThumbnailCropSheet';
@@ -46,6 +43,7 @@ import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
   AdminButton,
   AdminScroll,
+  ConfirmButton,
   ErrorBanner,
   SectionTitle,
   createAdminStyles,
@@ -53,21 +51,32 @@ import {
   formatDuration,
   friendlyError,
 } from '../components/AdminUi';
+import { DateTimeField } from '../components/DateTimeField';
+import {
+  formatDateTimeHuman,
+  formatTimeHumanFromIso,
+} from '../components/dateTimeFormat';
+import { OptionCard } from '../components/OptionCard';
+import { PermissionSwitch } from '../components/PermissionSwitch';
+import {
+  PresenterPickerSheet,
+  PresenterRow,
+  presenterPickAvatarUrl,
+  presenterPickLabel,
+  resolvePresenterPick,
+} from '../components/PresenterPickerSheet';
+import { ADMIN_PRESENTER_CHANNEL_ID } from '../../channel/presenter';
 
 type Props = NativeStackScreenProps<AdminStackParamList, 'AdminAddVideo'>;
 
 type SourceKind = 'youtube' | 'file';
 type WhenKind = 'publish' | 'live' | 'schedule' | 'draft';
 
-const STEP_TITLES = [
-  'Where is the recording?',
-  'Your video',
-  'Title & description',
-  'Thumbnail',
-  'Presented by',
-  'When should it appear?',
-  'Check & deploy',
-];
+// The 4-step map (spec P0-1, modelled on YouTube Studio's upload):
+// source → the video itself → ONE Details screen (title,
+// description, thumbnail, presenter) → a When screen whose cards
+// COMMIT — there is no separate review/deploy step.
+const STEP_TITLES = ['Where is the recording?', 'Your video', 'Details', 'When?'];
 
 /** Show gate/rotation errors verbatim — their wording IS the explanation
  *  (same policy as AdminHostedScreen's displayError). */
@@ -91,40 +100,6 @@ function displayError(err: unknown): string {
   return friendlyError(err);
 }
 
-// ── Date/time helpers (same small set the Sessions admin uses) ──────
-
-function todayLocalDate(): string {
-  const d = new Date();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${d.getFullYear()}-${mm}-${dd}`;
-}
-
-function maskDate(value: string): string {
-  const d = value.replace(/\D/g, '').slice(0, 8);
-  if (d.length <= 4) return d;
-  if (d.length <= 6) return `${d.slice(0, 4)}-${d.slice(4)}`;
-  return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;
-}
-
-function maskTime(value: string): string {
-  const d = value.replace(/\D/g, '').slice(0, 4);
-  if (d.length <= 2) return d;
-  return `${d.slice(0, 2)}:${d.slice(2)}`;
-}
-
-/** Combine a YYYY-MM-DD date and HH:MM time (device-local) into an ISO string. */
-function toIso(dateStr: string, timeStr: string): string | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !/^\d{2}:\d{2}$/.test(timeStr)) return null;
-  const [y, mo, da] = dateStr.split('-').map(Number);
-  const [h, mi] = timeStr.split(':').map(Number);
-  if (h > 23 || mi > 59) return null;
-  const d = new Date(`${dateStr}T${timeStr}:00`);
-  if (Number.isNaN(d.getTime())) return null;
-  if (d.getFullYear() !== y || d.getMonth() + 1 !== mo || d.getDate() !== da) return null;
-  return d.toISOString();
-}
-
 /** "started 2 h ago" for the resumable-upload banner. */
 function formatAge(createdAt: number): string {
   const mins = Math.max(0, Math.round((Date.now() - createdAt) / 60_000));
@@ -135,59 +110,54 @@ function formatAge(createdAt: number): string {
   return `${Math.round(hrs / 24)} d ago`;
 }
 
-/** One big radio-style choice card — the wizard's only decision widget. */
-function OptionCard({
-  selected,
+/** Today at 16:00 local, as an ISO string — the schedule default. */
+function defaultStartIso(): string {
+  const d = new Date();
+  d.setHours(16, 0, 0, 0);
+  return d.toISOString();
+}
+
+/**
+ * A When-screen outcome card: tapping it COMMITS (or expands its
+ * confirm/schedule controls in place) — it is a button, not a
+ * radio, so it carries no radio affordance.
+ */
+function CommitCard({
   icon,
-  avatarUrl,
-  avatarLetter,
   title,
   sub,
   onPress,
   disabled,
+  expanded,
 }: {
-  selected: boolean;
-  icon?: string;
-  avatarUrl?: string | null;
-  avatarLetter?: string;
+  icon: string;
   title: string;
   sub?: string;
   onPress: () => void;
   disabled?: boolean;
+  expanded?: boolean;
 }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   return (
     <Pressable
-      style={[styles.optionCard, selected && styles.optionCardOn, disabled && styles.optionDisabled]}
+      style={[styles.commitCard, expanded && styles.commitCardOn, disabled && styles.optionDisabled]}
       onPress={onPress}
       disabled={disabled}
-      accessibilityRole="radio"
-      accessibilityState={{ selected, disabled: !!disabled }}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!disabled, expanded: !!expanded }}
       accessibilityLabel={sub ? `${title}. ${sub}` : title}
     >
-      {avatarUrl ? (
-        <Image source={{ uri: avatarUrl }} style={styles.optionAvatar} />
-      ) : avatarLetter ? (
-        <View style={[styles.optionAvatar, styles.optionAvatarFallback]}>
-          <Text style={styles.optionAvatarLetter}>{avatarLetter}</Text>
-        </View>
-      ) : icon ? (
-        <MaterialIcons
-          name={icon as never}
-          size={28}
-          color={selected ? colors.accent : colors.textSecondary}
-        />
-      ) : null}
+      <MaterialIcons
+        name={icon as never}
+        size={28}
+        color={expanded ? colors.accent : colors.textSecondary}
+      />
       <View style={styles.optionText}>
         <Text style={styles.optionTitle}>{title}</Text>
         {sub ? <Text style={styles.optionSub}>{sub}</Text> : null}
       </View>
-      <MaterialIcons
-        name={selected ? 'radio-button-checked' : 'radio-button-unchecked'}
-        size={22}
-        color={selected ? colors.accent : colors.textSecondary}
-      />
+      <MaterialIcons name="chevron-right" size={22} color={colors.textSecondary} />
     </Pressable>
   );
 }
@@ -223,41 +193,39 @@ function WizardContent({
   const [url, setUrl] = useState('');
   const [fetchBusy, setFetchBusy] = useState(false);
   const [fetchNotice, setFetchNotice] = useState<string | null>(null);
+  const lastFetchInputRef = useRef('');
 
   // Step 2 — file path
   const [asset, setAsset] = useState<HostedAsset | null>(null);
   const [hasAuthorization, setHasAuthorization] = useState(false);
-  const [permissionConfirmed, setPermissionConfirmed] = useState(false);
-  const [permissionNote, setPermissionNote] = useState('');
-  const [savingAuthz, setSavingAuthz] = useState(false);
   const [nativeUploadPct, setNativeUploadPct] = useState<number | null>(null);
   const [fileWarnings, setFileWarnings] = useState<string[]>([]);
 
   const [stepError, setStepError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Step 3 — details
+  // Step 3 — details (title, description, thumbnail, presenter)
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-
-  // Step 4 — thumbnail (a picked photo is held as a data URI and
-  // only saved onto the video row at deploy, like Quick Create did)
+  const [descOpen, setDescOpen] = useState(false);
+  // A picked photo is held as a data URI and only saved onto the
+  // video row at the commit, like Quick Create did.
   const [thumbPick, setThumbPick] = useState<string | null>(null);
   const [cropSource, setCropSource] = useState<CropSource | null>(null);
-
-  // Step 5 — presenter: 'original' | 'admin' | a registry channel id
+  // Presenter: 'original' | 'admin' | a registry channel id
   const [presenterPick, setPresenterPick] = useState<string>('original');
+  const [presenterSheetOpen, setPresenterSheetOpen] = useState(false);
 
-  // Step 6 — when
-  const [when, setWhen] = useState<WhenKind>('publish');
-  const [schedDate, setSchedDate] = useState(todayLocalDate());
-  const [schedTime, setSchedTime] = useState('16:00');
-  const [endDate, setEndDate] = useState(todayLocalDate());
-  const [endTime, setEndTime] = useState('16:00');
-  const [endTouched, setEndTouched] = useState(false);
+  // Step 4 — when: the cards commit directly; two of them expand
+  // in place (Go LIVE's confirm, Schedule's date/time).
+  const [expanded, setExpanded] = useState<'live' | 'schedule' | null>(null);
+  const [schedStartIso, setSchedStartIso] = useState<string>(defaultStartIso);
+  const [schedEndIso, setSchedEndIso] = useState<string | null>(null);
+  const [endChangeOpen, setEndChangeOpen] = useState(false);
 
-  // Step 7 — deploy
+  // Commit + success
   const [deployBusy, setDeployBusy] = useState(false);
+  const [committing, setCommitting] = useState<WhenKind | null>(null);
   const [deployError, setDeployError] = useState<string | null>(null);
   const [result, setResult] = useState<{
     kind: WhenKind;
@@ -313,11 +281,11 @@ function WizardContent({
       if (uploaded.sha256) await recordHostedAssetSha256(assetRow.id, uploaded.sha256);
       await persistProbedDuration(pending?.probedSeconds ?? null);
       setAsset(assetRow);
-      setNotice('File uploaded. You can continue — it is verified when you deploy.');
+      setNotice('File uploaded. You can continue — it is checked when you finish.');
     } catch (err) {
       setStepError(
         err instanceof HostedNotConfiguredError
-          ? 'Hosting is not configured yet (R2_NOT_CONFIGURED) — finish the Cloudflare R2 setup before uploading.'
+          ? 'Hosting is not configured yet — finish the Cloudflare storage setup before uploading.'
           : displayError(err),
       );
     }
@@ -415,9 +383,26 @@ function WizardContent({
     }
   };
 
+  // P1-5: the moment a file is chosen, its base name becomes the
+  // draft's title — in the field AND on the draft row itself, so an
+  // abandoned draft is recognisable in the Hosted library instead
+  // of sitting there as "New hosted recording".
   const noteFileName = (name: string) => {
     const base = name.replace(/\.[A-Za-z0-9]+$/, '').replace(/[_-]+/g, ' ').trim();
-    if (base) setTitle((current) => (current.trim() ? current : base));
+    if (!base) return;
+    setTitle((current) => (current.trim() ? current : base));
+    const draft = hostedDraft;
+    if (draft && draft.title === 'New hosted recording') {
+      void (async () => {
+        try {
+          const updated = await updateVideoTitle(draft, base, ctx.userId);
+          setHostedDraft(updated);
+          setVideo((prev) => (prev && prev.id === updated.id ? updated : prev));
+        } catch {
+          // Best-effort — the title field above already carries it.
+        }
+      })();
+    }
   };
 
   const onWebFilePicked = async (file: File, mode: 'fresh' | 'resume') => {
@@ -493,11 +478,11 @@ function WizardContent({
       );
       await persistProbedDuration(probed);
       setAsset(assetRow);
-      setNotice('File uploaded. You can continue — it is verified when you deploy.');
+      setNotice('File uploaded. You can continue — it is checked when you finish.');
     } catch (err) {
       setStepError(
         err instanceof HostedNotConfiguredError
-          ? 'Hosting is not configured yet (R2_NOT_CONFIGURED) — finish the Cloudflare R2 setup before uploading.'
+          ? 'Hosting is not configured yet — finish the Cloudflare storage setup before uploading.'
           : displayError(err),
       );
     } finally {
@@ -505,18 +490,48 @@ function WizardContent({
     }
   };
 
-  // ── Step 1 → 2 ────────────────────────────────────────────────────
-  const onSourceNext = async () => {
-    if (!source || sourceBusy) return;
+  // ── Auto-open the file picker on arrival at the file step ──────
+  // The Studio behaviour: choosing "Upload a file" leads straight
+  // to the system picker. The "Choose file" button in the step
+  // stays as the fallback for browsers that block a programmatic
+  // open. Once only — a cancelled pick never re-opens on its own.
+  const autoPickTriedRef = useRef(false);
+  const pickFnsRef = useRef<{
+    web: (mode: 'fresh' | 'resume') => void;
+    native: () => Promise<void>;
+  } | null>(null);
+  useEffect(() => {
+    pickFnsRef.current = { web: pickFileWeb, native: pickFileNative };
+  });
+  const uploadState = upload.state;
+  const hasResumableBanner =
+    uploadState.kind === 'paused' ||
+    (uploadState.kind === 'failed' && uploadState.summary != null);
+  useEffect(() => {
+    if (step !== 2 || source !== 'file' || autoPickTriedRef.current) return;
+    if (asset || nativeUploadPct != null) return;
+    if (Platform.OS === 'web' && (uploadState.kind !== 'idle' || hasResumableBanner)) return;
+    autoPickTriedRef.current = true;
+    const fns = pickFnsRef.current;
+    if (!fns) return;
+    if (Platform.OS === 'web') fns.web('fresh');
+    else void fns.native();
+  }, [step, source, asset, nativeUploadPct, uploadState, hasResumableBanner]);
+
+  // ── Step 1: a tap on a source card advances immediately ─────────
+  const chooseSource = async (kind: SourceKind) => {
+    if (sourceBusy) return;
     setStepError(null);
     setNotice(null);
-    if (source === 'youtube') {
+    setSource(kind);
+    if (kind === 'youtube') {
       setStep(2);
       return;
     }
     // File path: the hosted draft row must exist before any upload
     // (the upload key and the asset row both hang off its id). It is
-    // created once and reused if the admin wanders back and forth.
+    // created once, during this transition, and reused if the admin
+    // wanders back and forth.
     if (hostedDraft) {
       setVideo(hostedDraft);
       setStep(2);
@@ -538,7 +553,37 @@ function WizardContent({
     }
   };
 
-  // ── Step 2 — link fetch ───────────────────────────────────────────
+  // ── Step 2 — link fetch (manual button + auto-fetch on paste) ───
+  const doFetch = useCallback(
+    async (rawInput: string) => {
+      const input = rawInput.trim();
+      if (!input || lastFetchInputRef.current === input) return;
+      lastFetchInputRef.current = input;
+      setStepError(null);
+      setFetchNotice(null);
+      setFetchBusy(true);
+      try {
+        const { video: fetched, reused } = await resolveVideoForQuickCreate(input, ctx.userId);
+        setVideo(fetched);
+        setTitle(fetched.title);
+        setDescription(fetched.description ?? '');
+        setDescOpen(!!fetched.description?.trim());
+        setThumbPick(null);
+        setPresenterPick('original');
+        setFetchNotice(
+          reused
+            ? 'That video is already in the library — using the existing copy. Continue when ready.'
+            : 'Fetched and added to the library as a draft. Continue when ready.',
+        );
+      } catch (err) {
+        setStepError(friendlyError(err));
+      } finally {
+        setFetchBusy(false);
+      }
+    },
+    [ctx.userId],
+  );
+
   const onUrlChange = (value: string) => {
     setUrl(value);
     setFetchNotice(null);
@@ -546,54 +591,35 @@ function WizardContent({
       // The preview must always be the video the link points to.
       setVideo(null);
       setThumbPick(null);
+      // Allow the same text to auto-fetch again after an edit cycle.
+      lastFetchInputRef.current = '';
     }
   };
 
-  const onFetch = async () => {
-    if (fetchBusy) return;
+  // Auto-fetch: when the field holds a recognisable YouTube link/ID
+  // (pasted, or typed and paused ~600 ms), fetch without making the
+  // admin tap a button. The Fetch button stays as the manual path.
+  useEffect(() => {
+    if (step !== 2 || source !== 'youtube') return;
     const input = url.trim();
-    setStepError(null);
-    setFetchNotice(null);
-    if (!input) {
-      setStepError('Paste a YouTube link first.');
-      return;
-    }
-    setFetchBusy(true);
-    try {
-      const { video: fetched, reused } = await resolveVideoForQuickCreate(input, ctx.userId);
-      setVideo(fetched);
-      setTitle(fetched.title);
-      setDescription(fetched.description ?? '');
-      setThumbPick(null);
-      setPresenterPick('original');
-      setFetchNotice(
-        reused
-          ? 'That video is already in the library — using the existing copy. Continue when ready.'
-          : 'Fetched and added to the library as a draft. Continue when ready.',
-      );
-    } catch (err) {
-      setStepError(friendlyError(err));
-    } finally {
-      setFetchBusy(false);
-    }
-  };
+    if (!input || input === lastFetchInputRef.current) return;
+    if (!parseYouTubeVideoId(input)) return;
+    const t = setTimeout(() => {
+      void doFetch(input);
+    }, 600);
+    return () => clearTimeout(t);
+  }, [url, step, source, doFetch]);
 
-  // ── Step 2 — file path permission (the publish gate) ─────────────
-  const onSaveAuthorization = async () => {
-    if (!hostedDraft || savingAuthz) return;
-    if (!permissionConfirmed) {
-      setStepError('Tick the confirmation first — publishing stays locked without it.');
-      return;
-    }
-    setSavingAuthz(true);
+  // ── Step 2 — file path permission: ONE tap records it ───────────
+  const savePermission = async (note: string) => {
+    if (!hostedDraft) return;
     setStepError(null);
     try {
       await saveContentAuthorization(
         hostedDraft.id,
         {
           rightsHolder: 'Rights holder (confirmed by admin)',
-          permissionNote:
-            permissionNote.trim() || 'Permission confirmed by the admin in the app.',
+          permissionNote: note || 'Permission confirmed by the admin in the app.',
           permissionReference: null,
           permissionDate: new Date().toISOString().slice(0, 10),
         },
@@ -603,12 +629,10 @@ function WizardContent({
       setNotice('Permission recorded — publishing is unlocked for this recording.');
     } catch (err) {
       setStepError(displayError(err));
-    } finally {
-      setSavingAuthz(false);
     }
   };
 
-  // ── Step 4 — thumbnail pick → crop sheet ─────────────────────────
+  // ── Step 3 — thumbnail pick (16:9 photos skip the crop sheet) ───
   const onPickThumbnail = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
@@ -621,85 +645,43 @@ function WizardContent({
     });
     if (picked.canceled || !picked.assets?.[0]) return;
     try {
-      setCropSource(await resolveCropSource(picked.assets[0]));
+      const pickedSource = await resolveCropSource(picked.assets[0]);
+      // P1-1: a photo that is already 16:9 needs no crop decision —
+      // apply it straight away through the same pipeline.
+      if (isSixteenNineish(pickedSource)) {
+        setThumbPick(await fullPhotoDataUri(pickedSource));
+        setStepError(null);
+        setNotice(
+          'Thumbnail added — your photo was already the right shape (16:9), so no crop was needed. Use the original instead, below, if you change your mind.',
+        );
+        return;
+      }
+      setCropSource(pickedSource);
     } catch (err) {
       setStepError(displayError(err));
     }
   };
 
-  // ── Step 6 — schedule end auto-fill (start + real duration) ─────
-  const autoEndParts = (dateStr: string, timeStr: string, durationSeconds: number | null) => {
-    const startIso = toIso(dateStr.trim(), timeStr.trim());
-    if (!startIso || !durationSeconds) return null;
-    const end = new Date(Date.parse(startIso) + durationSeconds * 1000);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return {
-      date: `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}`,
-      time: `${pad(end.getHours())}:${pad(end.getMinutes())}`,
-    };
-  };
-  const syncEnd = (d: string, t: string, touched: boolean) => {
-    if (touched) return;
-    const parts = autoEndParts(d, t, video?.duration_seconds ?? null);
-    if (parts) {
-      setEndDate(parts.date);
-      setEndTime(parts.time);
-    }
-  };
-  const onSchedDateChange = (v: string) => {
-    const d = maskDate(v);
-    setSchedDate(d);
-    syncEnd(d, schedTime, endTouched);
-  };
-  const onSchedTimeChange = (v: string) => {
-    const t = maskTime(v);
-    setSchedTime(t);
-    syncEnd(schedDate, t, endTouched);
-  };
-
-  // ── Presenter resolution (the existing sentinel model) ──────────
-  const resolvedPresenter = (v: Video) => {
-    if (presenterPick === ADMIN_PRESENTER_CHANNEL_ID) {
-      return { channelId: ADMIN_PRESENTER_CHANNEL_ID, channelTitle: ADMIN_PRESENTER_TITLE };
-    }
-    if (presenterPick === 'original') {
-      return { channelId: v.channel_id ?? null, channelTitle: v.channel_title ?? null };
-    }
-    const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === presenterPick);
-    return found
-      ? { channelId: found.youtubeChannelId, channelTitle: found.title }
-      : { channelId: v.channel_id ?? null, channelTitle: v.channel_title ?? null };
-  };
-  const presenterLabel =
-    presenterPick === ADMIN_PRESENTER_CHANNEL_ID
-      ? ADMIN_PRESENTER_TITLE
-      : presenterPick === 'original'
-        ? video?.channel_title
-          ? `Original channel — ${video.channel_title}`
-          : 'Original channel'
-        : (APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === presenterPick)?.title ??
-          'Original channel');
-  const presenterAvatarUrl =
-    presenterPick === ADMIN_PRESENTER_CHANNEL_ID
-      ? (ctx.profile.avatar_url ?? null)
-      : presenterPick === 'original'
-        ? null
-        : (APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === presenterPick)?.avatarUrl ??
-          null);
+  // ── Presenter resolution (the shared sentinel model) ────────────
+  const presenterLabel = video
+    ? presenterPickLabel(presenterPick, video)
+    : presenterPickLabel(presenterPick, null);
+  const presenterAvatarUrl = presenterPickAvatarUrl(
+    presenterPick,
+    ctx.profile.avatar_url ?? null,
+  );
 
   // ── Step gating ───────────────────────────────────────────────────
   const durationKnown = video?.duration_seconds != null && video.duration_seconds > 0;
   const publishLocked = source === 'file' && !hasAuthorization;
   const nextEnabled =
-    step === 1
-      ? source != null && !sourceBusy
-      : step === 2
-        ? source === 'youtube'
-          ? video != null
-          : asset != null && !uploadActive
-        : step === 3
-          ? title.trim().length > 0
-          : true;
+    step === 2
+      ? source === 'youtube'
+        ? video != null
+        : asset != null && !uploadActive
+      : step === 3
+        ? title.trim().length > 0
+        : false;
   const nextHint =
     step === 2 && source === 'youtube' && video == null
       ? 'Fetch the video to continue.'
@@ -712,27 +694,7 @@ function WizardContent({
   const goNext = () => {
     setStepError(null);
     setNotice(null);
-    if (step === 1) {
-      void onSourceNext();
-      return;
-    }
-    if (step === 6 && when === 'schedule') {
-      const startIso = toIso(schedDate.trim(), schedTime.trim());
-      if (!startIso) {
-        setStepError('Enter the start date as YYYY-MM-DD and the time as HH:MM (24-hour).');
-        return;
-      }
-      if (new Date(startIso).getTime() <= Date.now()) {
-        setStepError('Start must be in the future — pick a later date or time.');
-        return;
-      }
-      const endIso = toIso(endDate.trim(), endTime.trim());
-      if (endIso && Date.parse(endIso) <= Date.parse(startIso)) {
-        setStepError('The end must be after the start — check the end date/time.');
-        return;
-      }
-    }
-    setStep((s) => Math.min(7, s + 1));
+    setStep((s) => Math.min(4, s + 1));
   };
 
   const goBack = () => {
@@ -744,10 +706,28 @@ function WizardContent({
     setStep((s) => Math.max(1, s - 1));
   };
 
-  // ── Deploy ────────────────────────────────────────────────────────
-  const onDeploy = async () => {
+  // ── Schedule end: ALWAYS start + the recording's real length ────
+  const autoEndIso =
+    durationKnown && schedStartIso
+      ? new Date(Date.parse(schedStartIso) + (video?.duration_seconds ?? 0) * 1000).toISOString()
+      : null;
+  const effectiveEndIso = schedEndIso ?? autoEndIso;
+
+  // ── The commit (old "Deploy", now run directly by the When cards) ──
+  const runOutcome = async (when: WhenKind) => {
     if (deployBusy || !video) return;
+    if (when === 'schedule') {
+      if (new Date(schedStartIso).getTime() <= Date.now()) {
+        setDeployError('Start must be in the future — pick a later date or time.');
+        return;
+      }
+      if (effectiveEndIso && Date.parse(effectiveEndIso) <= Date.parse(schedStartIso)) {
+        setDeployError('The end must be after the start — check the end time.');
+        return;
+      }
+    }
     setDeployBusy(true);
+    setCommitting(when);
     setDeployError(null);
     try {
       let v = video;
@@ -767,7 +747,7 @@ function WizardContent({
       // 2 · Presenter: a non-original pick is written to the video
       // row too (best-effort, the Hosted flow's model), so the Watch
       // page and cards present the same presenter as the session.
-      const presenter = resolvedPresenter(v);
+      const presenter = resolvePresenterPick(presenterPick, v);
       if (presenterPick !== 'original') {
         try {
           v = await setVideoChannel(v, presenter.channelId, presenter.channelTitle, ctx.userId);
@@ -776,8 +756,8 @@ function WizardContent({
         }
       }
       // 3 · File path: the asset must be READY before anything
-      // publishes — verify it now (the old flow's "Verify & make
-      // ready" tap, folded into Deploy). A failure surfaces here
+      // publishes — verify it now (the old flow's "Check the file"
+      // tap, folded into the commit). A failure surfaces here
       // verbatim instead of failing silently.
       if (source === 'file' && when !== 'draft') {
         if (!asset) {
@@ -827,21 +807,12 @@ function WizardContent({
         return;
       }
       // schedule
-      const startIso = toIso(schedDate.trim(), schedTime.trim());
-      if (!startIso) {
-        throw new Error('Enter the start date as YYYY-MM-DD and the time as HH:MM (24-hour).');
-      }
-      if (new Date(startIso).getTime() <= Date.now()) {
-        throw new Error('Start must be in the future — go back a step and pick a later date or time.');
-      }
+      const startIso = schedStartIso;
       const endIso =
-        toIso(endDate.trim(), endTime.trim()) ??
+        effectiveEndIso ??
         (v.duration_seconds
           ? new Date(Date.parse(startIso) + v.duration_seconds * 1000).toISOString()
           : null);
-      if (endIso && Date.parse(endIso) <= Date.parse(startIso)) {
-        throw new Error('The end must be after the start — go back a step and check the end date/time.');
-      }
       if (v.publish_state !== 'published') {
         v = await setVideoPublishState(v, 'published', ctx.userId);
       }
@@ -866,6 +837,7 @@ function WizardContent({
       setDeployError(displayError(err));
     } finally {
       setDeployBusy(false);
+      setCommitting(null);
     }
   };
 
@@ -921,7 +893,7 @@ function WizardContent({
       {/* ── Step shell ── */}
       <View style={styles.shellHeader}>
         <Text style={styles.stepCount}>
-          Step {step} of 7
+          Step {step} of 4
         </Text>
         <Pressable
           onPress={requestClose}
@@ -958,7 +930,7 @@ function WizardContent({
       {stepError ? <ErrorBanner message={stepError} /> : null}
       {notice ? <Text style={styles.notice}>{notice}</Text> : null}
 
-      {/* ── STEP 1 · Source ── */}
+      {/* ── STEP 1 · Source — a tap advances immediately ── */}
       {step === 1 ? (
         <View style={styles.stepBody}>
           <OptionCard
@@ -966,14 +938,20 @@ function WizardContent({
             title="YouTube link"
             sub="Paste a link — the title, length and thumbnail are fetched from YouTube. The recording plays in the official embedded player."
             selected={source === 'youtube'}
-            onPress={() => setSource('youtube')}
+            onPress={() => void chooseSource('youtube')}
+            disabled={sourceBusy}
           />
           <OptionCard
             icon="upload-file"
             title="Upload file"
-            sub="An original file from the rights holder, stored in the app's own hosting. Never a file downloaded from YouTube."
+            sub={
+              sourceBusy && source === 'file'
+                ? 'Preparing…'
+                : "An original file from the rights holder, stored in the app's own hosting. Never a file downloaded from YouTube."
+            }
             selected={source === 'file'}
-            onPress={() => setSource('file')}
+            onPress={() => void chooseSource('file')}
+            disabled={sourceBusy}
           />
         </View>
       ) : null}
@@ -999,7 +977,7 @@ function WizardContent({
             title={fetchBusy ? 'Fetching from YouTube…' : 'Fetch video'}
             variant="primary"
             disabled={fetchBusy || !url.trim() || !isYouTubeConfigured}
-            onPress={() => void onFetch()}
+            onPress={() => void doFetch(url)}
           />
           {fetchNotice ? <Text style={styles.notice}>{fetchNotice}</Text> : null}
           {video ? (
@@ -1026,9 +1004,8 @@ function WizardContent({
       {step === 2 && source === 'file' ? (
         <View style={styles.stepBody}>
           <Text style={styles.help}>
-            Hosted videos are ORIGINAL files supplied by the rights holder — never downloaded
-            from YouTube. Playback uses short-lived signed URLs; watching is never gated on
-            sign-in.
+            Only upload a file the rights holder gave you — never a file downloaded from
+            YouTube.
           </Text>
 
           {asset ? (
@@ -1148,286 +1125,111 @@ function WizardContent({
             />
           )}
 
-          {/* Permission — the publish gate, recorded in this step */}
+          {/* Permission — the publish gate, recorded with ONE tap */}
           <Text style={styles.subhead}>Rights holder permission (required to publish)</Text>
-          {hasAuthorization ? (
-            <Text style={styles.help}>
-              Permission is recorded — publishing is unlocked for this recording.
-            </Text>
-          ) : (
-            <>
-              <AdminButton
-                title={
-                  permissionConfirmed
-                    ? '☑ I have the rights holder\u2019s permission for this recording'
-                    : '☐ I have the rights holder\u2019s permission for this recording'
-                }
-                variant={permissionConfirmed ? 'primary' : 'secondary'}
-                disabled={uploadActive}
-                onPress={() => setPermissionConfirmed((v) => !v)}
-              />
-              <Text style={adminStyles.fieldLabel}>Permission note (optional)</Text>
-              <TextInput
-                style={adminStyles.input}
-                value={permissionNote}
-                onChangeText={setPermissionNote}
-                placeholder="Note (optional — who gave permission, when)"
-                placeholderTextColor={colors.textSecondary}
-                accessibilityLabel="Permission note (optional)"
-              />
-              <AdminButton
-                title={savingAuthz ? 'Saving…' : 'Save permission'}
-                variant="primary"
-                disabled={savingAuthz || uploadActive || !permissionConfirmed}
-                onPress={() => void onSaveAuthorization()}
-              />
-              <Text style={styles.help}>
-                Without it the recording can still be saved as a draft, but publishing stays
-                locked — the database itself refuses it.
-              </Text>
-            </>
-          )}
+          <PermissionSwitch
+            hasAuthorization={hasAuthorization}
+            disabled={uploadActive}
+            onSave={savePermission}
+          />
         </View>
       ) : null}
 
-      {/* ── STEP 3 · Details ── */}
+      {/* ── STEP 3 · Details — title, description, thumbnail, presenter ── */}
       {step === 3 ? (
         <View style={styles.stepBody}>
-          <Text style={adminStyles.fieldLabel}>Recording title</Text>
-          <TextInput
-            style={adminStyles.input}
-            value={title}
-            onChangeText={setTitle}
-            placeholder={video?.title ?? 'Recording title'}
-            placeholderTextColor={colors.textSecondary}
-            accessibilityLabel="Recording title"
-          />
-          <Text style={adminStyles.fieldLabel}>Description (shown under the video)</Text>
-          <TextInput
-            style={[adminStyles.input, styles.descInput]}
-            value={description}
-            onChangeText={setDescription}
-            placeholder="Write the description the sangat will read…"
-            placeholderTextColor={colors.textSecondary}
-            multiline
-            numberOfLines={4}
-            accessibilityLabel="Description (shown under the video)"
+          <View>
+            <Text style={adminStyles.fieldLabel}>Recording title</Text>
+            <TextInput
+              style={adminStyles.input}
+              value={title}
+              onChangeText={setTitle}
+              placeholder={video?.title ?? 'Recording title'}
+              placeholderTextColor={colors.textSecondary}
+              accessibilityLabel="Recording title"
+            />
+          </View>
+
+          {descOpen ? (
+            <View>
+              <Text style={adminStyles.fieldLabel}>Description (shown under the video)</Text>
+              <TextInput
+                style={[adminStyles.input, styles.descInput]}
+                value={description}
+                onChangeText={setDescription}
+                placeholder="Write the description the sangat will read…"
+                placeholderTextColor={colors.textSecondary}
+                multiline
+                numberOfLines={4}
+                accessibilityLabel="Description (shown under the video)"
+              />
+            </View>
+          ) : (
+            <Pressable
+              style={styles.addRow}
+              onPress={() => setDescOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Add a description (optional)"
+            >
+              <MaterialIcons name="add" size={20} color={colors.textSecondary} />
+              <Text style={styles.addRowText}>Add a description (optional)</Text>
+            </Pressable>
+          )}
+
+          <View>
+            <Text style={adminStyles.fieldLabel}>Thumbnail</Text>
+            {currentThumb ? (
+              <Image source={{ uri: currentThumb }} style={styles.bigThumb} />
+            ) : (
+              <View style={[styles.bigThumb, styles.previewThumbEmpty]}>
+                <Text style={styles.help}>No thumbnail yet</Text>
+              </View>
+            )}
+            <Text style={styles.help}>
+              {source === 'file' && !currentThumb
+                ? 'Without a photo, this recording shows a blank black picture in the app — add one now.'
+                : 'This is the picture on every card. Keep the current one, or pick your own photo.'}
+              {thumbPick ? ' Your picked photo will be saved at the end.' : ''}
+            </Text>
+            <View style={styles.actions}>
+              <AdminButton
+                title={
+                  source === 'file' && !currentThumb
+                    ? 'Add a thumbnail'
+                    : currentThumb
+                      ? 'Change thumbnail'
+                      : 'Upload thumbnail'
+                }
+                variant="primary"
+                onPress={() => void onPickThumbnail()}
+              />
+              {thumbPick ? (
+                <AdminButton
+                  title="Use the original instead"
+                  onPress={() => {
+                    setThumbPick(null);
+                  }}
+                />
+              ) : null}
+            </View>
+          </View>
+
+          <PresenterRow
+            pick={presenterPick}
+            video={video}
+            adminAvatarUrl={ctx.profile.avatar_url ?? null}
+            onPress={() => setPresenterSheetOpen(true)}
           />
           <Text style={styles.help}>
-            Length {formatDuration(video?.duration_seconds ?? null)} — the session end is always
+            Who this recording shows under — on its cards, its page and its session. Length{' '}
+            {formatDuration(video?.duration_seconds ?? null)} — a session&rsquo;s end is always
             the start plus this real length.
           </Text>
         </View>
       ) : null}
 
-      {/* ── STEP 4 · Thumbnail ── */}
+      {/* ── STEP 4 · When? — the cards commit directly ── */}
       {step === 4 ? (
-        <View style={styles.stepBody}>
-          {currentThumb ? (
-            <Image source={{ uri: currentThumb }} style={styles.bigThumb} />
-          ) : (
-            <View style={[styles.bigThumb, styles.previewThumbEmpty]}>
-              <Text style={styles.help}>No thumbnail yet</Text>
-            </View>
-          )}
-          <Text style={styles.help}>
-            {source === 'file'
-              ? 'A hosted recording has no YouTube thumbnail to borrow — without one, its cards render black in the app.'
-              : 'This is the picture on every card. Keep the fetched one, or pick your own photo.'}
-            {thumbPick ? ' Your picked photo will be saved when you deploy.' : ''}
-          </Text>
-          <View style={styles.actions}>
-            <AdminButton
-              title={currentThumb ? 'Change thumbnail' : 'Upload thumbnail'}
-              variant="primary"
-              onPress={() => void onPickThumbnail()}
-            />
-            {thumbPick ? (
-              <AdminButton title="Use the original instead" onPress={() => setThumbPick(null)} />
-            ) : null}
-          </View>
-          <Text style={styles.help}>You can also skip this step — Next keeps the current picture.</Text>
-        </View>
-      ) : null}
-
-      {/* ── STEP 5 · Presenter ── */}
-      {step === 5 ? (
-        <View style={styles.stepBody}>
-          <Text style={styles.help}>
-            Who this recording shows under — on its cards, its page and its session.
-          </Text>
-          <OptionCard
-            avatarUrl={ctx.profile.avatar_url ?? null}
-            avatarLetter="A"
-            title={ADMIN_PRESENTER_TITLE}
-            sub="Your profile photo with this label, instead of a channel."
-            selected={presenterPick === ADMIN_PRESENTER_CHANNEL_ID}
-            onPress={() => setPresenterPick(ADMIN_PRESENTER_CHANNEL_ID)}
-          />
-          <OptionCard
-            icon="smart-display"
-            title={
-              video?.channel_title
-                ? `Original channel — ${video.channel_title}`
-                : 'Original channel'
-            }
-            sub={
-              source === 'file'
-                ? 'The channel recorded on the recording itself (an uploaded file usually has none).'
-                : 'The channel this recording originally came from.'
-            }
-            selected={presenterPick === 'original'}
-            onPress={() => setPresenterPick('original')}
-          />
-          {APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => (
-            <OptionCard
-              key={c.youtubeChannelId}
-              avatarUrl={c.avatarUrl}
-              avatarLetter={c.title.charAt(0)}
-              title={c.title}
-              sub={c.handle ?? undefined}
-              selected={presenterPick === c.youtubeChannelId}
-              onPress={() => setPresenterPick(c.youtubeChannelId as string)}
-            />
-          ))}
-        </View>
-      ) : null}
-
-      {/* ── STEP 6 · When ── */}
-      {step === 6 ? (
-        <View style={styles.stepBody}>
-          <OptionCard
-            icon="public"
-            title="Publish now"
-            sub="The video appears in the app right away, like a normal video. No session."
-            selected={when === 'publish'}
-            disabled={publishLocked}
-            onPress={() => setWhen('publish')}
-          />
-          <OptionCard
-            icon="live-tv"
-            title="Go LIVE now"
-            sub="Starts as a session this very moment — NOW PLAYING, with live chat and the real sangat count."
-            selected={when === 'live'}
-            disabled={publishLocked || !durationKnown}
-            onPress={() => setWhen('live')}
-          />
-          <OptionCard
-            icon="schedule"
-            title="Schedule"
-            sub="Starts on its own at the day and time you pick — you do not need to be here."
-            selected={when === 'schedule'}
-            disabled={publishLocked || !durationKnown}
-            onPress={() => {
-              setWhen('schedule');
-              syncEnd(schedDate, schedTime, endTouched);
-            }}
-          />
-          <OptionCard
-            icon="drafts"
-            title="Save as draft"
-            sub="Only saves the recording and your edits to the library. Publish or schedule later."
-            selected={when === 'draft'}
-            onPress={() => setWhen('draft')}
-          />
-          {publishLocked ? (
-            <Text style={styles.help}>
-              Publish, Go LIVE and Schedule are locked until the rights holder permission is
-              recorded — go back to step 2 to save it. Saving as a draft always works.
-            </Text>
-          ) : null}
-          {!durationKnown && !publishLocked ? (
-            <Text style={styles.help}>
-              This recording&apos;s length could not be measured, so it cannot run as a session
-              yet — a session&apos;s end must be its start plus the real length. Publish or save
-              as draft instead.
-            </Text>
-          ) : null}
-          {when === 'schedule' ? (
-            <>
-              <View style={styles.dateRow}>
-                <View style={styles.dateField}>
-                  <Text style={adminStyles.fieldLabel}>Start date</Text>
-                  <TextInput
-                    style={adminStyles.input}
-                    value={schedDate}
-                    onChangeText={onSchedDateChange}
-                    maxLength={10}
-                    placeholder="YYYY-MM-DD"
-                    placeholderTextColor={colors.textSecondary}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    keyboardType="numbers-and-punctuation"
-                    accessibilityLabel="Start date"
-                  />
-                </View>
-                <View style={styles.dateField}>
-                  <Text style={adminStyles.fieldLabel}>Start time</Text>
-                  <TextInput
-                    style={adminStyles.input}
-                    value={schedTime}
-                    onChangeText={onSchedTimeChange}
-                    maxLength={5}
-                    placeholder="16:00"
-                    placeholderTextColor={colors.textSecondary}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    keyboardType="numbers-and-punctuation"
-                    accessibilityLabel="Start time"
-                  />
-                </View>
-              </View>
-              <View style={styles.dateRow}>
-                <View style={styles.dateField}>
-                  <Text style={adminStyles.fieldLabel}>End date (auto)</Text>
-                  <TextInput
-                    style={adminStyles.input}
-                    value={endDate}
-                    onChangeText={(v) => {
-                      setEndTouched(true);
-                      setEndDate(maskDate(v));
-                    }}
-                    maxLength={10}
-                    placeholder="YYYY-MM-DD"
-                    placeholderTextColor={colors.textSecondary}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    keyboardType="numbers-and-punctuation"
-                    accessibilityLabel="End date (auto)"
-                  />
-                </View>
-                <View style={styles.dateField}>
-                  <Text style={adminStyles.fieldLabel}>End time (auto)</Text>
-                  <TextInput
-                    style={adminStyles.input}
-                    value={endTime}
-                    onChangeText={(v) => {
-                      setEndTouched(true);
-                      setEndTime(maskTime(v));
-                    }}
-                    maxLength={5}
-                    placeholder="18:00"
-                    placeholderTextColor={colors.textSecondary}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    keyboardType="numbers-and-punctuation"
-                    accessibilityLabel="End time (auto)"
-                  />
-                </View>
-              </View>
-              <Text style={styles.help}>
-                Dates are YYYY-MM-DD and times 24-hour HH:MM in your device&apos;s local time.
-                The end is filled automatically — start + the recording&apos;s length — and
-                follows the start until you change it yourself.
-                {endTouched ? ' You changed the end by hand; it will stay as you set it.' : ''}
-              </Text>
-            </>
-          ) : null}
-        </View>
-      ) : null}
-
-      {/* ── STEP 7 · Review + Deploy ── */}
-      {step === 7 ? (
         <View style={styles.stepBody}>
           <View style={styles.reviewCard}>
             {currentThumb ? (
@@ -1451,46 +1253,157 @@ function WizardContent({
             <Text style={styles.meta}>
               Source:{' '}
               {source === 'file'
-                ? `Uploaded file${asset ? ` · ${asset.original_filename ?? asset.r2_object_key} · ${asset.status === 'ready' ? 'ready ✓' : 'will be verified on deploy'}` : ''}`
+                ? `Uploaded file${asset ? ` · ${asset.original_filename ?? asset.r2_object_key} · ${asset.status === 'ready' ? 'ready ✓' : 'will be checked when you finish'}` : ''}`
                 : 'YouTube link (official embedded player)'}
             </Text>
             <Text style={styles.meta}>Length: {formatDuration(video?.duration_seconds ?? null)}</Text>
-            <Text style={styles.meta}>
-              When:{' '}
-              {when === 'publish'
-                ? 'Publish now'
-                : when === 'live'
-                  ? 'Go LIVE now'
-                  : when === 'draft'
-                    ? 'Save as draft'
-                    : `Schedule — starts ${schedDate} at ${schedTime}, ends ${endDate} at ${endTime}`}
-            </Text>
           </View>
+
           {deployError ? <ErrorBanner message={deployError} /> : null}
-          <AdminButton
-            title={deployBusy ? 'Deploying…' : 'Deploy'}
-            variant="primary"
-            disabled={deployBusy}
-            onPress={() => void onDeploy()}
-            style={styles.deployButton}
+
+          <CommitCard
+            icon="public"
+            title={committing === 'publish' ? 'Publishing…' : 'Publish now'}
+            sub="The video appears in the app right away, like a normal video. No session."
+            disabled={publishLocked || deployBusy}
+            onPress={() => void runOutcome('publish')}
           />
+          <CommitCard
+            icon="live-tv"
+            title="Go LIVE now"
+            sub="Starts as a session this very moment — NOW PLAYING, with live chat and the real sangat count."
+            disabled={publishLocked || !durationKnown || deployBusy}
+            expanded={expanded === 'live'}
+            onPress={() => setExpanded((cur) => (cur === 'live' ? null : 'live'))}
+          />
+          {expanded === 'live' ? (
+            <View style={styles.expandBox}>
+              <Text style={styles.help}>
+                It will play now as a session, for its full length (
+                {formatDuration(video?.duration_seconds ?? null)}), presented by {presenterLabel}.
+              </Text>
+              <ConfirmButton
+                title="Start LIVE now"
+                confirmTitle="Tap again to start LIVE"
+                disabled={deployBusy}
+                onConfirm={() => void runOutcome('live')}
+              />
+              {committing === 'live' ? <Text style={styles.meta}>Starting…</Text> : null}
+            </View>
+          ) : null}
+          <CommitCard
+            icon="schedule"
+            title="Schedule"
+            sub="Starts on its own at the day and time you pick — you do not need to be here."
+            disabled={publishLocked || !durationKnown || deployBusy}
+            expanded={expanded === 'schedule'}
+            onPress={() => setExpanded((cur) => (cur === 'schedule' ? null : 'schedule'))}
+          />
+          {expanded === 'schedule' ? (
+            <View style={styles.expandBox}>
+              <DateTimeField
+                label="Starts"
+                value={schedStartIso}
+                onChange={(iso) => {
+                  setSchedStartIso(iso);
+                  setDeployError(null);
+                }}
+                minimumDate={new Date()}
+              />
+              {effectiveEndIso ? (
+                <Text style={styles.help}>
+                  Ends{' '}
+                  {schedEndIso
+                    ? `${formatDateTimeHuman(effectiveEndIso)} — set by you.`
+                    : `${formatTimeHumanFromIso(effectiveEndIso)} — the recording's real length.`}
+                </Text>
+              ) : (
+                <Text style={styles.help}>
+                  The end is the start plus the recording&rsquo;s real length.
+                </Text>
+              )}
+              {endChangeOpen ? (
+                <>
+                  <DateTimeField
+                    label="Ends"
+                    value={effectiveEndIso ?? schedStartIso}
+                    onChange={(iso) => {
+                      setSchedEndIso(iso);
+                      setDeployError(null);
+                    }}
+                  />
+                  {schedEndIso ? (
+                    <AdminButton
+                      title="Use the real length again"
+                      onPress={() => setSchedEndIso(null)}
+                    />
+                  ) : null}
+                </>
+              ) : (
+                <Pressable
+                  style={styles.addRow}
+                  onPress={() => setEndChangeOpen(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Change the end time"
+                >
+                  <MaterialIcons name="edit" size={18} color={colors.textSecondary} />
+                  <Text style={styles.addRowText}>Change end</Text>
+                </Pressable>
+              )}
+              <AdminButton
+                title={committing === 'schedule' ? 'Scheduling…' : 'Schedule'}
+                variant="primary"
+                disabled={deployBusy}
+                onPress={() => void runOutcome('schedule')}
+              />
+            </View>
+          ) : null}
+          <CommitCard
+            icon="drafts"
+            title={committing === 'draft' ? 'Saving…' : 'Save as draft'}
+            sub="Only saves the recording and your edits to the library. Publish or schedule later."
+            disabled={deployBusy}
+            onPress={() => void runOutcome('draft')}
+          />
+          {publishLocked ? (
+            <Text style={styles.help}>
+              Publish, Go LIVE and Schedule are locked until the rights holder permission is
+              recorded — go back to step 2 to save it. Saving as a draft always works.
+            </Text>
+          ) : null}
+          {!durationKnown && !publishLocked ? (
+            <Text style={styles.help}>
+              This recording&rsquo;s length could not be measured, so it cannot run as a session
+              yet — a session&rsquo;s end must be its start plus the real length. Publish or save
+              as draft instead.
+            </Text>
+          ) : null}
         </View>
       ) : null}
 
-      {/* ── Footer ── */}
+      {/* ── Footer: step 1 is Cancel-only (cards advance); step 4
+          commits from its cards, so it has Back only ── */}
       <View style={styles.footer}>
         <AdminButton title={step === 1 ? 'Cancel' : 'Back'} onPress={goBack} disabled={deployBusy} />
-        {step < 7 ? (
+        {step === 2 || step === 3 ? (
           <AdminButton
-            title={step === 1 && sourceBusy ? 'Preparing…' : 'Next'}
+            title="Next"
             variant="primary"
             disabled={!nextEnabled || deployBusy}
             onPress={goNext}
           />
         ) : null}
       </View>
-      {nextHint && step < 7 ? <Text style={styles.help}>{nextHint}</Text> : null}
+      {nextHint && (step === 2 || step === 3) ? <Text style={styles.help}>{nextHint}</Text> : null}
 
+      <PresenterPickerSheet
+        visible={presenterSheetOpen}
+        onClose={() => setPresenterSheetOpen(false)}
+        value={presenterPick}
+        onPick={setPresenterPick}
+        adminAvatarUrl={ctx.profile.avatar_url ?? null}
+        originalTitle={video?.channel_title ?? null}
+      />
       <ThumbnailCropSheet
         source={cropSource}
         onCancel={() => setCropSource(null)}
@@ -1507,10 +1420,12 @@ function WizardContent({
 /**
  * Admin — Add video (user order, 30 Nov 2026): ONE step-by-step flow
  * for every new recording, like YouTube's upload — pick the source
- * (YouTube link or an uploaded rights-holder file), then details,
- * thumbnail, presenter, when — and Deploy. It replaces the three old
- * add paths (Videos fetch-and-add, the Hosted create form, Sessions
- * Quick Create); the library/manage lists stay as they were.
+ * (YouTube link or an uploaded rights-holder file), then the video,
+ * then ONE Details screen, then a When screen whose cards publish,
+ * go live, schedule or save as draft directly. It replaces the
+ * three old add paths (Videos fetch-and-add, the Hosted create
+ * form, Sessions Quick Create); the library/manage lists stay as
+ * they were. Rebuilt 7 → 4 steps per the wizard-UX research spec.
  */
 export function AdminAddVideoScreen({ navigation }: Props) {
   const [runId, setRunId] = useState(0);
@@ -1556,7 +1471,11 @@ const createStyles = (colors: ThemeColors) =>
     meta: { ...typography.metadata, color: colors.textSecondary },
     cardTitle: { ...typography.cardTitle, color: colors.text },
     subhead: { ...typography.chip, color: colors.text, marginTop: spacing.sm },
-    optionCard: {
+    optionText: { flex: 1, gap: spacing.xs },
+    optionTitle: { ...typography.cardTitle, color: colors.text },
+    optionSub: { ...typography.metadata, color: colors.textSecondary },
+    optionDisabled: { opacity: 0.45 },
+    commitCard: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.md,
@@ -1567,14 +1486,27 @@ const createStyles = (colors: ThemeColors) =>
       padding: spacing.md,
       backgroundColor: colors.surface,
     },
-    optionCardOn: { borderColor: colors.accent, backgroundColor: colors.surfaceVariant },
-    optionDisabled: { opacity: 0.45 },
-    optionAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.surfaceVariant },
-    optionAvatarFallback: { alignItems: 'center', justifyContent: 'center' },
-    optionAvatarLetter: { ...typography.cardTitle, color: colors.textSecondary },
-    optionText: { flex: 1, gap: spacing.xs },
-    optionTitle: { ...typography.cardTitle, color: colors.text },
-    optionSub: { ...typography.metadata, color: colors.textSecondary },
+    commitCardOn: { borderColor: colors.accent, backgroundColor: colors.surfaceVariant },
+    expandBox: {
+      gap: spacing.md,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.card,
+      padding: spacing.md,
+      backgroundColor: colors.background,
+    },
+    addRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      minHeight: 48,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderStyle: 'dashed',
+      borderRadius: radii.card,
+      paddingHorizontal: spacing.md,
+    },
+    addRowText: { ...typography.body, color: colors.textSecondary },
     previewRow: { flexDirection: 'row', gap: spacing.md, alignItems: 'center' },
     previewThumb: { width: 120, height: 68, borderRadius: 8, backgroundColor: colors.surfaceVariant },
     previewThumbEmpty: { borderWidth: 1, borderColor: colors.border },
@@ -1598,8 +1530,6 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.background,
     },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'center' },
-    dateRow: { flexDirection: 'row', gap: spacing.md },
-    dateField: { flex: 1 },
     reviewCard: {
       gap: spacing.sm,
       borderWidth: 1,
@@ -1610,7 +1540,8 @@ const createStyles = (colors: ThemeColors) =>
     },
     reviewRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     reviewAvatar: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.surfaceVariant },
-    deployButton: { minHeight: 52 },
+    optionAvatarFallback: { alignItems: 'center', justifyContent: 'center' },
+    optionAvatarLetter: { ...typography.cardTitle, color: colors.textSecondary },
     footer: {
       flexDirection: 'row',
       justifyContent: 'space-between',

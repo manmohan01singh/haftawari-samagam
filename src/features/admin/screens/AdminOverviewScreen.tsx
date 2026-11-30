@@ -64,20 +64,17 @@ function OverviewContent({ navigation }: { navigation: Props['navigation'] }) {
     <AdminScroll>
       {/* The ONE way to add a recording (user order, 30 Nov 2026):
           the step-by-step Add video flow — link or upload, then
-          details, thumbnail, presenter, when, deploy. */}
+          details, then when. */}
       <Pressable
         style={({ pressed }) => [styles.addVideoButton, pressed && styles.linkRowPressed]}
         onPress={() => navigation.navigate('AdminAddVideo')}
         accessibilityRole="button"
-        accessibilityLabel="Add video: step by step — YouTube link or upload a file, then publish, go live or schedule"
+        accessibilityLabel="Add video: YouTube link or upload a file — step by step"
       >
         <MaterialIcons name="add-circle" size={30} color={colors.subscribeText} />
         <View style={styles.linkText}>
           <Text style={styles.addVideoLabel}>Add video</Text>
-          <Text style={styles.addVideoHint}>
-            Step by step: link or upload → details → thumbnail → presenter → publish, go LIVE or
-            schedule
-          </Text>
+          <Text style={styles.addVideoHint}>YouTube link or upload a file — step by step.</Text>
         </View>
         <MaterialIcons name="chevron-right" size={22} color={colors.subscribeText} />
       </Pressable>

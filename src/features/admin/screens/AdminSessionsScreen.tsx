@@ -1,6 +1,6 @@
 import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navigation/native';
 import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { useServerClock } from '../../sessions/hooks/useServerClock';
@@ -29,11 +29,17 @@ import {
 } from '../adminService';
 import { shareContent, shareFeedback } from '../../../lib/share';
 import { sessionShareUrl } from '../../../navigation/linking';
-import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
 import {
   ADMIN_PRESENTER_CHANNEL_ID,
   ADMIN_PRESENTER_TITLE,
 } from '../../channel/presenter';
+import { DateTimeField } from '../components/DateTimeField';
+import { formatTimeHuman } from '../components/dateTimeFormat';
+import {
+  PresenterPickerSheet,
+  PresenterRow,
+  resolvePresenterPick,
+} from '../components/PresenterPickerSheet';
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
   AdminButton,
@@ -51,52 +57,6 @@ import {
 } from '../components/AdminUi';
 
 const STATUS_ORDER: SessionStatus[] = ['now_playing', 'upcoming', 'completed', 'cancelled'];
-
-function todayLocalDate(): string {
-  const d = new Date();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${d.getFullYear()}-${mm}-${dd}`;
-}
-
-/** Auto-format while typing (audit C9): digits only, separators
- *  inserted — 20261128 → "2026-11-28", 1600 → "16:00". Removes the
- *  whole class of "wrong separator" errors on the daily-use form. */
-function maskDate(value: string): string {
-  const d = value.replace(/\D/g, '').slice(0, 8);
-  if (d.length <= 4) return d;
-  if (d.length <= 6) return `${d.slice(0, 4)}-${d.slice(4)}`;
-  return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;
-}
-
-function maskTime(value: string): string {
-  const d = value.replace(/\D/g, '').slice(0, 4);
-  if (d.length <= 2) return d;
-  return `${d.slice(0, 2)}:${d.slice(2)}`;
-}
-
-/** Combine a YYYY-MM-DD date and HH:MM time (device-local) into an ISO string. */
-function toIso(dateStr: string, timeStr: string): string | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !/^\d{2}:\d{2}$/.test(timeStr)) return null;
-  const [y, mo, da] = dateStr.split('-').map(Number);
-  const [h, mi] = timeStr.split(':').map(Number);
-  if (h > 23 || mi > 59) return null;
-  const d = new Date(`${dateStr}T${timeStr}:00`);
-  if (Number.isNaN(d.getTime())) return null;
-  // Round-trip check: JS silently rolls 30 Feb → 2 Mar; reject that.
-  if (d.getFullYear() !== y || d.getMonth() + 1 !== mo || d.getDate() !== da) return null;
-  return d.toISOString();
-}
-
-/** Split an ISO instant back into local YYYY-MM-DD / HH:MM fields. */
-function splitLocal(iso: string): { date: string; time: string } {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return {
-    date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
-    time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
-  };
-}
 
 /** Weekday labels in Postgres dow numbering (0 = Sunday … 6 = Saturday). */
 const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -141,22 +101,16 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   // 'admin' — the session is presented by the admin ("Uploaded by
   // Admin" + their DP on every surface), as in the Hosted flow.
   const [formChannelPick, setFormChannelPick] = useState<string>('original');
-  const pickedFormChannel = (video: Video) =>
-    formChannelPick === ADMIN_PRESENTER_CHANNEL_ID
-      ? { channelId: ADMIN_PRESENTER_CHANNEL_ID, channelTitle: ADMIN_PRESENTER_TITLE }
-      : formChannelPick === 'original'
-        ? { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null }
-        : (() => {
-            const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === formChannelPick);
-            return found
-              ? { channelId: found.youtubeChannelId, channelTitle: found.title }
-              : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
-          })();
+  const [presenterSheetOpen, setPresenterSheetOpen] = useState(false);
+  const pickedFormChannel = (video: Video) => resolvePresenterPick(formChannelPick, video);
   const [title, setTitle] = useState('');
-  const [startDate, setStartDate] = useState(todayLocalDate());
-  const [startTime, setStartTime] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [endTime, setEndTime] = useState('');
+  // Start/end as ISO instants from the shared DateTimeField (P0-2)
+  // — no typed date/time fields anywhere. The end is DERIVED
+  // (start + the recording's real length); endOverrideIso is the
+  // admin's hand change, behind the "Change end" expander.
+  const [startIso, setStartIso] = useState<string | null>(null);
+  const [endOverrideIso, setEndOverrideIso] = useState<string | null>(null);
+  const [endChangeOpen, setEndChangeOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   // "Now" for the future-start check, refreshed on focus and each
@@ -209,6 +163,23 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   const [tplTitle, setTplTitle] = useState('');
   const [tplTime, setTplTime] = useState('04:00');
   const [tplTimezone, setTplTimezone] = useState('Asia/Kolkata');
+  // Time-zone picklist (P2-1): India first (the app's daily use),
+  // then the device's own zone when different, then UTC. No free
+  // text — a typo'd IANA name used to fail only at creation time.
+  const tzOptions = useMemo(() => {
+    let deviceTz = '';
+    try {
+      deviceTz = Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+    } catch {
+      deviceTz = '';
+    }
+    const options = [{ value: 'Asia/Kolkata', label: 'India (IST)' }];
+    if (deviceTz && deviceTz !== 'Asia/Kolkata') {
+      options.push({ value: deviceTz, label: deviceTz.replace(/_/g, ' ') });
+    }
+    if (deviceTz !== 'UTC') options.push({ value: 'UTC', label: 'UTC' });
+    return options;
+  }, []);
   const [tplWeekdays, setTplWeekdays] = useState<number[]>([]);
   const [tplWindow, setTplWindow] = useState('');
   const [tplBusy, setTplBusy] = useState(false);
@@ -241,37 +212,35 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
     }, [load, loadTemplates]),
   );
 
-  // Live validation + preview, computed from the fields as typed —
-  // problems are shown BEFORE submit, not discovered after it.
+  // Live validation + preview, computed as the fields change —
+  // problems are shown BEFORE submit, not discovered after it. The
+  // end shown/used is the override when the admin set one, else
+  // start + the selected recording's real length (the known-end
+  // rule); when the length is unknown the service derives it at
+  // creation, exactly as before.
+  const selectedFormVideo = useMemo(
+    () => publishedVideos.find((v) => v.id === videoId) ?? null,
+    [publishedVideos, videoId],
+  );
   const schedule = useMemo(() => {
     const problems: string[] = [];
-    const startIso = startTime.trim() ? toIso(startDate.trim(), startTime.trim()) : null;
-    if (!startTime.trim()) {
-      problems.push('Enter a start time.');
-    } else if (!startIso) {
-      problems.push('Start date/time is not a real date — use YYYY-MM-DD and HH:MM (24-hour).');
+    if (!startIso) {
+      problems.push('Pick a start date and time.');
     } else if (nowTs > 0 && new Date(startIso).getTime() <= nowTs) {
       problems.push('Start must be in the future.');
     }
-    let endIso: string | null = null;
-    if (endDate.trim() || endTime.trim()) {
-      endIso = toIso(endDate.trim() || startDate.trim(), endTime.trim());
-      if (!endIso) {
-        problems.push('End date/time is not a real date — use YYYY-MM-DD and HH:MM (24-hour).');
-      } else if (startIso && endIso <= startIso) {
-        problems.push('End must be after the start.');
-      }
+    const autoEndIso =
+      startIso && selectedFormVideo?.duration_seconds
+        ? new Date(
+            Date.parse(startIso) + selectedFormVideo.duration_seconds * 1000,
+          ).toISOString()
+        : null;
+    const endIso = endOverrideIso ?? autoEndIso;
+    if (endOverrideIso && startIso && endOverrideIso <= startIso) {
+      problems.push('End must be after the start.');
     }
-    return { problems, startIso, endIso };
-  }, [startDate, startTime, endDate, endTime, nowTs]);
-
-  const fillEndPlus2h = useCallback(() => {
-    if (!schedule.startIso) return;
-    const end = new Date(new Date(schedule.startIso).getTime() + 2 * 60 * 60 * 1000);
-    const parts = splitLocal(end.toISOString());
-    setEndDate(parts.date);
-    setEndTime(parts.time);
-  }, [schedule.startIso]);
+    return { problems, startIso, endIso, autoEndIso };
+  }, [startIso, endOverrideIso, selectedFormVideo, nowTs]);
 
   const grouped = useMemo(() => {
     const map = new Map<SessionStatus, SessionWithVideo[]>();
@@ -308,26 +277,18 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
       setFormError('Choose a published video first.');
       return;
     }
-    const startIso = toIso(startDate.trim(), startTime.trim());
     if (!startIso) {
-      setFormError('Enter the start date as YYYY-MM-DD and the start time as HH:MM (24-hour).');
+      setFormError('Pick a start date and time.');
       return;
     }
     if (new Date(startIso).getTime() <= Date.now()) {
       setFormError('Start must be in the future.');
       return;
     }
-    let endIso: string | null = null;
-    if (endDate.trim() || endTime.trim()) {
-      endIso = toIso(endDate.trim() || startDate.trim(), endTime.trim());
-      if (!endIso) {
-        setFormError('Enter the end date as YYYY-MM-DD and the end time as HH:MM (24-hour).');
-        return;
-      }
-      if (endIso <= startIso) {
-        setFormError('End must be after the start.');
-        return;
-      }
+    const endIso = schedule.endIso;
+    if (endIso && endIso <= startIso) {
+      setFormError('End must be after the start.');
+      return;
     }
     setCreating(true);
     try {
@@ -361,14 +322,13 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
         ...(prev ?? []),
       ]);
       setTitle('');
-      setStartTime('');
-      setEndDate('');
-      setEndTime('');
-      // Clear the video + start date too (audit P2, 28 Nov 2026):
-      // leaving them selected made a second tap an exact duplicate
-      // of the session just created.
+      setStartIso(null);
+      setEndOverrideIso(null);
+      setEndChangeOpen(false);
+      // Clear the video too (audit P2, 28 Nov 2026): leaving it
+      // selected made a second tap an exact duplicate of the
+      // session just created.
       setVideoId(null);
-      setStartDate('');
       setNotice(
         `Session scheduled for ${formatDateTime(startIso)}. Use "Share app link" on its card below to send the sangat a link that opens this session in the app.`,
       );
@@ -617,12 +577,11 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
       <View style={styles.form}>
         <SectionTitle>Add a recording</SectionTitle>
         <Text style={styles.help}>
-          New recordings — a YouTube link or an uploaded file — are added with the one
-          step-by-step flow. It ends with publish, Go LIVE now, schedule, or save as draft, so
-          most new samagams never need the form below at all.
+          YouTube link or upload a file — step by step. It ends with publish, Go LIVE now,
+          schedule, or save as draft, so most new samagams never need the form below at all.
         </Text>
         <AdminButton
-          title="Add video — step by step"
+          title="Add video"
           variant="primary"
           onPress={() => navigation.navigate('AdminAddVideo')}
         />
@@ -631,9 +590,8 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
       <View style={styles.form}>
         <SectionTitle>Schedule a session</SectionTitle>
         <Text style={styles.help}>
-          A session plays one published recording together, in sync, at the scheduled time. It
-          is labelled UPCOMING, then NOW PLAYING, then COMPLETED — a prerecorded samagam is
-          never presented as a newly originated live broadcast.
+          A session plays one recording at a set time, together for everyone — live chat on,
+          real watching count.
         </Text>
 
         <Text style={adminStyles.fieldLabel}>Published video</Text>
@@ -663,6 +621,11 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
                     size={22}
                     color={selected ? colors.text : colors.textSecondary}
                   />
+                  {v.thumbnail_url ? (
+                    <Image source={{ uri: v.thumbnail_url }} style={styles.videoThumb} />
+                  ) : (
+                    <View style={[styles.videoThumb, styles.videoThumbEmpty]} />
+                  )}
                   <Text style={styles.videoRowTitle} numberOfLines={2}>
                     {v.title}
                   </Text>
@@ -679,129 +642,69 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
           style={adminStyles.input}
           value={title}
           onChangeText={setTitle}
-          placeholder="YouTube Gurbani"
+          placeholder={selectedFormVideo?.title ?? 'Session title'}
           placeholderTextColor={colors.textSecondary}
-          accessibilityLabel="YouTube Gurbani"
+          accessibilityLabel="Session title (optional)"
         />
 
-        <Text style={adminStyles.fieldLabel}>Session channel</Text>
+        <PresenterRow
+          pick={formChannelPick}
+          video={selectedFormVideo}
+          adminAvatarUrl={ctx.profile.avatar_url ?? null}
+          onPress={() => setPresenterSheetOpen(true)}
+        />
         <Text style={styles.help}>
-          The session shows under this channel. Default: the channel this recording originally
-          came from. Pick another only if the samagam is being presented by a different channel.
-          “Uploaded by Admin” shows your profile photo with that label instead of a channel.
+          Who this session shows under. Default: the channel this recording originally came
+          from.
         </Text>
-        {(() => {
-          const selectedVideo = publishedVideos.find((v) => v.id === videoId) ?? null;
-          return (
-            <>
-              <Pressable
-                style={[styles.channelOption, formChannelPick === 'admin' && styles.channelOptionOn]}
-                onPress={() => setFormChannelPick('admin')}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: formChannelPick === 'admin' }}
-              >
-                <Text style={styles.channelOptionText}>Uploaded by Admin</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.channelOption, formChannelPick === 'original' && styles.channelOptionOn]}
-                onPress={() => setFormChannelPick('original')}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: formChannelPick === 'original' }}
-              >
-                <Text style={styles.channelOptionText}>
-                  Original channel{selectedVideo?.channel_title ? ` — ${selectedVideo.channel_title}` : ''}
-                </Text>
-              </Pressable>
-              {APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => (
-                <Pressable
-                  key={c.youtubeChannelId}
-                  style={[
-                    styles.channelOption,
-                    formChannelPick === c.youtubeChannelId && styles.channelOptionOn,
-                  ]}
-                  onPress={() => setFormChannelPick(c.youtubeChannelId)}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: formChannelPick === c.youtubeChannelId }}
-                >
-                  <Text style={styles.channelOptionText}>{c.title}</Text>
-                </Pressable>
-              ))}
-            </>
-          );
-        })()}
 
-        <Text style={styles.help}>
-          Dates are YYYY-MM-DD and times are 24-hour HH:MM, in your device&rsquo;s local time.
-        </Text>
-        <View style={styles.dateRow}>
-          <View style={styles.dateField}>
-            <Text style={adminStyles.fieldLabel}>Start date</Text>
-            <TextInput
-              style={adminStyles.input}
-              value={startDate}
-              onChangeText={(v) => setStartDate(maskDate(v))}
-              maxLength={10}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={colors.textSecondary}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="numbers-and-punctuation"
+        <DateTimeField
+          label="Starts"
+          value={startIso}
+          onChange={(iso) => {
+            setStartIso(iso);
+            setFormError(null);
+          }}
+          minimumDate={new Date()}
+        />
+        {schedule.endIso ? (
+          <Text style={styles.help}>
+            Ends {formatDateTime(schedule.endIso)}
+            {endOverrideIso ? ' — set by you.' : " — the recording's real length."}
+          </Text>
+        ) : (
+          <Text style={styles.help}>
+            The end is the start plus the recording&rsquo;s real length.
+          </Text>
+        )}
+        {endChangeOpen ? (
+          <>
+            <DateTimeField
+              label="Ends"
+              value={schedule.endIso ?? startIso}
+              onChange={(iso) => {
+                setEndOverrideIso(iso);
+                setFormError(null);
+              }}
             />
-          </View>
-          <View style={styles.dateField}>
-            <Text style={adminStyles.fieldLabel}>Start time</Text>
-            <TextInput
-              style={adminStyles.input}
-              value={startTime}
-              onChangeText={(v) => setStartTime(maskTime(v))}
-              maxLength={5}
-              placeholder="17:00"
-              placeholderTextColor={colors.textSecondary}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="numbers-and-punctuation"
-            />
-          </View>
-        </View>
-
-        <View style={styles.dateRow}>
-          <View style={styles.dateField}>
-            <Text style={adminStyles.fieldLabel}>End date (optional)</Text>
-            <TextInput
-              style={adminStyles.input}
-              value={endDate}
-              onChangeText={(v) => setEndDate(maskDate(v))}
-              maxLength={10}
-              placeholder="Same as start date"
-              placeholderTextColor={colors.textSecondary}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="numbers-and-punctuation"
-            />
-          </View>
-          <View style={styles.dateField}>
-            <Text style={adminStyles.fieldLabel}>End time (optional)</Text>
-            <TextInput
-              style={adminStyles.input}
-              value={endTime}
-              onChangeText={(v) => setEndTime(maskTime(v))}
-              maxLength={5}
-              placeholder="19:00"
-              placeholderTextColor={colors.textSecondary}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="numbers-and-punctuation"
-            />
-          </View>
-        </View>
-
-        {schedule.startIso ? (
-          <AdminButton
-            title="Set end to 2 hours after start"
-            disabled={creating}
-            onPress={fillEndPlus2h}
-          />
-        ) : null}
+            {endOverrideIso ? (
+              <AdminButton
+                title="Use the real length again"
+                onPress={() => setEndOverrideIso(null)}
+              />
+            ) : null}
+          </>
+        ) : (
+          <Pressable
+            style={styles.changeEndRow}
+            onPress={() => setEndChangeOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Change the end time"
+          >
+            <MaterialIcons name="edit" size={18} color={colors.textSecondary} />
+            <Text style={styles.changeEndText}>Change end</Text>
+          </Pressable>
+        )}
 
         {schedule.startIso ? (
           <View style={styles.previewBox}>
@@ -832,6 +735,14 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
         {!videoId ? (
           <Text style={styles.help}>Choose a published video above to enable scheduling.</Text>
         ) : null}
+        <PresenterPickerSheet
+          visible={presenterSheetOpen}
+          onClose={() => setPresenterSheetOpen(false)}
+          value={formChannelPick}
+          onPick={setFormChannelPick}
+          adminAvatarUrl={ctx.profile.avatar_url ?? null}
+          originalTitle={selectedFormVideo?.channel_title ?? null}
+        />
       </View>
 
       {/* ── Recurring sessions (Phase 6 §B) ─────────────────────── */}
@@ -879,6 +790,11 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
                         size={22}
                         color={selected ? colors.text : colors.textSecondary}
                       />
+                      {v.thumbnail_url ? (
+                        <Image source={{ uri: v.thumbnail_url }} style={styles.videoThumb} />
+                      ) : (
+                        <View style={[styles.videoThumb, styles.videoThumbEmpty]} />
+                      )}
                       <Text style={styles.videoRowTitle} numberOfLines={2}>
                         {v.title}
                       </Text>
@@ -900,38 +816,65 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
               accessibilityLabel="Recurring session title"
             />
 
-            <View style={styles.dateRow}>
-              <View style={styles.dateField}>
-                <Text style={adminStyles.fieldLabel}>Time of day (HH:MM)</Text>
-                <TextInput
-                  style={adminStyles.input}
-                  value={tplTime}
-                  onChangeText={(v) => setTplTime(maskTime(v))}
-                  maxLength={5}
-                  placeholder="04:00"
-                  placeholderTextColor={colors.textSecondary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="numbers-and-punctuation"
-                />
-              </View>
-              <View style={styles.dateField}>
-                <Text style={adminStyles.fieldLabel}>Timezone</Text>
-                <TextInput
-                  style={adminStyles.input}
-                  value={tplTimezone}
-                  onChangeText={setTplTimezone}
-                  placeholder="Asia/Kolkata"
-                  placeholderTextColor={colors.textSecondary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  accessibilityLabel="Recurring session timezone"
-                />
-              </View>
+            <DateTimeField
+              label="Starts at"
+              mode="time"
+              value={tplTime}
+              onChange={setTplTime}
+            />
+
+            <Text style={adminStyles.fieldLabel}>Time zone</Text>
+            <View style={styles.weekdayRow}>
+              {tzOptions.map((option) => {
+                const selected = tplTimezone === option.value;
+                return (
+                  <Pressable
+                    key={option.value}
+                    style={({ pressed }) => [
+                      styles.weekdayChip,
+                      selected && styles.weekdayChipSelected,
+                      pressed && styles.videoRowPressed,
+                    ]}
+                    onPress={() => setTplTimezone(option.value)}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected }}
+                    accessibilityLabel={option.label}
+                  >
+                    <Text
+                      style={[
+                        styles.weekdayChipText,
+                        selected && styles.weekdayChipTextSelected,
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
 
-            <Text style={adminStyles.fieldLabel}>Days (none selected = every day)</Text>
+            <Text style={adminStyles.fieldLabel}>Days</Text>
             <View style={styles.weekdayRow}>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.weekdayChip,
+                  tplWeekdays.length === 0 && styles.weekdayChipSelected,
+                  pressed && styles.videoRowPressed,
+                ]}
+                onPress={() => setTplWeekdays([])}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: tplWeekdays.length === 0 }}
+                accessibilityLabel="Every day"
+              >
+                <Text
+                  style={[
+                    styles.weekdayChipText,
+                    tplWeekdays.length === 0 && styles.weekdayChipTextSelected,
+                  ]}
+                >
+                  Every day
+                </Text>
+              </Pressable>
               {WEEKDAY_LABELS.map((label, dow) => {
                 const selected = tplWeekdays.includes(dow);
                 return (
@@ -961,7 +904,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
             </View>
 
             <Text style={adminStyles.fieldLabel}>
-              Window in minutes (optional — only used when the recording length is unknown)
+              Length in minutes (optional — only used when the recording length is unknown)
             </Text>
             <TextInput
               style={adminStyles.input}
@@ -994,7 +937,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
                       {template.title ?? template.video?.title ?? 'Untitled recurring session'}
                     </Text>
                     <Text style={styles.meta}>
-                      {`${shortTime(template.local_time)} · ${template.timezone} · ${weekdaySummary(template.weekdays)}`}
+                      {`${formatTimeHuman(shortTime(template.local_time))} · ${template.timezone} · ${weekdaySummary(template.weekdays)}`}
                     </Text>
                     {template.video ? (
                       <Text style={styles.meta}>Recording: {template.video.title}</Text>
@@ -1221,6 +1164,16 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   videoRowSelected: { borderColor: colors.text, backgroundColor: colors.surfaceVariant },
   videoRowPressed: { opacity: 0.75 },
   videoRowTitle: { ...typography.body, color: colors.text, flex: 1 },
+  videoThumb: { width: 64, height: 36, borderRadius: 6, backgroundColor: '#000' },
+  videoThumbEmpty: { backgroundColor: '#222' },
+  changeEndRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    minHeight: 44,
+  },
+  changeEndText: { ...typography.body, fontWeight: '600' },
   dateRow: { flexDirection: 'row', gap: spacing.md },
   dateField: { flex: 1 },
   weekdayRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },

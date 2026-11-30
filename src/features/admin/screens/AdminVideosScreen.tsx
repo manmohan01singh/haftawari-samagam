@@ -1,13 +1,26 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useCallback, useState, useMemo } from 'react';
-import { FlatList, Image, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useState, useMemo } from 'react';
+import {
+  FlatList,
+  Image,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { isCustomThumbnail } from '../../../components/video/cardData';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { AdminStackParamList } from '../../../navigation/types';
 import type { Category, SamagamSession, Video } from '../../../types/database';
+import { validateVideoUrlOrId } from '../../../lib/youtube';
 import {
+  createSession,
   deleteVideo,
   listAllVideos,
   listCategories,
@@ -25,9 +38,13 @@ import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
 import {
   ADMIN_PRESENTER_CHANNEL_ID,
   ADMIN_PRESENTER_TITLE,
+  fetchPresenterProfile,
+  isAdminPresenter,
 } from '../../channel/presenter';
 import {
   ThumbnailCropSheet,
+  fullPhotoDataUri,
+  isSixteenNineish,
   resolveCropSource,
   type CropSource,
 } from '../components/ThumbnailCropSheet';
@@ -40,10 +57,33 @@ import {
   LoadingView,
   SectionTitle,
   createAdminStyles,
+  formatDateTime,
   formatDuration,
   publishStateChip,
   friendlyError,
 } from '../components/AdminUi';
+import { DateTimeField } from '../components/DateTimeField';
+import { formatDateTimeHuman } from '../components/dateTimeFormat';
+import {
+  PresenterPickerSheet,
+  PresenterRow,
+  presenterPickForVideo,
+  presenterPickLabel,
+  resolvePresenterPick,
+} from '../components/PresenterPickerSheet';
+
+/** Persisted per-video Go LIVE presenter picks (P0-5): a pick made
+ *  once is remembered, so a repeat go-live never re-asks. */
+const LIVE_PICKS_KEY = 'hs.admin.livePicks.v1';
+
+/** Today at 16:00 local, as an ISO string — the schedule default. */
+function defaultStartIso(): string {
+  const d = new Date();
+  d.setHours(16, 0, 0, 0);
+  return d.toISOString();
+}
+
+type PresenterContext = { video: Video; from: 'row' | 'live' | 'schedule' };
 
 function VideosContent({ ctx }: { ctx: AdminContext }) {
   const { colors } = useTheme();
@@ -55,22 +95,80 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [categoryPickerFor, setCategoryPickerFor] = useState<string | null>(null);
-  // Go-LIVE channel pick (APK v3 item 8, user 30 Nov 2026): the
-  // Quick Create picker existed since v82, but this screen's Go
-  // LIVE always ran under the recording's original channel. Same
-  // picker, per video: 'original' (default) or a registry channel's
-  // YouTube id, passed to goLiveNow as the channel override.
-  // Presenter everywhere (user, 30 Nov 2026): the pick may also be
-  // 'admin' — the session is then presented by the admin ("Uploaded
-  // by Admin" + their DP on every surface), exactly as the Hosted
-  // flow's presenter picker has offered since item 10.
-  const [liveChannelPickerFor, setLiveChannelPickerFor] = useState<string | null>(null);
-  const [liveChannelByVideo, setLiveChannelByVideo] = useState<Record<string, string>>({});
   // Title edit (user, 29 Nov 2026): the admin renames a recording by
-  // hand — this is the title shown under the player and on cards.
+  // hand — now opened by tapping the row's title itself.
   const [editingTitleFor, setEditingTitleFor] = useState<string | null>(null);
   const [videoTitleDraft, setVideoTitleDraft] = useState('');
+  // Library search (P2-2): appears once the library is big enough
+  // to need it.
+  const [search, setSearch] = useState('');
+
+  // Go LIVE presenter picks, persisted per video (P0-5). A video
+  // with no stored pick defaults to its OWN presenter (P0-4).
+  const [liveChannelByVideo, setLiveChannelByVideo] = useState<Record<string, string>>({});
+  useEffect(() => {
+    void AsyncStorage.getItem(LIVE_PICKS_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        try {
+          const parsed = JSON.parse(raw) as Record<string, string>;
+          if (parsed && typeof parsed === 'object') setLiveChannelByVideo(parsed);
+        } catch {
+          // A corrupt cache just means defaults — never a crash.
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+  const persistLivePicks = (next: Record<string, string>) => {
+    setLiveChannelByVideo(next);
+    void AsyncStorage.setItem(LIVE_PICKS_KEY, JSON.stringify(next)).catch(() => undefined);
+  };
+  const setLivePick = (videoId: string, pick: string) =>
+    persistLivePicks({ ...liveChannelByVideo, [videoId]: pick });
+  const clearLivePick = (videoId: string) => {
+    if (!(videoId in liveChannelByVideo)) return;
+    const next = { ...liveChannelByVideo };
+    delete next[videoId];
+    persistLivePicks(next);
+  };
+  const effectiveLivePick = (video: Video): string =>
+    liveChannelByVideo[video.id] ?? presenterPickForVideo(video);
+
+  // Sheets: Make-live (P0-5), More (P0-3: menu / category / schedule
+  // modes), and the shared presenter sheet (P0-4).
+  const [liveFor, setLiveFor] = useState<Video | null>(null);
+  const [moreFor, setMoreFor] = useState<Video | null>(null);
+  const [moreMode, setMoreMode] = useState<'menu' | 'category' | 'schedule'>('menu');
+  const [presenterContext, setPresenterContext] = useState<PresenterContext | null>(null);
+  const [sheetStartIso, setSheetStartIso] = useState<string>(defaultStartIso);
+  const [sheetPick, setSheetPick] = useState<string>('original');
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [sheetBusy, setSheetBusy] = useState(false);
+
+  // Admin DP cache for presenter lines (admin-presented rows show
+  // the uploader's real photo, fetched once per uploader).
+  const [presenterDps, setPresenterDps] = useState<Record<string, string | null>>({});
+  useEffect(() => {
+    const missing = new Set<string>();
+    for (const v of videos ?? []) {
+      if (isAdminPresenter(v.channel_id) && v.created_by && !(v.created_by in presenterDps)) {
+        missing.add(v.created_by);
+      }
+    }
+    if (missing.size === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const entries: Record<string, string | null> = {};
+      for (const id of missing) {
+        const profile = await fetchPresenterProfile(id).catch(() => null);
+        entries[id] = profile?.avatarUrl ?? null;
+      }
+      if (!cancelled) setPresenterDps((prev) => ({ ...prev, ...entries }));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [videos, presenterDps]);
 
   const [allSessions, setAllSessions] = useState<SamagamSession[]>([]);
   const [loadedAtMs, setLoadedAtMs] = useState<number>(0);
@@ -112,12 +210,11 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
     return map;
   }, [videos, allSessions, loadedAtMs]);
 
-  const onGoLive = async (video: Video) => {
+  const onGoLive = async (video: Video, pick: string) => {
     setBusyId(video.id);
     setError(null);
     setNotice(null);
     try {
-      const pick = liveChannelByVideo[video.id] ?? 'original';
       const isAdminPick = pick === ADMIN_PRESENTER_CHANNEL_ID;
       const pickedChannel =
         !isAdminPick && pick !== 'original'
@@ -212,14 +309,122 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   const categoryName = (id: string | null) =>
     id ? (categories.find((c) => c.id === id)?.name ?? 'Unknown category') : 'No category';
 
-  // Custom thumbnail (user request, 29 Nov 2026): any catalogue video
-  // can carry the admin's own photo as its thumbnail, saved through
-  // setVideoThumbnail. Cards honour it via listThumbnailUrl /
-  // isCustomThumbnail; the player's own YouTube overlay is YouTube's
-  // and is not affected. Since APK v3 item 9 the pick opens the
-  // 16:9 CROP sheet first (crop or full photo); the sheet hands back
-  // the same 640w JPEG data URI the old direct pipeline produced.
+  // ── Presenter of an existing video (P0-4): applies immediately ──
+  const applyPresenter = async (video: Video, pick: string) => {
+    setBusyId(video.id);
+    setError(null);
+    setNotice(null);
+    try {
+      if (pick === 'original') {
+        if (video.youtube_video_id) {
+          // Recover the TRUE origin channel from YouTube — the row's
+          // stored channel may be an earlier pick.
+          const meta = await validateVideoUrlOrId(video.youtube_video_id);
+          if (!meta) {
+            setError('Could not fetch the original channel from YouTube — try again.');
+            return;
+          }
+          const updated = await setVideoChannel(video, meta.channelId, meta.channelTitle, ctx.userId);
+          if (updated.channel_id !== meta.channelId) {
+            setError('Could not change the presenter — try again.');
+            return;
+          }
+          setVideos((prev) => prev?.map((v) => (v.id === updated.id ? updated : v)) ?? prev);
+          clearLivePick(video.id);
+          setNotice(`Now presented by ${meta.channelTitle}: "${video.title}"`);
+          return;
+        }
+        setNotice(`Already presented by the recorded channel: "${video.title}"`);
+        return;
+      }
+      const resolved = resolvePresenterPick(pick, video);
+      const updated = await setVideoChannel(video, resolved.channelId, resolved.channelTitle, ctx.userId);
+      if (updated.channel_id !== resolved.channelId) {
+        setError('Could not change the presenter — try again.');
+        return;
+      }
+      setVideos((prev) => prev?.map((v) => (v.id === updated.id ? updated : v)) ?? prev);
+      clearLivePick(video.id);
+      setNotice(`Now presented by ${presenterPickLabel(pick, video)}: "${video.title}"`);
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handlePresenterPick = (context: PresenterContext, pick: string) => {
+    if (context.from === 'live') {
+      setLivePick(context.video.id, pick);
+    } else if (context.from === 'schedule') {
+      setSheetPick(pick);
+    } else {
+      void applyPresenter(context.video, pick);
+    }
+  };
+
+  // ── Schedule from the library (P1-2) ─────────────────────────────
+  const openScheduleSheet = (video: Video) => {
+    setSheetStartIso(defaultStartIso());
+    setSheetPick(presenterPickForVideo(video));
+    setSheetError(null);
+    setMoreMode('schedule');
+  };
+
+  const onScheduleFromSheet = async (video: Video) => {
+    if (sheetBusy) return;
+    if (new Date(sheetStartIso).getTime() <= Date.now()) {
+      setSheetError('Start must be in the future — pick a later date or time.');
+      return;
+    }
+    setSheetBusy(true);
+    setSheetError(null);
+    try {
+      let v = video;
+      const presenter = resolvePresenterPick(sheetPick, v);
+      if (sheetPick !== 'original') {
+        try {
+          v = await setVideoChannel(v, presenter.channelId, presenter.channelTitle, ctx.userId);
+        } catch {
+          // The session carries the presenter regardless.
+        }
+      }
+      if (v.publish_state !== 'published') {
+        v = await setVideoPublishState(v, 'published', ctx.userId);
+      }
+      const endIso =
+        v.duration_seconds != null
+          ? new Date(Date.parse(sheetStartIso) + v.duration_seconds * 1000).toISOString()
+          : null;
+      await createSession(
+        {
+          videoId: v.id,
+          title: null,
+          scheduledStartAt: sheetStartIso,
+          scheduledEndAt: endIso,
+          channelId: presenter.channelId,
+          channelTitle: presenter.channelTitle,
+        },
+        ctx.userId,
+      );
+      setMoreFor(null);
+      setNotice(
+        `Session scheduled: "${v.title}" starts ${formatDateTime(sheetStartIso)} — it shows as UPCOMING, then NOW PLAYING at that time.`,
+      );
+      await load();
+    } catch (err) {
+      setSheetError(friendlyError(err));
+    } finally {
+      setSheetBusy(false);
+    }
+  };
+
+  // Custom thumbnail: tapping the row's PICTURE starts the change.
+  // A photo that is already 16:9 applies immediately (P1-1) with an
+  // Undo; anything else opens the 16:9 crop sheet, as before. The
+  // saved value runs through the same setVideoThumbnail pipeline.
   const [cropFor, setCropFor] = useState<{ video: Video; source: CropSource } | null>(null);
+  const [thumbUndo, setThumbUndo] = useState<{ video: Video; previousUrl: string } | null>(null);
   const pickThumbnailFor = async (video: Video) => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
@@ -233,10 +438,38 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
     if (result.canceled || !result.assets?.[0]) return;
     try {
       const source = await resolveCropSource(result.assets[0]);
+      if (isSixteenNineish(source)) {
+        const dataUri = await fullPhotoDataUri(source);
+        const previous = video.thumbnail_url;
+        await runRowAction(
+          video,
+          async () => {
+            await setVideoThumbnail(video.id, dataUri, ctx.userId);
+            return { ...video, thumbnail_url: dataUri };
+          },
+          `Thumbnail saved: "${video.title}" — your photo was already the right shape (16:9), so no crop was needed.`,
+        );
+        if (previous) setThumbUndo({ video, previousUrl: previous });
+        return;
+      }
       setCropFor({ video, source });
     } catch (err) {
       setError(friendlyError(err));
     }
+  };
+
+  const undoThumbnail = () => {
+    const undo = thumbUndo;
+    if (!undo) return;
+    setThumbUndo(null);
+    void runRowAction(
+      undo.video,
+      async () => {
+        await setVideoThumbnail(undo.video.id, undo.previousUrl, ctx.userId);
+        return { ...undo.video, thumbnail_url: undo.previousUrl };
+      },
+      `Thumbnail put back as it was: "${undo.video.title}"`,
+    );
   };
 
   const resetThumbnail = (video: Video) => {
@@ -248,289 +481,524 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
         await setVideoThumbnail(video.id, original, ctx.userId);
         return { ...video, thumbnail_url: original };
       },
-      `Thumbnail reset to the YouTube original: "${video.title}"`,
+      `Now using YouTube's picture: "${video.title}"`,
     );
   };
 
-  // Virtualised list (deepest-audit fix): the library used to be a
-  // ScrollView + .map() — every card mounted at once. The add form,
-  // banners and list header ride as ListHeaderComponent; loading and
-  // empty states as ListEmptyComponent.
+  /** The row's presenter identity: avatar + name, or null when the
+   *  recording carries no presenter worth naming. */
+  const presenterLineFor = (
+    video: Video,
+  ): { name: string; avatarUrl: string | null; letter: string } | null => {
+    if (isAdminPresenter(video.channel_id)) {
+      return {
+        name: ADMIN_PRESENTER_TITLE,
+        avatarUrl: video.created_by ? (presenterDps[video.created_by] ?? null) : null,
+        letter: 'A',
+      };
+    }
+    if (video.channel_id) {
+      const reg = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === video.channel_id);
+      if (reg) {
+        return {
+          name: video.channel_title ?? reg.title,
+          avatarUrl: reg.avatarUrl,
+          letter: reg.title.charAt(0),
+        };
+      }
+    }
+    if (video.channel_title) {
+      return { name: video.channel_title, avatarUrl: null, letter: video.channel_title.charAt(0) };
+    }
+    return null;
+  };
+
+  const visibleVideos = useMemo(() => {
+    const all = videos ?? [];
+    const q = search.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter((v) => v.title.toLowerCase().includes(q));
+  }, [videos, search]);
+
   const renderVideo = ({ item: video }: { item: Video }) => {
     const chip = publishStateChip(video.publish_state);
     const busy = busyId === video.id;
+    const presenter = presenterLineFor(video);
     return (
-<View style={styles.card}>
-            <View style={styles.cardTop}>
-              {video.thumbnail_url ? (
-                <Image source={{ uri: video.thumbnail_url }} style={styles.thumb} />
-              ) : (
-                <View style={[styles.thumb, styles.thumbEmpty]} />
-              )}
-              <View style={styles.cardText}>
-                <Text style={styles.title} numberOfLines={2}>
-                  {video.title}
-                </Text>
-                <Text style={styles.meta}>
-                  {formatDuration(video.duration_seconds)} · {categoryName(video.category_id)}
-                </Text>
-                <Text style={styles.metaSmall}>YouTube ID: {video.youtube_video_id}</Text>
-                <Chip label={chip.label} tone={chip.tone} />
-              </View>
+      <View style={styles.card}>
+        <View style={styles.cardTop}>
+          <Pressable
+            onPress={() => void pickThumbnailFor(video)}
+            disabled={busy}
+            accessibilityRole="button"
+            accessibilityLabel={`Change thumbnail for "${video.title}"`}
+            style={styles.thumbWrap}
+          >
+            {video.thumbnail_url ? (
+              <Image source={{ uri: video.thumbnail_url }} style={styles.thumb} />
+            ) : (
+              <View style={[styles.thumb, styles.thumbEmpty]} />
+            )}
+            <View style={styles.thumbBadge}>
+              <MaterialIcons name="edit" size={11} color="#FFFFFF" />
+              <Text style={styles.thumbBadgeText}>photo</Text>
             </View>
+          </Pressable>
+          <View style={styles.cardText}>
+            <Pressable
+              onPress={() => {
+                setVideoTitleDraft(video.title);
+                setEditingTitleFor(video.id);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`Edit title: "${video.title}"`}
+            >
+              <Text style={styles.title} numberOfLines={2}>
+                {video.title}
+              </Text>
+            </Pressable>
+            <Text style={styles.meta}>
+              {formatDuration(video.duration_seconds)} · {categoryName(video.category_id)}
+            </Text>
+            {presenter ? (
+              <View style={styles.presenterLine}>
+                {presenter.avatarUrl ? (
+                  <Image source={{ uri: presenter.avatarUrl }} style={styles.presenterAvatar} />
+                ) : (
+                  <View style={[styles.presenterAvatar, styles.presenterAvatarFallback]}>
+                    <Text style={styles.presenterAvatarLetter}>{presenter.letter}</Text>
+                  </View>
+                )}
+                <Text style={styles.meta} numberOfLines={1}>
+                  {presenter.name}
+                </Text>
+              </View>
+            ) : null}
+            <Chip label={chip.label} tone={chip.tone} />
+          </View>
+        </View>
 
-            <View style={styles.actions}>
+        {editingTitleFor === video.id ? (
+          <View style={styles.picker}>
+            <Text style={styles.pickerLabel}>
+              Recording title (shown under the player and on cards):
+            </Text>
+            <TextInput
+              style={adminStyles.input}
+              value={videoTitleDraft}
+              onChangeText={setVideoTitleDraft}
+              placeholder="Recording title"
+              placeholderTextColor={colors.textSecondary}
+              accessibilityLabel="Recording title"
+            />
+            <View style={styles.pickerOptions}>
               <AdminButton
-                title="Edit title"
+                title={busy ? 'Saving…' : 'Save title'}
+                variant="primary"
                 disabled={busy}
                 onPress={() => {
-                  setVideoTitleDraft(video.title);
-                  setEditingTitleFor(video.id);
+                  setEditingTitleFor(null);
+                  void runRowAction(
+                    video,
+                    () => updateVideoTitle(video, videoTitleDraft, ctx.userId),
+                    `Title updated: "${videoTitleDraft.trim()}"`,
+                  );
                 }}
               />
-              {liveByVideo.has(video.id) ? (
-                <ConfirmButton
-                  title="End LIVE"
-                  confirmTitle="Tap again to end LIVE"
-                  disabled={busy}
-                  onConfirm={() => void onEndLive(video)}
-                />
-              ) : (
-                <>
-                  <AdminButton
-                    title="Go LIVE"
-                    variant="primary"
-                    disabled={busy}
-                    onPress={() => void onGoLive(video)}
-                  />
-                  <AdminButton
-                    title={
-                      (liveChannelByVideo[video.id] ?? 'original') !== 'original'
-                        ? 'Live channel ✓'
-                        : 'Live channel'
-                    }
-                    disabled={busy}
-                    onPress={() =>
-                      setLiveChannelPickerFor((cur) => (cur === video.id ? null : video.id))
-                    }
-                  />
-                </>
-              )}
-              {video.publish_state === 'published' ? (
-                <AdminButton
-                  title="Unpublish"
-                  disabled={busy}
-                  onPress={() =>
-                    runRowAction(
-                      video,
-                      () => setVideoPublishState(video, 'unpublished', ctx.userId),
-                      `Unpublished: "${video.title}"`,
-                    )
-                  }
-                />
-              ) : (
-                <AdminButton
-                  title="Publish"
-                  variant="primary"
-                  disabled={busy}
-                  onPress={() =>
-                    runRowAction(
-                      video,
-                      () => setVideoPublishState(video, 'published', ctx.userId),
-                      `Published: "${video.title}"`,
-                    )
-                  }
-                />
-              )}
               <AdminButton
-                title="Category"
+                title="Discard"
                 disabled={busy}
-                onPress={() =>
-                  setCategoryPickerFor((cur) => (cur === video.id ? null : video.id))
-                }
-              />
-              <AdminButton
-                title="Thumbnail"
-                disabled={busy}
-                onPress={() => void pickThumbnailFor(video)}
-              />
-              {video.youtube_video_id &&
-              isCustomThumbnail(video.thumbnail_url, video.youtube_video_id) ? (
-                <AdminButton
-                  title="Reset thumb"
-                  disabled={busy}
-                  onPress={() => resetThumbnail(video)}
-                />
-              ) : null}
-              <ConfirmButton
-                title="Delete"
-                confirmTitle="Tap again to delete"
-                disabled={busy}
-                onConfirm={() =>
-                  runRowAction(
-                    video,
-                    () => deleteVideo(video, ctx.userId),
-                    `Deleted: "${video.title}"`,
-                  )
-                }
+                onPress={() => setEditingTitleFor(null)}
               />
             </View>
-
-            {editingTitleFor === video.id ? (
-              <View style={styles.picker}>
-                <Text style={styles.pickerLabel}>
-                  Recording title (shown under the player and on cards):
-                </Text>
-                <TextInput
-                  style={adminStyles.input}
-                  value={videoTitleDraft}
-                  onChangeText={setVideoTitleDraft}
-                  placeholder="Recording title"
-                  placeholderTextColor={colors.textSecondary}
-                  accessibilityLabel="Recording title"
-                />
-                <View style={styles.pickerOptions}>
-                  <AdminButton
-                    title={busy ? 'Saving…' : 'Save title'}
-                    variant="primary"
-                    disabled={busy}
-                    onPress={() => {
-                      setEditingTitleFor(null);
-                      void runRowAction(
-                        video,
-                        () => updateVideoTitle(video, videoTitleDraft, ctx.userId),
-                        `Title updated: "${videoTitleDraft.trim()}"`,
-                      );
-                    }}
-                  />
-                  <AdminButton
-                    title="Discard"
-                    disabled={busy}
-                    onPress={() => setEditingTitleFor(null)}
-                  />
-                </View>
-              </View>
-            ) : null}
-
-            {liveChannelPickerFor === video.id ? (
-              <View style={styles.picker}>
-                <Text style={styles.pickerLabel}>
-                  Go LIVE under this channel (default: the recording&apos;s original channel).
-                  “Uploaded by Admin” presents it under your profile photo instead of a channel:
-                </Text>
-                <View style={styles.pickerOptions}>
-                  {[ADMIN_PRESENTER_CHANNEL_ID, 'original', ...APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => c.youtubeChannelId)].map(
-                    (id) => {
-                      const label =
-                        id === ADMIN_PRESENTER_CHANNEL_ID
-                          ? ADMIN_PRESENTER_TITLE
-                          : id === 'original'
-                            ? `Original channel${video.channel_title ? ` — ${video.channel_title}` : ''}`
-                            : (APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === id)?.title ?? id);
-                      const selected = (liveChannelByVideo[video.id] ?? 'original') === id;
-                      return (
-                        <AdminButton
-                          key={id}
-                          title={selected ? `✓ ${label}` : label}
-                          variant={selected ? 'primary' : 'secondary'}
-                          disabled={busy}
-                          onPress={() => {
-                            setLiveChannelByVideo((prev) => ({ ...prev, [video.id]: id }));
-                            setLiveChannelPickerFor(null);
-                          }}
-                        />
-                      );
-                    },
-                  )}
-                </View>
-              </View>
-            ) : null}
-
-            {categoryPickerFor === video.id ? (
-              <View style={styles.picker}>
-                <Text style={styles.pickerLabel}>Set category:</Text>
-                <View style={styles.pickerOptions}>
-                  {[null, ...categories.map((c) => c.id)].map((id) => {
-                    const label = id == null ? 'No category' : categoryName(id);
-                    const selected = video.category_id === id;
-                    return (
-                      <AdminButton
-                        key={id ?? 'none'}
-                        title={selected ? `✓ ${label}` : label}
-                        variant={selected ? 'primary' : 'secondary'}
-                        disabled={busy}
-                        onPress={() => {
-                          setCategoryPickerFor(null);
-                          void runRowAction(
-                            video,
-                            () => setVideoCategory(video, id, id == null ? null : label, ctx.userId),
-                            `Category set to ${label}: "${video.title}"`,
-                          );
-                        }}
-                      />
-                    );
-                  })}
-                </View>
-                {categories.length === 0 ? (
-                  <Text style={styles.meta}>
-                    No categories exist yet — create them on the Categories screen.
-                  </Text>
-                ) : null}
-              </View>
-            ) : null}
           </View>
+        ) : null}
+
+        <View style={styles.actions}>
+          {liveByVideo.has(video.id) ? (
+            <ConfirmButton
+              title="End LIVE"
+              confirmTitle="Tap again to end LIVE"
+              disabled={busy}
+              onConfirm={() => void onEndLive(video)}
+            />
+          ) : (
+            <AdminButton
+              title="Go LIVE"
+              variant="primary"
+              disabled={busy}
+              onPress={() => setLiveFor(video)}
+            />
+          )}
+          {video.publish_state === 'published' ? (
+            <AdminButton
+              title="Unpublish"
+              disabled={busy}
+              onPress={() =>
+                runRowAction(
+                  video,
+                  () => setVideoPublishState(video, 'unpublished', ctx.userId),
+                  `Unpublished: "${video.title}"`,
+                )
+              }
+            />
+          ) : (
+            <AdminButton
+              title="Publish"
+              disabled={busy}
+              onPress={() =>
+                runRowAction(
+                  video,
+                  () => setVideoPublishState(video, 'published', ctx.userId),
+                  `Published: "${video.title}"`,
+                )
+              }
+            />
+          )}
+          <Pressable
+            style={styles.moreButton}
+            onPress={() => {
+              setMoreMode('menu');
+              setSheetError(null);
+              setMoreFor(video);
+            }}
+            disabled={busy}
+            accessibilityRole="button"
+            accessibilityLabel={`More actions for "${video.title}"`}
+          >
+            <MaterialIcons name="more-horiz" size={22} color={colors.text} />
+          </Pressable>
+        </View>
+      </View>
     );
   };
 
+  const closeMore = () => {
+    setMoreFor(null);
+    setMoreMode('menu');
+    setSheetError(null);
+  };
+
+  const sheetRow = (
+    icon: string,
+    label: string,
+    onPress: () => void,
+    accessibilityLabel?: string,
+  ) => (
+    <Pressable
+      key={label}
+      style={styles.sheetRow}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
+    >
+      <MaterialIcons name={icon as never} size={24} color={colors.text} />
+      <Text style={styles.sheetRowLabel}>{label}</Text>
+      <MaterialIcons name="chevron-right" size={20} color={colors.textSecondary} />
+    </Pressable>
+  );
+
   return (
     <>
-    <FlatList
-      style={styles.screen}
-      contentContainerStyle={styles.screenContent}
-      data={videos ?? []}
-      keyExtractor={(v) => v.id}
-      renderItem={renderVideo}
-      ListHeaderComponent={
-        <View style={styles.headerBlock}>
+      <FlatList
+        style={styles.screen}
+        contentContainerStyle={styles.screenContent}
+        data={visibleVideos}
+        keyExtractor={(v) => v.id}
+        renderItem={renderVideo}
+        ListHeaderComponent={
+          <View style={styles.headerBlock}>
+            <View style={styles.addBox}>
+              <AdminButton
+                title="Add video"
+                variant="primary"
+                onPress={() => navigation.navigate('AdminAddVideo')}
+              />
+              <Text style={styles.help}>YouTube link or upload a file — step by step.</Text>
+              <Text style={styles.help}>
+                Publish puts a video on Home. Go LIVE plays it as a Samagam session, together
+                for everyone.
+              </Text>
+            </View>
 
-    <View style={styles.addBox}>
-      <SectionTitle>Add a samagam recording</SectionTitle>
-      <Text style={styles.help}>
-        One step-by-step flow for every new recording: paste a YouTube link or upload a file,
-        then details, thumbnail, presenter — and publish, Go LIVE or schedule at the end.
-      </Text>
-      <AdminButton
-        title="Add video — step by step"
-        variant="primary"
-        onPress={() => navigation.navigate('AdminAddVideo')}
+            {error ? <ErrorBanner message={error} onRetry={load} /> : null}
+            {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+            {thumbUndo ? (
+              <View style={styles.undoRow}>
+                <Text style={[styles.help, styles.undoText]}>
+                  Thumbnail changed for “{thumbUndo.video.title}”.
+                </Text>
+                <AdminButton title="Undo" onPress={undoThumbnail} />
+              </View>
+            ) : null}
+
+            <View style={styles.listHeader}>
+              <SectionTitle>Library ({videos?.length ?? 0})</SectionTitle>
+              <AdminButton title="Refresh" onPress={load} />
+            </View>
+            {(videos?.length ?? 0) > 20 ? (
+              <TextInput
+                style={adminStyles.input}
+                value={search}
+                onChangeText={setSearch}
+                placeholder="Search the library by title…"
+                placeholderTextColor={colors.textSecondary}
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel="Search the library by title"
+              />
+            ) : null}
+          </View>
+        }
+        ListEmptyComponent={
+          videos == null ? (
+            <LoadingView label="Loading videos…" />
+          ) : search.trim() ? (
+            <EmptyState
+              title="No matches"
+              message="No recording's title matches that search."
+            />
+          ) : (
+            <EmptyState
+              title="No recordings yet"
+              message="Add the first samagam with the Add video button above. Drafts stay hidden from the public feed until you publish them."
+            />
+          )
+        }
       />
-      <Text style={styles.notice}>
-        Note: publishing only lists a video on Home as a normal video. To play a video LIVE as
-        a Samagam session (NOW PLAYING), tap “Go LIVE” on the video below — or schedule one in
-        Admin → Sessions.
-      </Text>
-    </View>
 
-    {error ? <ErrorBanner message={error} onRetry={load} /> : null}
-    {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-
-    <View style={styles.listHeader}>
-      <SectionTitle>Library ({videos?.length ?? 0})</SectionTitle>
-      <AdminButton title="Refresh" onPress={load} />
-    </View>
-        </View>
-      }
-      ListEmptyComponent={
-        videos == null ? (
-          <LoadingView label="Loading videos…" />
-        ) : (
-          <EmptyState
-            title="No recordings yet"
-            message="Add the first samagam with the Add video button above. Drafts stay hidden from the public feed until you publish them."
+      {/* ── Make LIVE sheet (P0-5): presenter + the start confirm ── */}
+      <Modal
+        visible={liveFor != null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setLiveFor(null)}
+      >
+        <View style={styles.backdrop}>
+          <Pressable
+            style={styles.backdropFill}
+            onPress={() => setLiveFor(null)}
+            accessibilityRole="button"
+            accessibilityLabel="Close"
           />
-        )
-      }
-    />
+          <View style={styles.sheet}>
+            <View style={styles.handle} />
+            {liveFor ? (
+              <>
+                <View style={styles.sheetVideoRow}>
+                  {liveFor.thumbnail_url ? (
+                    <Image source={{ uri: liveFor.thumbnail_url }} style={styles.sheetThumb} />
+                  ) : (
+                    <View style={[styles.sheetThumb, styles.thumbEmpty]} />
+                  )}
+                  <Text style={styles.sheetVideoTitle} numberOfLines={2}>
+                    {liveFor.title}
+                  </Text>
+                </View>
+                <Text style={styles.help}>
+                  {liveFor.duration_seconds != null
+                    ? `It will play now as a session, for its full length (${formatDuration(liveFor.duration_seconds)}), and show as NOW PLAYING.`
+                    : 'It will play now as a session and show as NOW PLAYING. Its length is not measured yet — it is measured when the session is created, and a session cannot start until its real length is known.'}
+                </Text>
+                <PresenterRow
+                  pick={effectiveLivePick(liveFor)}
+                  video={liveFor}
+                  adminAvatarUrl={ctx.profile.avatar_url ?? null}
+                  onPress={() => setPresenterContext({ video: liveFor, from: 'live' })}
+                />
+                <Pressable
+                  style={styles.startLiveButton}
+                  onPress={() => {
+                    const target = liveFor;
+                    const pick = effectiveLivePick(target);
+                    setLiveFor(null);
+                    void onGoLive(target, pick);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Start LIVE now"
+                >
+                  <Text style={styles.startLiveText}>Start LIVE now</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.cancelRow}
+                  onPress={() => setLiveFor(null)}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.cancelText}>Cancel</Text>
+                </Pressable>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── More sheet (P0-3): menu / category / schedule ── */}
+      <Modal visible={moreFor != null} transparent animationType="slide" onRequestClose={closeMore}>
+        <View style={styles.backdrop}>
+          <Pressable
+            style={styles.backdropFill}
+            onPress={closeMore}
+            accessibilityRole="button"
+            accessibilityLabel="Close"
+          />
+          <View style={styles.sheet}>
+            <View style={styles.handle} />
+            {moreFor && moreMode === 'menu' ? (
+              <>
+                <Text style={styles.sheetTitle} numberOfLines={1}>
+                  {moreFor.title}
+                </Text>
+                {sheetRow('person', 'Presented by…', () =>
+                  setPresenterContext({ video: moreFor, from: 'row' }),
+                )}
+                {sheetRow('event', 'Schedule…', () => openScheduleSheet(moreFor))}
+                {sheetRow('label', 'Category…', () => setMoreMode('category'))}
+                {moreFor.youtube_video_id &&
+                isCustomThumbnail(moreFor.thumbnail_url, moreFor.youtube_video_id)
+                  ? sheetRow('image', "Use YouTube's picture", () => {
+                      const target = moreFor;
+                      closeMore();
+                      resetThumbnail(target);
+                    })
+                  : null}
+                <View style={styles.sheetDelete}>
+                  <ConfirmButton
+                    title="Delete"
+                    confirmTitle="Tap again to delete"
+                    disabled={busyId === moreFor.id}
+                    onConfirm={() => {
+                      const target = moreFor;
+                      closeMore();
+                      void runRowAction(
+                        target,
+                        () => deleteVideo(target, ctx.userId),
+                        `Deleted: "${target.title}"`,
+                      );
+                    }}
+                  />
+                </View>
+                <Pressable style={styles.cancelRow} onPress={closeMore} accessibilityRole="button">
+                  <Text style={styles.cancelText}>Cancel</Text>
+                </Pressable>
+              </>
+            ) : null}
+
+            {moreFor && moreMode === 'category' ? (
+              <>
+                <Text style={styles.sheetTitle}>Category</Text>
+                {[null, ...categories.map((c) => c.id)].map((id) => {
+                  const label = id == null ? 'No category' : categoryName(id);
+                  const selected = moreFor.category_id === id;
+                  return (
+                    <Pressable
+                      key={id ?? 'none'}
+                      style={styles.sheetRow}
+                      onPress={() => {
+                        const target = moreFor;
+                        closeMore();
+                        void runRowAction(
+                          target,
+                          () => setVideoCategory(target, id, id == null ? null : label, ctx.userId),
+                          `Category set to ${label}: "${target.title}"`,
+                        );
+                      }}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected }}
+                    >
+                      <MaterialIcons
+                        name={selected ? 'check-circle' : 'radio-button-unchecked'}
+                        size={22}
+                        color={selected ? colors.accent : colors.textSecondary}
+                      />
+                      <Text style={styles.sheetRowLabel}>{label}</Text>
+                    </Pressable>
+                  );
+                })}
+                {categories.length === 0 ? (
+                  <Text style={styles.help}>
+                    No categories exist yet — create them on the Categories screen.
+                  </Text>
+                ) : null}
+                <Pressable
+                  style={styles.cancelRow}
+                  onPress={() => setMoreMode('menu')}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.cancelText}>Back</Text>
+                </Pressable>
+              </>
+            ) : null}
+
+            {moreFor && moreMode === 'schedule' ? (
+              <>
+                <Text style={styles.sheetTitle}>Schedule this recording</Text>
+                <Text style={styles.help} numberOfLines={2}>
+                  {moreFor.title}
+                </Text>
+                <DateTimeField
+                  label="Starts"
+                  value={sheetStartIso}
+                  onChange={(iso) => {
+                    setSheetStartIso(iso);
+                    setSheetError(null);
+                  }}
+                  minimumDate={new Date()}
+                />
+                <Text style={styles.help}>
+                  {moreFor.duration_seconds != null
+                    ? `Ends ${formatDateTimeHuman(new Date(Date.parse(sheetStartIso) + moreFor.duration_seconds * 1000).toISOString())} — the recording's real length.`
+                    : "The end is the start plus the recording's real length, measured when the session is created."}
+                </Text>
+                <PresenterRow
+                  pick={sheetPick}
+                  video={moreFor}
+                  adminAvatarUrl={ctx.profile.avatar_url ?? null}
+                  onPress={() => setPresenterContext({ video: moreFor, from: 'schedule' })}
+                />
+                {sheetError ? <Text style={styles.sheetError}>{sheetError}</Text> : null}
+                <AdminButton
+                  title={sheetBusy ? 'Scheduling…' : 'Schedule'}
+                  variant="primary"
+                  disabled={sheetBusy}
+                  onPress={() => void onScheduleFromSheet(moreFor)}
+                />
+                <Pressable
+                  style={styles.cancelRow}
+                  onPress={() => setMoreMode('menu')}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.cancelText}>Back</Text>
+                </Pressable>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+
+      <PresenterPickerSheet
+        visible={presenterContext != null}
+        onClose={() => setPresenterContext(null)}
+        value={
+          presenterContext == null
+            ? 'original'
+            : presenterContext.from === 'row'
+              ? presenterPickForVideo(presenterContext.video)
+              : presenterContext.from === 'live'
+                ? effectiveLivePick(presenterContext.video)
+                : sheetPick
+        }
+        onPick={(pick) => {
+          if (presenterContext) handlePresenterPick(presenterContext, pick);
+        }}
+        adminAvatarUrl={ctx.profile.avatar_url ?? null}
+        originalTitle={presenterContext?.video.channel_title ?? null}
+        showOriginal={
+          presenterContext == null ||
+          presenterContext.from !== 'row' ||
+          presenterContext.video.source !== 'hosted' ||
+          presenterPickForVideo(presenterContext.video) === 'original'
+        }
+      />
       <ThumbnailCropSheet
         source={cropFor?.source ?? null}
         onCancel={() => setCropFor(null)}
@@ -552,7 +1020,10 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   );
 }
 
-/** Admin — Videos: add real samagams via the YouTube API, publish/unpublish, categorise, delete. */
+/** Admin — Videos: the library. Rows carry two primary actions
+ *  (Go LIVE / Publish) plus a More sheet (Presented by, Schedule,
+ *  Category, picture, Delete); the thumbnail picture and the title
+ *  are themselves the edit buttons (spec P0-3). */
 export function AdminVideosScreen() {
   return <AdminGate>{(ctx) => <VideosContent ctx={ctx} />}</AdminGate>;
 }
@@ -564,6 +1035,8 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   addBox: { gap: spacing.md },
   help: { ...typography.body, color: colors.textSecondary },
   notice: { ...typography.body, color: colors.success },
+  undoRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  undoText: { flex: 1 },
   listHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -578,13 +1051,38 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.surface,
   },
   cardTop: { flexDirection: 'row', gap: spacing.md },
+  thumbWrap: { position: 'relative' },
   thumb: { width: 120, height: 68, borderRadius: radii.badge, backgroundColor: colors.surfaceVariant },
   thumbEmpty: { backgroundColor: colors.surfaceVariant },
+  thumbBadge: {
+    position: 'absolute',
+    right: 4,
+    bottom: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    borderRadius: radii.pill,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  thumbBadgeText: { fontSize: 10, fontWeight: '600', color: '#FFFFFF' },
   cardText: { flex: 1, gap: spacing.xs },
   title: { ...typography.cardTitle, color: colors.text },
   meta: { ...typography.metadata, color: colors.textSecondary },
-  metaSmall: { ...typography.metadata, color: colors.textSecondary, fontSize: 11 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  presenterLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  presenterAvatar: { width: 18, height: 18, borderRadius: 9, backgroundColor: colors.surfaceVariant },
+  presenterAvatarFallback: { alignItems: 'center', justifyContent: 'center' },
+  presenterAvatarLetter: { fontSize: 9, fontWeight: '700', color: colors.textSecondary },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'center' },
+  moreButton: {
+    width: 44,
+    height: 44,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surfaceVariant,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   picker: {
     gap: spacing.sm,
     borderTopWidth: 1,
@@ -593,4 +1091,49 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   pickerLabel: { ...typography.chip, color: colors.text },
   pickerOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  // Sheets (Make LIVE + More) — the CardActionSheet visual pattern.
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  backdropFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  sheet: {
+    zIndex: 1,
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: radii.card,
+    borderTopRightRadius: radii.card,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.xxl,
+    paddingTop: spacing.sm,
+    gap: spacing.md,
+  },
+  handle: {
+    alignSelf: 'center',
+    width: 36,
+    height: 4,
+    borderRadius: radii.pill,
+    backgroundColor: colors.border,
+  },
+  sheetTitle: { ...typography.sectionTitle, color: colors.text },
+  sheetVideoRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  sheetThumb: { width: 96, height: 54, borderRadius: radii.badge, backgroundColor: colors.surfaceVariant },
+  sheetVideoTitle: { ...typography.cardTitle, color: colors.text, flex: 1 },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.lg,
+    minHeight: 52,
+    paddingVertical: spacing.sm,
+  },
+  sheetRowLabel: { fontSize: 15, fontWeight: '500', color: colors.text, flex: 1 },
+  sheetDelete: { alignItems: 'flex-start' },
+  sheetError: { ...typography.body, color: colors.danger },
+  startLiveButton: {
+    backgroundColor: colors.accent,
+    borderRadius: radii.pill,
+    minHeight: 52,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.lg,
+  },
+  startLiveText: { ...typography.chip, color: '#FFFFFF', fontSize: 15 },
+  cancelRow: { minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  cancelText: { ...typography.chip, color: colors.textSecondary },
 });
