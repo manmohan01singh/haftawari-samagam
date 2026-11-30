@@ -101,6 +101,7 @@ export function ChatPreviewCard({
             userId={user.id}
             displayName={user.displayName}
             builtInSource={ownBuiltInSource}
+            isAdmin={user.isAdmin}
           />
         ) : (
           <View style={styles.signedOutAvatar}>

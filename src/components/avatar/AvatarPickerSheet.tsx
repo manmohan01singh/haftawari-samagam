@@ -13,12 +13,14 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { nativeApp, radii, spacing, useTheme, type ThemeColors } from '../../theme';
 import {
+  ADMIN_ONLY_AVATAR_ID,
   avatarById,
   avatarsForGender,
   type AvatarGender,
   type BuiltInAvatar,
 } from '../../config/avatars';
 import { useAvatarStore } from '../../features/avatar/avatarStore';
+import { useAuth } from '../../features/auth';
 
 interface AvatarPickerSheetProps {
   visible: boolean;
@@ -51,6 +53,7 @@ export function AvatarPickerSheet({ visible, onClose }: AvatarPickerSheetProps) 
   const styles = useMemo(() => createStyles(colors), [colors]);
   const avatarId = useAvatarStore((s) => s.avatarId);
   const setAvatarId = useAvatarStore((s) => s.setAvatarId);
+  const { isAdmin } = useAuth();
   const selected = avatarById(avatarId);
 
   const [gender, setGender] = useState<AvatarGender>('female');
@@ -98,7 +101,13 @@ export function AvatarPickerSheet({ visible, onClose }: AvatarPickerSheetProps) 
     onClose();
   };
 
-  const options = avatarsForGender(gender);
+  // Admin-exclusive avatar (user order, 30 Nov 2026): the admin's
+  // own pick is never offered to anyone else — it is filtered out
+  // of the grid for every non-admin viewer. The admin's own sheet
+  // lists it like any other avatar.
+  const options = avatarsForGender(gender).filter(
+    (avatar) => isAdmin || avatar.id !== ADMIN_ONLY_AVATAR_ID,
+  );
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>

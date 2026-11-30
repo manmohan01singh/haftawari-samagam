@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Image, type ImageSource } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { nativeApp, useTheme } from '../../../theme';
+import { AdminAvatarRing } from '../../../components/common/AdminAvatarRing';
 
 interface ChatAvatarProps {
   userId: string;
@@ -27,6 +28,13 @@ interface ChatAvatarProps {
    */
   builtInSource?: ImageSource | null;
   size?: number;
+  /**
+   * The row's author is the ADMIN (user order, 30 Nov 2026): the
+   * avatar renders inside the red-and-white AdminAvatarRing.
+   * Callers pass the author payload's own isAdmin flag — the same
+   * flag that drives the Admin badge/highlight on the row.
+   */
+  isAdmin?: boolean;
 }
 
 /**
@@ -66,62 +74,73 @@ export function ChatAvatar({
   avatarUrl,
   builtInSource,
   size = nativeApp.chatSheet.avatarSize,
+  isAdmin,
 }: ChatAvatarProps) {
   const { colors } = useTheme();
   const initial = displayName?.trim().charAt(0).toUpperCase();
   // Remember WHICH url failed so a changed URL gets a fresh try.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  if (builtInSource) {
-    // Same rendering as UserAvatar's built-in path: the renders are
-    // transparent busts, so they sit on the surface-variant disc,
-    // framed from the top so the face fills the circle.
+
+  // The avatar itself at a given render size — the admin ring
+  // re-renders this at its inner size (see UserAvatar).
+  const renderCircle = (renderSize: number) => {
+    if (builtInSource) {
+      // Same rendering as UserAvatar's built-in path: the renders are
+      // transparent busts, so they sit on the surface-variant disc,
+      // framed from the top so the face fills the circle.
+      return (
+        <View
+          style={[
+            styles.circle,
+            {
+              width: renderSize,
+              height: renderSize,
+              borderRadius: renderSize / 2,
+              backgroundColor: colors.surfaceVariant,
+              overflow: 'hidden',
+            },
+          ]}
+        >
+          <Image
+            source={builtInSource}
+            style={{ width: renderSize, height: renderSize }}
+            contentFit="cover"
+            contentPosition="top"
+          />
+        </View>
+      );
+    }
+    if (avatarUrl && failedUrl !== avatarUrl) {
+      return (
+        <Image
+          source={{ uri: avatarUrl }}
+          style={{ width: renderSize, height: renderSize, borderRadius: renderSize / 2, flexShrink: 0 }}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+          onError={() => setFailedUrl(avatarUrl)}
+        />
+      );
+    }
     return (
       <View
         style={[
           styles.circle,
-          {
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            backgroundColor: colors.surfaceVariant,
-            overflow: 'hidden',
-          },
+          { width: renderSize, height: renderSize, borderRadius: renderSize / 2, backgroundColor: avatarColorFor(userId) },
         ]}
       >
-        <Image
-          source={builtInSource}
-          style={{ width: size, height: size }}
-          contentFit="cover"
-          contentPosition="top"
-        />
+        {initial ? (
+          <Text style={[styles.initial, { fontSize: renderSize * 0.45 }]}>{initial}</Text>
+        ) : (
+          <MaterialIcons name="person" size={renderSize * 0.6} color="#FFFFFF" />
+        )}
       </View>
     );
+  };
+
+  if (isAdmin) {
+    return <AdminAvatarRing size={size}>{(inner) => renderCircle(inner)}</AdminAvatarRing>;
   }
-  if (avatarUrl && failedUrl !== avatarUrl) {
-    return (
-      <Image
-        source={{ uri: avatarUrl }}
-        style={{ width: size, height: size, borderRadius: size / 2, flexShrink: 0 }}
-        contentFit="cover"
-        cachePolicy="memory-disk"
-        onError={() => setFailedUrl(avatarUrl)}
-      />
-    );
-  }
-  return (
-    <View
-      style={[
-        styles.circle,
-        { width: size, height: size, borderRadius: size / 2, backgroundColor: avatarColorFor(userId) },
-      ]}
-    >
-      {initial ? (
-        <Text style={[styles.initial, { fontSize: size * 0.45 }]}>{initial}</Text>
-      ) : (
-        <MaterialIcons name="person" size={size * 0.6} color="#FFFFFF" />
-      )}
-    </View>
-  );
+  return renderCircle(size);
 }
 
 const styles = StyleSheet.create({

@@ -19,6 +19,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useIsFocused } from '@react-navigation/native';
 import { CardActionSheet } from '../../components/common/CardActionSheet';
+import { AdminAvatarRing } from '../../components/common/AdminAvatarRing';
 import { RequireAuthSheet } from '../../components/common/RequireAuthSheet';
 import { EmptyState } from '../../components/common/EmptyState';
 import { LinkedText } from '../../components/common/LinkedText';
@@ -1625,29 +1626,36 @@ export function WatchScreen({ route, navigation }: Props) {
               target — there is no channel page for the admin. */}
           {presenterAdmin ? (
             <View style={styles.channelRow}>
-              {channelBuiltInSource ? (
-                <View style={[styles.channelAvatar, styles.avatarBuiltInDisc]}>
-                  <Image
-                    source={channelBuiltInSource}
-                    style={styles.channelAvatar}
-                    contentFit="cover"
-                    contentPosition="top"
-                  />
-                </View>
-              ) : channelAvatar ? (
-                <Image
-                  source={{ uri: channelAvatar }}
-                  style={styles.channelAvatar}
-                  contentFit="cover"
-                  cachePolicy="memory-disk"
-                />
-              ) : (
-                <View style={[styles.channelAvatar, styles.avatarFallback]}>
-                  <Text style={styles.avatarInitial}>
-                    {channelName.charAt(0).toUpperCase()}
-                  </Text>
-                </View>
-              )}
+              {/* The admin's DP wears the red-and-white ring
+                  (user order, 30 Nov 2026 — AdminAvatarRing). */}
+              <AdminAvatarRing size={40}>
+                {(inner) => {
+                  const avatarSize = { width: inner, height: inner, borderRadius: inner / 2 };
+                  return channelBuiltInSource ? (
+                    <View style={[avatarSize, styles.avatarBuiltInDisc]}>
+                      <Image
+                        source={channelBuiltInSource}
+                        style={avatarSize}
+                        contentFit="cover"
+                        contentPosition="top"
+                      />
+                    </View>
+                  ) : channelAvatar ? (
+                    <Image
+                      source={{ uri: channelAvatar }}
+                      style={avatarSize}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                    />
+                  ) : (
+                    <View style={[avatarSize, styles.avatarFallback]}>
+                      <Text style={styles.avatarInitial}>
+                        {channelName.charAt(0).toUpperCase()}
+                      </Text>
+                    </View>
+                  );
+                }}
+              </AdminAvatarRing>
               <View style={styles.channelLines}>
                 <Text style={styles.channelName} numberOfLines={1} ellipsizeMode="tail">
                   {channelName}

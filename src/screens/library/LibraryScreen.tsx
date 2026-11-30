@@ -43,7 +43,7 @@ import type { LibraryRootStackParamList } from '../../features/library/screenTyp
 import { CreatePlaylistSheet } from '../../features/library/components/CreatePlaylistSheet';
 import { ConfirmModal } from '../../features/library/components/ConfirmModal';
 import { AvatarPickerSheet } from '../../components/avatar/AvatarPickerSheet';
-import { avatarById } from '../../config/avatars';
+import { profileAvatarById } from '../../config/avatars';
 import { useAvatarStore } from '../../features/avatar/avatarStore';
 import { listThumbnailUrl } from '../../components/video/cardData';
 import { SkeletonCard } from '../../components/video/SkeletonCard';
@@ -94,7 +94,7 @@ export function LibraryScreen({ navigation }: Props) {
   // already showed the new one. AuthContext is refreshed by Edit
   // Profile's save (refreshProfile), so the hero now follows the edit
   // immediately.
-  const { profile } = useAuth();
+  const { profile, isAdmin } = useAuth();
   const history = useHistory(user?.id ?? null);
   const saved = useSavedItems(user?.id ?? null);
   const liked = useLikedItems(user?.id ?? null);
@@ -109,7 +109,9 @@ export function LibraryScreen({ navigation }: Props) {
   // the hero the moment it is chosen (the store is reactive, so
   // there is nothing to reload here).
   const avatarId = useAvatarStore((s) => s.avatarId);
-  const selectedAvatar = avatarById(avatarId);
+  // Admin-exclusivity guard: the admin-only pick reads as "no
+  // pick" for anyone who is not the admin (see config/avatars).
+  const selectedAvatar = profileAvatarById(avatarId, isAdmin);
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   // History-shelf removal asks first (deepest-audit fix): the
   // "more-horiz" button used to delete INSTANTLY — the icon
@@ -348,6 +350,7 @@ export function LibraryScreen({ navigation }: Props) {
                   initial={initial}
                   size={80}
                   initialFontSize={30}
+                  isAdmin={isAdmin}
                 />
                 <View style={styles.avatarEditBadge}>
                   <MaterialIcons name="edit" size={13} color={colors.subscribeText} />

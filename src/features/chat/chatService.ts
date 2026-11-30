@@ -1,6 +1,6 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { requireSupabase } from '../../lib/supabase';
-import { avatarById } from '../../config/avatars';
+import { profileAvatarId } from '../../config/avatars';
 import { uniqueTopic } from '../sessions/sessionService';
 import type { ChatMessage, Profile } from '../../types/database';
 
@@ -30,14 +30,17 @@ function toAuthorInfo(row: {
   is_admin?: boolean | null;
   role?: string | null;
 }): AuthorInfo {
+  // RPC rows (0011) carry is_admin; direct profile rows (readable
+  // by admins / for oneself) carry the role itself. Either is
+  // proof; absence of both is "not known to be admin" → false.
+  const isAdmin = row.is_admin === true || row.role === 'admin';
   return {
     displayName: row.display_name,
-    avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
+    // Admin-exclusivity guard: the admin-only avatar id on a
+    // non-admin profile reads as "no pick" (see config/avatars).
+    avatarId: profileAvatarId(row.avatar_id, isAdmin),
     avatarUrl: row.avatar_url ?? null,
-    // RPC rows (0011) carry is_admin; direct profile rows (readable
-    // by admins / for oneself) carry the role itself. Either is
-    // proof; absence of both is "not known to be admin" → false.
-    isAdmin: row.is_admin === true || row.role === 'admin',
+    isAdmin,
   };
 }
 

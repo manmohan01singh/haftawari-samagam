@@ -137,6 +137,7 @@ const VideoCommentRow = React.memo(function VideoCommentRow({
         displayName={comment.author.displayName}
         avatarUrl={isOwn ? ownAvatarUrl : comment.author.avatarUrl}
         builtInSource={isOwn ? ownBuiltInSource : authorBuiltInSource}
+        isAdmin={admin}
       />
       <View style={styles.rowMain}>
         {admin ? (
@@ -592,6 +593,7 @@ export function VideoCommentsSheet({
                   avatarUrl={user.avatarUrl ?? null}
                   builtInSource={ownBuiltInSource}
                   size={24}
+                  isAdmin={viewerIsAdmin}
                 />
                 <Text style={styles.identityText}>
                   {identityName
@@ -622,6 +624,7 @@ export function VideoCommentsSheet({
                   avatarUrl={user.avatarUrl ?? null}
                   builtInSource={ownBuiltInSource}
                   size={32}
+                  isAdmin={viewerIsAdmin}
                 />
                 <View style={styles.chatInputPill}>
                   <TextInput

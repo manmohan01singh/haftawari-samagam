@@ -93,6 +93,7 @@ export function CommentsPreviewRow({
                 : (avatarById(topComment.author.avatarId)?.image ?? null)
             }
             size={24}
+            isAdmin={topComment.author.isAdmin}
           />
           <Text style={styles.previewText} numberOfLines={1} ellipsizeMode="tail">
             <Text style={styles.previewName}>{topName}  </Text>

@@ -167,7 +167,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // is the server truth for the pick — a fresh session adopts it
       // into the device store, which is what every surface renders.
       // Pre-0009 the row has no avatar_id key and the sync no-ops.
-      if (row) syncAvatarPickWithProfile(user.id, row.avatar_id);
+      if (row) syncAvatarPickWithProfile(user.id, row.avatar_id, row.role === 'admin');
       // Expose the metadata-merged row immediately: a Google user's DP
       // shows even before the sync write lands — and even before
       // migration 0004 adds the avatar_url column (see profileSync).

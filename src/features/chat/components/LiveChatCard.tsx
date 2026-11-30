@@ -25,6 +25,7 @@ import {
 import { ChatAvatar } from './ChatAvatar';
 import { useOwnBuiltInAvatarSource } from '../../avatar/useOwnBuiltInAvatar';
 import { subscribeAvatarChanges } from '../../avatar/profileBroadcast';
+import { profileAvatarId } from '../../../config/avatars';
 
 interface Props {
   youtubeVideoId: string;
@@ -172,7 +173,9 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn, viewerIsAdmin = f
             m.userId === change.userId
               ? {
                   ...m,
-                  authorAvatarId: change.avatarId,
+                  // Admin-exclusivity guard (see config/avatars):
+                  // the admin-only pick only lands for admin rows.
+                  authorAvatarId: profileAvatarId(change.avatarId, m.authorIsAdmin),
                   authorAvatarUrl: change.avatarUrl ?? m.authorAvatarUrl,
                 }
               : m,
@@ -434,6 +437,7 @@ export function LiveChatCard({ youtubeVideoId, user, onSignIn, viewerIsAdmin = f
                 avatarUrl={user.avatarUrl ?? null}
                 builtInSource={ownBuiltInSource}
                 size={32}
+                isAdmin={viewerIsAdmin}
               />
               <TextInput
                 style={styles.input}

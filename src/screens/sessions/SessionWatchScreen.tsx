@@ -17,6 +17,7 @@ import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EmptyState } from '../../components/common/EmptyState';
+import { AdminAvatarRing } from '../../components/common/AdminAvatarRing';
 import { LinkedText } from '../../components/common/LinkedText';
 import { Toast, useToast } from '../../components/common/Toast';
 import { shareContent, shareFeedback } from '../../lib/share';
@@ -39,6 +40,10 @@ import {
   type PresenterProfile,
 } from '../../features/channel/presenter';
 import { avatarById } from '../../config/avatars';
+import {
+  fetchVideoLikeState,
+  setVideoLiked,
+} from '../../features/watch/videoEngagementService';
 import { formatCount } from '../../lib/format';
 import { SessionStatusBadge } from '../../features/sessions/components/SessionStatusBadge';
 import {
@@ -249,6 +254,85 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       if (feedback) showToast(feedback);
     });
   }, [item, sessionId, showToast]);
+
+  // ── Like (user report, 30 Nov 2026: the Like option did not
+  // appear on this screen at all — "chat ch like di option v nhi
+  // hai"). The band carried Share/Sync/Replay only, on the
+  // strength of an old note claiming the app had no real like
+  // counts for its own sessions. That stopped being true when
+  // video_likes landed (migration 0005): the Watch page's pill
+  // reads/writes rows keyed by the SAME engagement key derived
+  // here (the video's YouTube id, else `hosted:<row id>` — the
+  // useVideoEngagement rule), so a like placed on this screen is
+  // the same like on the Watch page and vice versa: real rows,
+  // real count, no second system. A guest tapping Like is asked
+  // to sign in (a like-type interaction); playback is never
+  // blocked. No Dislike: no dislike backend exists anywhere in
+  // the app, and a dead button is worse than none.
+  const likeVideo = item?.video ?? null;
+  const likeKey = likeVideo
+    ? (likeVideo.youtube_video_id ?? `hosted:${likeVideo.id}`)
+    : null;
+  const [likeState, setLikeState] = useState<{
+    key: string;
+    status: 'ready' | 'unavailable';
+    count: number;
+    likedByMe: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!likeKey || !isSupabaseConfigured) return;
+    let active = true;
+    void fetchVideoLikeState(likeKey, user?.userId ?? null)
+      .then((state) => {
+        if (active) {
+          setLikeState({
+            key: likeKey,
+            status: 'ready',
+            count: state.count,
+            likedByMe: state.likedByMe,
+          });
+        }
+      })
+      .catch(() => {
+        // The likes backend is unreachable (table/policy not in
+        // place): the button renders but reports honestly on tap
+        // instead of inventing a count.
+        if (active) {
+          setLikeState({ key: likeKey, status: 'unavailable', count: 0, likedByMe: false });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [likeKey, user?.userId]);
+  const likeView = likeState && likeState.key === likeKey ? likeState : null;
+  const onToggleSessionLike = useCallback(() => {
+    if (!user) {
+      navigation.navigate('SignIn');
+      return;
+    }
+    if (!likeKey || !likeVideo) return;
+    const current = likeState && likeState.key === likeKey ? likeState : null;
+    if (!current) return; // still loading — nothing to toggle from
+    if (current.status === 'unavailable') {
+      showToast('Likes are not available yet — nothing was recorded');
+      return;
+    }
+    const nextLiked = !current.likedByMe;
+    setLikeState({
+      ...current,
+      likedByMe: nextLiked,
+      count: Math.max(0, current.count + (nextLiked ? 1 : -1)),
+    });
+    void setVideoLiked(user.userId, likeKey, likeVideo.id, nextLiked).catch(() => {
+      setLikeState((c) =>
+        c && c.key === likeKey
+          ? { ...c, likedByMe: current.likedByMe, count: current.count }
+          : c,
+      );
+      showToast('Could not save your like — please try again');
+    });
+  }, [user, likeKey, likeVideo, likeState, navigation, showToast]);
 
   // BOTH surfaces' players live in PlaybackHost now (YouTube
   // since the seamless-player fix; hosted since the
@@ -1771,10 +1855,11 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             channel avatar + name at the left, the bare action icons,
             and the primary pill (Subscribe there, Join here) at the
             right end. Share sends THIS app's session deep link —
-            sangat opening it land in this same live Samagam. There
-            are deliberately no Like/Dislike icons: this app has no
-            real like counts for its own sessions, and dead icons
-            would be theatre. */}
+            sangat opening it land in this same live Samagam. Like
+            joined the row on 30 Nov 2026 (user report: it was
+            missing here) wired to the real video_likes rows — see
+            onToggleSessionLike. Dislike stays absent: no dislike
+            backend exists, and a dead icon would be theatre. */}
         <View style={styles.channelBand}>
           {presenterIsAdmin ? (
             // Admin presenter (item 10): the uploader's in-app DP
@@ -1784,29 +1869,41 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             // photo, else the standard initial fallback — never a
             // channel avatar, and not a tap target (no channel page).
             <View style={styles.channelPress}>
-              <View style={styles.channelAvatarClip}>
-                {presenterBuiltInSource ? (
-                  <View style={[styles.channelAvatar, styles.avatarBuiltInDisc]}>
-                    <Image
-                      source={presenterBuiltInSource}
-                      style={styles.channelAvatar}
-                      contentFit="cover"
-                      contentPosition="top"
-                    />
-                  </View>
-                ) : presenterProfile?.avatarUrl ? (
-                  <Image
-                    source={{ uri: presenterProfile.avatarUrl }}
-                    style={styles.channelAvatar}
-                    contentFit="cover"
-                    cachePolicy="memory-disk"
-                  />
-                ) : (
-                  <View style={[styles.channelAvatar, styles.avatarFallback]}>
-                    <Text style={styles.avatarInitial}>A</Text>
-                  </View>
-                )}
-              </View>
+              {/* The admin's DP wears the red-and-white ring
+                  (user order, 30 Nov 2026 — AdminAvatarRing): this
+                  branch IS the admin presenter, so the ring is
+                  unconditional here. The picture renders at the
+                  ring's inner size; the band layout never moves. */}
+              <AdminAvatarRing size={40}>
+                {(inner) => {
+                  const avatarSize = { width: inner, height: inner, borderRadius: inner / 2 };
+                  return (
+                    <View style={[styles.channelAvatarClip, avatarSize]}>
+                      {presenterBuiltInSource ? (
+                        <View style={[avatarSize, styles.avatarBuiltInDisc]}>
+                          <Image
+                            source={presenterBuiltInSource}
+                            style={avatarSize}
+                            contentFit="cover"
+                            contentPosition="top"
+                          />
+                        </View>
+                      ) : presenterProfile?.avatarUrl ? (
+                        <Image
+                          source={{ uri: presenterProfile.avatarUrl }}
+                          style={avatarSize}
+                          contentFit="cover"
+                          cachePolicy="memory-disk"
+                        />
+                      ) : (
+                        <View style={[avatarSize, styles.avatarFallback]}>
+                          <Text style={styles.avatarInitial}>A</Text>
+                        </View>
+                      )}
+                    </View>
+                  );
+                }}
+              </AdminAvatarRing>
               <View style={styles.channelLines}>
                 <Text style={styles.channelNameText} numberOfLines={1} ellipsizeMode="tail">
                   {ADMIN_PRESENTER_TITLE}
@@ -1851,6 +1948,23 @@ export function SessionWatchScreen({ route, navigation }: Props) {
             <View style={styles.channelPress} />
           )}
           <View style={styles.bandActions}>
+            <Pressable
+              onPress={onToggleSessionLike}
+              hitSlop={4}
+              style={({ pressed }) => [styles.likeBandButton, pressed && styles.bandIconPressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Like this Samagam"
+              accessibilityState={{ selected: likeView?.likedByMe ?? false }}
+            >
+              <MaterialIcons
+                name={likeView?.likedByMe ? 'thumb-up' : 'thumb-up-off-alt'}
+                size={22}
+                color={colors.text}
+              />
+              {likeView?.status === 'ready' && likeView.count > 0 ? (
+                <Text style={styles.likeBandCount}>{formatCount(likeView.count)}</Text>
+              ) : null}
+            </Pressable>
             <Pressable
               onPress={onShareSession}
               hitSlop={4}
@@ -2149,6 +2263,19 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
   },
   bandIconPressed: { backgroundColor: colors.surfaceVariant },
+  // The band's Like control: a bandIcon-height pill that grows
+  // sideways for the real count (30 Nov 2026).
+  likeBandButton: {
+    height: 40,
+    minWidth: 40,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.pill,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  likeBandCount: { fontSize: 13, fontWeight: '600', color: colors.text },
   scheduleLine: {
     ...typography.channelName,
     color: colors.textSecondary,

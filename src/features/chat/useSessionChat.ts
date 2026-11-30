@@ -7,6 +7,7 @@ import type { ChatMessage } from '../../types/database';
 import * as chatService from './chatService';
 import type { ChatAuthor, ChatMessageWithAuthor } from './types';
 import { subscribeAvatarChanges } from '../avatar/profileBroadcast';
+import { profileAvatarId } from '../../config/avatars';
 
 /** The signed-in user as chat needs them. */
 export interface ChatUser {
@@ -440,12 +441,15 @@ export function useSessionChat(
       setAuthors((prev) => {
         const info = prev[change.userId];
         if (!info) return prev;
-        if (info.avatarId === change.avatarId && change.avatarUrl === null) return prev;
+        // Admin-exclusivity guard: a live pick change to the
+        // admin-only avatar only lands for an admin author.
+        const nextAvatarId = profileAvatarId(change.avatarId, info.isAdmin);
+        if (info.avatarId === nextAvatarId && change.avatarUrl === null) return prev;
         return {
           ...prev,
           [change.userId]: {
             ...info,
-            avatarId: change.avatarId,
+            avatarId: nextAvatarId,
             avatarUrl: change.avatarUrl ?? info.avatarUrl,
           },
         };

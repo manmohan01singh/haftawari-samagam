@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
-import { avatarById } from '../../config/avatars';
+import { avatarById, profileAvatarId } from '../../config/avatars';
 import { useAvatarStore } from './avatarStore';
 import { broadcastAvatarChange } from './profileBroadcast';
 
@@ -67,10 +67,6 @@ let columnUnsupported = false;
  * account's profile just because that account's row is null.
  */
 let backfillUserId: string | null = null;
-
-function normalise(value: string | null | undefined): string | null {
-  return avatarById(value) ? (value as string) : null;
-}
 
 /**
  * Last avatar value this device KNOWS the server holds for a user —
@@ -186,11 +182,16 @@ function pushPick(userId: string, next: string | null): void {
 export function syncAvatarPickWithProfile(
   userId: string,
   avatarId: string | null | undefined,
+  isAdmin = false,
 ): void {
   // Pre-0009 the key does not exist on the row: server sync is
   // unavailable and the local store stands alone.
   if (avatarId === undefined) return;
-  const serverValue = normalise(avatarId);
+  // Admin-exclusivity guard (user order, 30 Nov 2026): the
+  // admin-only pick is never ADOPTED into a non-admin's device
+  // store from their profile row — it reads as "no pick" here,
+  // exactly as every render surface reads it for them.
+  const serverValue = profileAvatarId(avatarId, isAdmin);
   const freshSession = sessionUserId !== userId;
   sessionUserId = userId;
   const localPick = useAvatarStore.getState().avatarId;
