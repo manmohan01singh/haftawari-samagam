@@ -10,6 +10,7 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { layout, useTheme, type ThemeColors } from '../../theme';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 
 export interface YouTubePlayerHandle {
   play: () => void;
@@ -82,6 +83,9 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
   function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, fill, loop, autoplay, muted, facadeDeadlineMs }, ref) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
+    // TV fix (SW v104): measured explicit height for the 16:9 wrap —
+    // aspectRatio alone is ignored by old TV Chromium.
+    const aspect = useAspectHeight();
     // Load signals are tagged with the load key (video + mount
     // nonce): a new video or a recovery remount changes the key and
     // every signal resets by construction — no reset effect needed.
@@ -227,7 +231,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
 
     const showFacade = !loaded || stuck;
     return (
-      <View style={fill ? styles.wrapFill : styles.wrap}>
+      <View style={[fill ? styles.wrapFill : styles.wrap, !fill && aspect.heightStyle]} onLayout={aspect.onLayout}>
         <Iframe
           key={mountNonce}
           ref={frameRef}

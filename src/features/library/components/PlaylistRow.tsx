@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { layout, nativeApp, radii, spacing, useTheme, type ThemeColors } from '../../../theme';
+import { useAspectHeight } from '../../../lib/useAspectHeight';
 import type { PlaylistSummary } from '../types';
 import { downgradeYouTubeThumbnailUrl } from '../../../components/video/cardData';
 
@@ -27,6 +28,8 @@ interface PlaylistRowProps {
 export const PlaylistRow = memo(function PlaylistRow({ summary, onPress, onMenu }: PlaylistRowProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the thumbnail box.
+  const thumbAspect = useAspectHeight();
   const { playlist, itemCount, coverThumbnailUrl, isOwn } = summary;
   const metaParts = [
     playlist.is_public ? 'Public' : 'Private',
@@ -41,18 +44,18 @@ export const PlaylistRow = memo(function PlaylistRow({ summary, onPress, onMenu 
       accessibilityRole="button"
       accessibilityLabel={playlist.title}
     >
-      <View style={styles.thumbWrap}>
+      <View style={styles.thumbWrap} onLayout={thumbAspect.onLayout}>
         <View style={styles.stackEdge} pointerEvents="none" />
         {coverThumbnailUrl ? (
           <Image
             source={{ uri: downgradeYouTubeThumbnailUrl(coverThumbnailUrl) }}
-            style={styles.thumb}
+            style={[styles.thumb, thumbAspect.heightStyle]}
             contentFit="cover"
             cachePolicy="memory-disk"
             recyclingKey={playlist.id}
           />
         ) : (
-          <View style={[styles.thumb, styles.thumbEmpty]}>
+          <View style={[styles.thumb, styles.thumbEmpty, thumbAspect.heightStyle]}>
             <MaterialIcons name="playlist-play" size={30} color={colors.textSecondary} />
           </View>
         )}

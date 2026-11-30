@@ -6,6 +6,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { isSupabaseConfigured } from '../../lib/supabase';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { spacing, useTheme, type ThemeColors } from '../../theme';
 import { useCurrentUser, useHistory } from '../../features/library/hooks';
 import {
@@ -53,6 +54,8 @@ type Props = NativeStackScreenProps<LibraryRootStackParamList, 'History'>;
 export function HistoryScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the thumbnail box.
+  const thumbAspect = useAspectHeight();
   const { user, loading: authLoading } = useCurrentUser();
   const history = useHistory(user?.id ?? null);
   // Device-local history (signed-out users, QA 78): recordings opened
@@ -277,17 +280,17 @@ export function HistoryScreen({ navigation }: Props) {
           accessibilityRole="button"
           accessibilityLabel={item.title}
         >
-          <View style={styles.localThumbWrap}>
+          <View style={styles.localThumbWrap} onLayout={thumbAspect.onLayout}>
             {item.thumbnailUrl ? (
               <Image
                 source={{ uri: item.thumbnailUrl }}
-                style={styles.localThumb}
+                style={[styles.localThumb, thumbAspect.heightStyle]}
                 contentFit="cover"
                 cachePolicy="memory-disk"
                 recyclingKey={item.youtubeVideoId}
               />
             ) : (
-              <View style={[styles.localThumb, styles.thumbEmpty]} />
+              <View style={[styles.localThumb, styles.thumbEmpty, thumbAspect.heightStyle]} />
             )}
             {item.durationSeconds != null ? (
               <View style={styles.durationBadge} pointerEvents="none">
@@ -322,7 +325,7 @@ export function HistoryScreen({ navigation }: Props) {
         </Pressable>
       </SwipeableRow>
     ),
-    [navigation, removeLocal, colors, styles],
+    [navigation, removeLocal, colors, styles, thumbAspect],
   );
 
   /** The "On this device" heading as a list row (title + Clear +

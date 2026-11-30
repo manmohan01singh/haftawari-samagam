@@ -3,6 +3,7 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import { WebView } from 'react-native-webview';
 import { layout, useTheme, type ThemeColors } from '../../theme';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 
 export interface YouTubePlayerHandle {
   play: () => void;
@@ -67,6 +68,9 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
   function YouTubePlayer({ youtubeVideoId, onReady, fill, loop, autoplay, muted }, ref) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
+    // TV fix (SW v104): measured explicit height for the 16:9 wrap —
+    // aspectRatio alone is ignored by old TV Chromium.
+    const aspect = useAspectHeight();
     // Same loading facade as the web player (QA issues 5/6): the real
     // thumbnail + spinner until the WebView finishes its first load,
     // removed immediately afterwards — never over the playing embed.
@@ -130,7 +134,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     const embedUrl = `https://www.youtube.com/embed/${encodeURIComponent(youtubeVideoId)}?rel=0&playsinline=1&enablejsapi=1&origin=${APP_ORIGIN}&widget_referrer=${APP_ORIGIN}` + (loop ? `&loop=1&playlist=${encodeURIComponent(youtubeVideoId)}` : '') + (initialAutoplay ? '&autoplay=1' : '') + (initialMuted ? '&mute=1' : '');
     const embedHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}</style></head><body><iframe src="${embedUrl}" allow="accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></body></html>`;
     return (
-      <View style={fill ? styles.wrapFill : styles.wrap}>
+      <View style={[fill ? styles.wrapFill : styles.wrap, !fill && aspect.heightStyle]} onLayout={aspect.onLayout}>
         <WebView
           ref={setWebViewRef}
           source={{ html: embedHtml, baseUrl: APP_ORIGIN }}

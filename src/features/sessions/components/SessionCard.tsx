@@ -4,6 +4,7 @@ import { Image } from 'expo-image';
 import { formatDuration } from '../../../components/video/VideoCard';
 import { formatDateLine, listThumbnailUrl } from '../../../components/video/cardData';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
+import { useAspectHeight } from '../../../lib/useAspectHeight';
 import type { SessionStatus } from '../../../types/database';
 import { useWatchingCount } from '../../presence/useWatchingCount';
 import { formatCountdown, formatSessionDateTime, formatStartedAgo, formatStreamedAgo } from '../format';
@@ -41,6 +42,8 @@ interface SessionCardProps {
 export const SessionCard = memo(function SessionCard({ item, effectiveStatus, nowMs, onPress, presenceKeyHint, totalJoined }: SessionCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the thumbnail box.
+  const thumbAspect = useAspectHeight();
   const { session, video } = item;
   // NOW PLAYING cards show the REAL watching count (user, 29 Nov
   // 2026: the count must be on the card, not only inside the
@@ -90,16 +93,16 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
       accessibilityRole="button"
       accessibilityLabel={title}
     >
-      <View style={styles.thumbnailWrap}>
+      <View style={styles.thumbnailWrap} onLayout={thumbAspect.onLayout}>
         {thumbnailUrl ? (
-          <Image source={{ uri: thumbnailUrl }} style={styles.thumbnail} contentFit="cover" cachePolicy="memory-disk" recyclingKey={session.id} />
+          <Image source={{ uri: thumbnailUrl }} style={[styles.thumbnail, thumbAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" recyclingKey={session.id} />
         ) : (
           // No thumbnail on the row (e.g. a hosted phone recording
           // whose admin has not added one): the brand mark, exactly
           // as FeedCard falls back — never a bare grey rectangle
           // (mobile sweep, 27 Nov 2026: session thumbnails read as
           // broken blanks while Home cards showed the mark).
-          <View style={[styles.thumbnail, styles.thumbnailEmpty]}>
+          <View style={[styles.thumbnail, styles.thumbnailEmpty, thumbAspect.heightStyle]}>
             <Image
               source={require('../../../../assets/icon.png')}
               style={styles.thumbnailFallbackMark}

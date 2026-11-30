@@ -22,6 +22,7 @@ import { StackHeader } from '../../components/layout/StackHeader';
 import { LinkedText } from '../../components/common/LinkedText';
 import { Toast, useToast } from '../../components/common/Toast';
 import { shareContent, shareFeedback } from '../../lib/share';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { ShelfCard } from '../../components/video/ShelfCard';
 import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
@@ -78,6 +79,10 @@ const liveSearchCache = new Map<string, { at: number; items: YouTubeVideoMetadat
 export function ChannelScreen({ route, navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the banner strip
+  // (served crop is 1546x256 — aspectRatio alone collapses on old
+  // TV Chromium).
+  const bannerAspect = useAspectHeight(1546 / 256);
   // Skeleton pulse (deepest-audit fix): the bespoke header skeleton
   // blocks were static while every shared SkeletonCard pulses — the
   // same 0.55 ↔ 1 loop, held the way AccountScreen holds it.
@@ -359,7 +364,7 @@ export function ChannelScreen({ route, navigation }: Props) {
         />
       </View>
       {channel.bannerUrl ? (
-        <View style={styles.bannerWrap}>
+        <View style={styles.bannerWrap} onLayout={bannerAspect.onLayout}>
           {/* Placeholder stays BEHIND the banner until the image
               itself lands (fix round 6, #36): the page used to
               open on a grey void with a lone ੴ for ~8 s while the
@@ -371,7 +376,7 @@ export function ChannelScreen({ route, navigation }: Props) {
           </View>
           <Image
             source={{ uri: channel.bannerUrl }}
-            style={styles.banner}
+            style={[styles.banner, bannerAspect.heightStyle]}
             contentFit="cover"
             cachePolicy="memory-disk"
             transition={250}
@@ -534,7 +539,7 @@ export function ChannelScreen({ route, navigation }: Props) {
               aspect, 88dp avatar, name/handle/count lines, pill row) —
               the screen never shows a grey blank or a lone spinner
               while the channel loads. */}
-          <View style={styles.skelBanner}>
+          <View style={[styles.skelBanner, bannerAspect.heightStyle]} onLayout={bannerAspect.onLayout}>
             {/* The app's own mark centred in the banner strip (fix
                 round 5, #36): the flat block read as a broken grey
                 void for the seconds the channel takes to load —

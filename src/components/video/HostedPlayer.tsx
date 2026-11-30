@@ -23,6 +23,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useEvent, useEventListener } from 'expo';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { layout, radii, spacing, useTheme, type ThemeColors } from '../../theme';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import {
   liveLineNextFloor,
@@ -152,6 +153,10 @@ export const HostedPlayer = memo(
   ) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
+    // TV fix (SW v104): measured explicit height for the 16:9 wrap —
+    // aspectRatio alone is ignored by old TV Chromium. The fullscreen
+    // style still overrides it (it comes later in the style array).
+    const aspect = useAspectHeight();
     // Settings → Playback → Video scale (player-system fix,
     // 30 Nov 2026): ONE place reads the preference and BOTH
     // surfaces (full + mini) take their fit from it, on native and
@@ -637,7 +642,7 @@ export const HostedPlayer = memo(
 
     if (errorMessage) {
       return (
-        <View style={[styles.wrap, styles.errorWrap]}>
+        <View style={[styles.wrap, aspect.heightStyle, styles.errorWrap]} onLayout={aspect.onLayout}>
           <MaterialIcons name="error-outline" size={32} color="#FFFFFF" />
           <Text style={styles.errorText}>{errorMessage}</Text>
           <Pressable
@@ -657,7 +662,7 @@ export const HostedPlayer = memo(
       // host's frame around it carries expand/close; transport is
       // driven through the imperative handle by the host's bar.
       return (
-        <View style={styles.wrap}>
+        <View style={[styles.wrap, aspect.heightStyle]} onLayout={aspect.onLayout}>
           <VideoView
             ref={viewRef}
             player={player}
@@ -671,7 +676,7 @@ export const HostedPlayer = memo(
     }
 
     return (
-      <View ref={wrapRef} style={[styles.wrap, isFullscreen && styles.wrapFullscreen]}>
+      <View ref={wrapRef} style={[styles.wrap, aspect.heightStyle, isFullscreen && styles.wrapFullscreen]} onLayout={aspect.onLayout}>
         <VideoView
           ref={viewRef}
           player={player}

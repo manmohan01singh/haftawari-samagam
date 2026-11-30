@@ -11,6 +11,7 @@ import {
   Text,
   useWindowDimensions,
   View,
+  type LayoutChangeEvent,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Image } from 'expo-image';
@@ -61,6 +62,7 @@ import { formatCount } from '../../lib/format';
 import { contentKeyFor, dedupeByTitleHard } from '../../lib/contentDedupe';
 import { FEED_LIST_PERF } from '../../lib/listPerf';
 import { isSupabaseConfigured } from '../../lib/supabase';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import {
   OFFICIAL_CHANNEL_HANDLE,
   OFFICIAL_CHANNEL_ID,
@@ -483,6 +485,18 @@ export function WatchScreen({ route, navigation }: Props) {
       if (width > 0) usePlaybackStore.getState().setSlotRect({ key, x, y, width, height });
     });
   }, [persistent, playerKey]);
+  // TV fix (SW v104): the player box and skeleton historically took
+  // their height from aspectRatio alone, which old TV Chromium
+  // ignores — measured explicit heights keep the identical boxes.
+  const boxAspect = useAspectHeight();
+  const skeletonAspect = useAspectHeight();
+  const handlePlayerBoxLayout = useCallback(
+    (e: LayoutChangeEvent) => {
+      boxAspect.onLayout(e);
+      measureSlot();
+    },
+    [boxAspect, measureSlot],
+  );
 
   // Re-measure once the focus transition settles: measureInWindow
   // during an animated transition can catch a mid-flight position.
@@ -1364,8 +1378,8 @@ export function WatchScreen({ route, navigation }: Props) {
           in-screen player below. */}
       <View
         ref={persistent ? slotRef : undefined}
-        onLayout={persistent ? measureSlot : undefined}
-        style={[styles.playerBox, mini && styles.playerBoxMini]}
+        onLayout={handlePlayerBoxLayout}
+        style={[styles.playerBox, boxAspect.heightStyle, mini && styles.playerBoxMini]}
       >
         {persistent ? (
           rescueActive && resolved.youtubeVideoId ? (
@@ -1973,7 +1987,7 @@ export function WatchScreen({ route, navigation }: Props) {
             never a long black box, and (round-3) NOTHING overlaid on
             it: the back control sits in the sheet skeleton below,
             exactly where it sits in the loaded sheet. */}
-        <View style={styles.playerSkeleton}>
+        <View style={[styles.playerSkeleton, skeletonAspect.heightStyle]} onLayout={skeletonAspect.onLayout}>
           {youtubeVideoId ? (
             <Image
               source={{ uri: `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg` }}
@@ -2024,7 +2038,7 @@ export function WatchScreen({ route, navigation }: Props) {
   if (error || !resolved) {
     return (
       <View style={styles.container}>
-        <View style={styles.playerSkeleton} />
+        <View style={[styles.playerSkeleton, skeletonAspect.heightStyle]} onLayout={skeletonAspect.onLayout} />
         <View style={styles.sheetSkeleton}>{backRow}</View>
         <EmptyState
           title="Recording unavailable"

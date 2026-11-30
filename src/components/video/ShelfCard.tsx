@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { layout, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
+import { useAspectHeight } from '../../lib/useAspectHeight';
 import { formatDuration } from './VideoCard';
 import type { CardVideoData } from './cardData';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
@@ -30,24 +31,26 @@ interface ShelfCardProps {
 export const ShelfCard = memo(function ShelfCard({ data, onPress, showAvatar = false, menuActions }: ShelfCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // TV fix (SW v104): measured explicit height for the thumbnail box.
+  const thumbAspect = useAspectHeight();
   const isLive = data.broadcastState === 'live';
   const [menuOpen, setMenuOpen] = React.useState(false);
   return (
     <>
     <Pressable onPress={onPress} style={({ pressed }) => [styles.card, pressed && styles.cardPressed]} accessibilityRole="button">
-      <View style={styles.thumbnailWrap}>
+      <View style={styles.thumbnailWrap} onLayout={thumbAspect.onLayout}>
         {data.thumbnailUrl ? (
           <Image
             recyclingKey={data.key}
             source={{ uri: data.thumbnailUrl }}
-            style={styles.thumbnail}
+            style={[styles.thumbnail, thumbAspect.heightStyle]}
             contentFit="cover"
             cachePolicy="memory-disk"
             transition={200}
             pointerEvents="none"
           />
         ) : (
-          <View style={[styles.thumbnail, styles.thumbnailEmpty]} />
+          <View style={[styles.thumbnail, styles.thumbnailEmpty, thumbAspect.heightStyle]} />
         )}
         {isLive ? (
           <View style={styles.liveBadge} pointerEvents="none">
