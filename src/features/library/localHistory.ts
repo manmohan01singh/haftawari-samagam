@@ -16,6 +16,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchVideosMetadata, subscribeToMetadataUpdates } from '../../lib/youtube';
+import { setItemWithQuotaRescue } from '../../lib/quotaPrune';
+import { fetchVideoByRowId } from '../../lib/videos';
 
 const STORAGE_KEY = 'hs.localHistory.v1';
 const MAX_ENTRIES = 50;
@@ -76,15 +78,16 @@ async function readAll(): Promise<LocalHistoryEntry[]> {
 }
 
 async function writeAll(entries: LocalHistoryEntry[]): Promise<boolean> {
-  try {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
-    return true;
-  } catch {
-    // Storage full/blocked: local history is best-effort, never a crash.
-    // Report failure so destructive callers (remove / clear) can roll
-    // back their optimistic UI instead of pretending it worked.
-    return false;
-  }
+  // SW v119 (Item 1): the write goes through the quota rescue —
+  // in an aged profile whose localStorage is full of re-fetchable
+  // caches, a plain setItem throws QuotaExceededError exactly
+  // when the value GROWS (a create) while same-size rewrites
+  // (updates) still land: the four-round aged-profile asymmetry.
+  // The rescue prunes the disposable caches and retries once.
+  // Still reports failure so destructive callers (remove / clear)
+  // can roll back their optimistic UI instead of pretending it
+  // worked.
+  return setItemWithQuotaRescue(STORAGE_KEY, JSON.stringify(entries));
 }
 
 /** Record (or move to the front) an opened recording. Fire-and-forget safe. */
@@ -102,6 +105,21 @@ export async function recordLocalWatch(entry: Omit<LocalHistoryEntry, 'watchedAt
   const existing = entries.find((e) => e.youtubeVideoId === entry.youtubeVideoId);
   const stamped: LocalHistoryEntry = {
     ...entry,
+    // SW v119 (Item 1b): the DISPLAY fields get the same
+    // preservation the v115 fix gave position/duration. A
+    // re-record can arrive with a provisional snapshot — the
+    // v116 bare-id Watch resolution carries title '' and no
+    // thumbnail until the metadata lands — and stamping it over
+    // a good stored entry blanked the card (the v117 re-check's
+    // Baba Budha: white thumbnail, no title/channel after its
+    // update, on every surface). A blank incoming field now
+    // keeps the stored value; a real incoming value still wins.
+    title:
+      entry.title && entry.title.trim().length > 0
+        ? entry.title
+        : (existing?.title ?? entry.title),
+    thumbnailUrl: entry.thumbnailUrl ?? existing?.thumbnailUrl ?? null,
+    channelTitle: entry.channelTitle ?? existing?.channelTitle ?? null,
     durationSeconds: entry.durationSeconds ?? existing?.durationSeconds ?? null,
     lastPositionSeconds:
       entry.lastPositionSeconds ?? existing?.lastPositionSeconds ?? null,
@@ -216,33 +234,96 @@ export async function clearLocalHistory(): Promise<boolean> {
  * is exactly what the TV Test re-check found on the guest shelf
  * and rail. The fill is PERSISTED (writeAll) so it is asked for
  * at most once per entry; failures keep the entries untouched.
+ *
+ * SW v119 (Item 1b): the same fill now also HEALS blanked display
+ * fields. Entries written before the recordLocalWatch
+ * preservation fix could be stamped by a provisional snapshot
+ * (title '', thumbnail null) — the card rendered white/empty on
+ * every surface and nothing ever repaired it. A YouTube-keyed
+ * entry with a blank title (or no thumbnail) takes the real
+ * values from the same batched metadata fetch; a hosted entry
+ * takes them from its catalogue row. Only BLANK fields are
+ * filled — a stored real value is never overwritten here.
  */
-async function fillLocalDurations(
+function isHostedKey(youtubeVideoId: string): boolean {
+  return youtubeVideoId.startsWith('hosted:');
+}
+
+function needsDisplayFill(e: LocalHistoryEntry): boolean {
+  return !e.title || e.title.trim().length === 0 || e.thumbnailUrl == null;
+}
+
+async function fillLocalEntryGaps(
   entries: LocalHistoryEntry[],
 ): Promise<LocalHistoryEntry[]> {
-  const missing = entries
-    .filter(
-      (e) =>
-        e.durationSeconds == null &&
-        (e.lastPositionSeconds ?? 0) > 0 &&
-        // Hosted entries (SW v113) key on `hosted:<rowId>` — they
-        // have no YouTube metadata to fill from; their duration
-        // arrives from the catalogue row via the position writer.
-        !e.youtubeVideoId.startsWith('hosted:'),
-    )
-    .map((e) => e.youtubeVideoId);
-  if (missing.length === 0) return entries;
-  const metas = await fetchVideosMetadata(missing).catch(() => []);
-  const durations = new Map(
-    metas
-      .filter((m) => m.durationSeconds != null)
-      .map((m) => [m.youtubeVideoId, m.durationSeconds as number] as const),
+  const ytIds = [
+    ...new Set(
+      entries
+        .filter(
+          (e) =>
+            !isHostedKey(e.youtubeVideoId) &&
+            ((e.durationSeconds == null && (e.lastPositionSeconds ?? 0) > 0) ||
+              needsDisplayFill(e)),
+        )
+        .map((e) => e.youtubeVideoId),
+    ),
+  ];
+  const metas =
+    ytIds.length > 0 ? await fetchVideosMetadata(ytIds).catch(() => []) : [];
+  const metaById = new Map(metas.map((m) => [m.youtubeVideoId, m] as const));
+
+  const hostedBlank = entries.filter(
+    (e) => isHostedKey(e.youtubeVideoId) && needsDisplayFill(e) && e.videoRowId,
   );
-  if (durations.size === 0) return entries;
+  const rowByKey = new Map<string, Awaited<ReturnType<typeof fetchVideoByRowId>>>();
+  for (const e of hostedBlank) {
+    const row = await fetchVideoByRowId(e.videoRowId as string).catch(() => null);
+    if (row) rowByKey.set(e.youtubeVideoId, row);
+  }
+
+  if (metaById.size === 0 && rowByKey.size === 0) return entries;
+  let changed = false;
   const filled = entries.map((e) => {
-    const d = durations.get(e.youtubeVideoId);
-    return d != null && e.durationSeconds == null ? { ...e, durationSeconds: d } : e;
+    let next = e;
+    const meta = metaById.get(e.youtubeVideoId);
+    if (meta) {
+      const patch: Partial<LocalHistoryEntry> = {};
+      if (next.durationSeconds == null && meta.durationSeconds != null) {
+        patch.durationSeconds = meta.durationSeconds;
+      }
+      if ((!next.title || next.title.trim().length === 0) && meta.title) {
+        patch.title = meta.title;
+      }
+      if (next.thumbnailUrl == null && meta.thumbnailUrl) {
+        patch.thumbnailUrl = meta.thumbnailUrl;
+      }
+      if (next.channelTitle == null && meta.channelTitle) {
+        patch.channelTitle = meta.channelTitle;
+      }
+      if (Object.keys(patch).length > 0) next = { ...next, ...patch };
+    }
+    const row = rowByKey.get(e.youtubeVideoId);
+    if (row) {
+      const patch: Partial<LocalHistoryEntry> = {};
+      if ((!next.title || next.title.trim().length === 0) && row.title) {
+        patch.title = row.title;
+      }
+      if (next.thumbnailUrl == null) {
+        patch.thumbnailUrl =
+          row.thumbnail_url ??
+          (row.youtube_video_id
+            ? `https://i.ytimg.com/vi/${row.youtube_video_id}/mqdefault.jpg`
+            : null);
+      }
+      if (next.durationSeconds == null && row.duration_seconds != null) {
+        patch.durationSeconds = row.duration_seconds;
+      }
+      if (Object.keys(patch).length > 0) next = { ...next, ...patch };
+    }
+    if (next !== e) changed = true;
+    return next;
   });
+  if (!changed) return entries;
   await writeAll(filled).catch(() => undefined);
   return filled;
 }
@@ -262,7 +343,7 @@ export function useLocalHistory(): {
 
   const reload = useCallback(() => {
     void readAll()
-      .then(fillLocalDurations)
+      .then(fillLocalEntryGaps)
       .then(setEntries)
       .finally(() => setLoading(false));
   }, []);
@@ -270,7 +351,7 @@ export function useLocalHistory(): {
   const refresh = useCallback(() => {
     setRefreshing(true);
     void readAll()
-      .then(fillLocalDurations)
+      .then(fillLocalEntryGaps)
       .then(setEntries)
       .finally(() => {
         setLoading(false);
@@ -300,21 +381,32 @@ export function useLocalHistory(): {
   useEffect(() => {
     const off = subscribeToMetadataUpdates(() => {
       const current = entriesRef.current;
+      // SW v119: blanked display fields (Item 1b healing) re-run
+      // the fill on funnel landings too, not only missing
+      // durations — the metadata that heals them arrives through
+      // the same funnel.
       const needsFill = current.some(
         (e) =>
-          e.durationSeconds == null &&
-          (e.lastPositionSeconds ?? 0) > 0 &&
-          !e.youtubeVideoId.startsWith('hosted:'),
+          needsDisplayFill(e) ||
+          (e.durationSeconds == null &&
+            (e.lastPositionSeconds ?? 0) > 0 &&
+            !e.youtubeVideoId.startsWith('hosted:')),
       );
       if (!needsFill) return;
       void readAll()
-        .then(fillLocalDurations)
+        .then(fillLocalEntryGaps)
         .then((next) => {
-          // Only repaint when a duration actually landed —
+          // Only repaint when a fill actually landed —
           // otherwise every funnel landing would churn the list.
-          const landed = next.some(
-            (e, i) => e.durationSeconds != null && current[i]?.durationSeconds == null,
-          );
+          const landed = next.some((e, i) => {
+            const before = current[i];
+            if (!before) return false;
+            return (
+              (e.durationSeconds != null && before.durationSeconds == null) ||
+              (e.title && (!before.title || before.title.trim().length === 0)) ||
+              (e.thumbnailUrl != null && before.thumbnailUrl == null)
+            );
+          });
           if (landed) setEntries(next);
         })
         .catch(() => undefined);

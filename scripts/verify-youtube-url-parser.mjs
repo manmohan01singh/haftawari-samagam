@@ -46,7 +46,7 @@ Module._load = function (request, ...rest) {
 };
 
 const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-verify-urlparser-'));
-for (const name of ['youtube', 'format', 'youtubeKeys']) {
+for (const name of ['youtube', 'format', 'youtubeKeys', 'quotaPrune']) {
   const source = fs.readFileSync(path.join(repoRoot, 'src', 'lib', `${name}.ts`), 'utf8');
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },

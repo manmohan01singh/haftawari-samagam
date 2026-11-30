@@ -62,9 +62,11 @@ const supabaseStub = {
 };
 let videosModule = null;
 const origLoad = Module._load;
+let quotaPruneModule = null;
 Module._load = function (request, ...rest) {
   if (request === 'react-native') return rnStub;
   if (request === '@react-native-async-storage/async-storage') return asyncStorageStub;
+  if (quotaPruneModule && /(^|\/)quotaPrune$/.test(request)) return quotaPruneModule;
   if (request === 'zustand') return zustandModule;
   if (request === './supabase') return supabaseStub;
   if (videosModule && /(^|\/)lib\/videos$/.test(request)) return videosModule;
@@ -100,6 +102,7 @@ videosModule = loadTs('src/lib/videos.ts', 'videos.js');
 const store = loadTs('src/features/playback/playbackStore.ts', 'playbackStore.js');
 const openVideo = loadTs('src/features/playback/openVideo.ts', 'openVideo.js');
 const progress = loadTs('src/features/sessions/sessionProgress.ts', 'sessionProgress.js');
+quotaPruneModule = loadTs('src/lib/quotaPrune.ts', 'quotaPrune.js');
 const yt = loadTs('src/lib/youtube.ts', 'youtube.js');
 
 let passed = 0;

@@ -3327,6 +3327,20 @@ export function PlaybackHost({
     }
     if (mode !== 'full') return;
     if (openRecordedKeyRef.current === item.key) return;
+    // SW v119 (Item 1b): do NOT stamp a provisional bare-id
+    // snapshot. The v116 Watch resolution can open an item whose
+    // title/thumbnail have not converged yet (title ''), and the
+    // v117 record stamped exactly that — blanking a stored
+    // entry's display fields on a re-watch and creating
+    // title-less entries on a first watch, which the timer-fed
+    // repair paths then never fixed in starved environments.
+    // The record waits for the title: this effect re-runs when
+    // updateItem lands the resolved metadata (the item object
+    // changes), and the record fires then — still at open for
+    // every practical purpose, still independent of playback,
+    // timers and time mirrors. recordLocalWatch's preservation
+    // is the second line of defence for every other caller.
+    if (!item.title || item.title.trim().length === 0) return;
     openRecordedKeyRef.current = item.key;
     void recordHistoryForItem(item, historyUserId);
   }, [item, mode, historyUserId]);

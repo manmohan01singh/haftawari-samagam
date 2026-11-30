@@ -17,6 +17,7 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { setItemWithQuotaRescue } from './quotaPrune';
 
 import { parseIso8601Duration } from './format';
 import {
@@ -376,7 +377,18 @@ export function overlayFreshestMetadata(
  * in the funnel pin: a live watching count legitimately falls.
  */
 const VIEW_COUNT_PINS_KEY = 'hs.viewCountPins.v1';
-const VIEW_COUNT_PINS_MAX = 500;
+// SW v119 (Item 2): the cap was 500 — and a single Home +
+// Subscriptions load learns MORE than 500 pins (9 channels of
+// uploads plus the feed), so the insertion-ordered eviction
+// dropped the floors of videos the user actually watches before
+// their cards repainted: the v117 re-check's Sukhmani painted
+// its stale snapshot first on every load and Subscriptions never
+// converged. Pins are ~30 bytes each; 5000 pins ≈ 150 KB is a
+// fair price for a floor that survives a session's learning
+// storm. Eviction remains oldest-first, but pinnedViewCount now
+// touches on read (LRU), so a displayed video's floor is never
+// the eviction candidate.
+const VIEW_COUNT_PINS_MAX = 5000;
 const viewCountPins = new Map<string, number>();
 let viewCountPinsLoadStarted = false;
 
@@ -388,9 +400,40 @@ function persistViewCountPins(): void {
   }
   const snapshot: Record<string, number> = {};
   for (const [id, count] of viewCountPins) snapshot[id] = count;
-  void AsyncStorage.setItem(VIEW_COUNT_PINS_KEY, JSON.stringify(snapshot)).catch(
+  // SW v119: pins are user data, not a cache — the write goes
+  // through the quota rescue so a store full of re-fetchable
+  // caches cannot silently drop the floor (the Item 1 defect
+  // family).
+  void setItemWithQuotaRescue(VIEW_COUNT_PINS_KEY, JSON.stringify(snapshot)).catch(
     () => undefined,
   );
+}
+
+// SW v119 (Item 2): synchronous pin seed on web. The async
+// AsyncStorage load below lands AFTER the first cards paint, so
+// a first paint could still undercut the floor and flip when the
+// load (or a revalidation) landed — the v117 re-check's mid-load
+// flip. On web the storage IS localStorage, which is synchronous:
+// seed the map at module init so the floor exists from the very
+// first frame. The async load still runs and merges (native has
+// no synchronous store; there the load-completion notification
+// below repaints whatever painted early).
+try {
+  const ls = (globalThis as { localStorage?: Storage }).localStorage;
+  if (ls) {
+    const raw = ls.getItem(VIEW_COUNT_PINS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      for (const [id, value] of Object.entries(parsed)) {
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+          viewCountPins.set(id, value);
+        }
+      }
+    }
+  }
+} catch {
+  // No synchronous store (native, node harness): the async load
+  // below is the only seed, exactly as before.
 }
 
 function loadViewCountPins(): void {
@@ -406,8 +449,10 @@ function loadViewCountPins(): void {
         return;
       }
       const raised: string[] = [];
+      const merged: string[] = [];
       for (const [id, value] of Object.entries(parsed)) {
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) continue;
+        merged.push(id);
         const prev = viewCountPins.get(id) ?? 0;
         if (value > prev) viewCountPins.set(id, value);
         // Re-apply to any funnel copy seeded before the load
@@ -421,7 +466,16 @@ function loadViewCountPins(): void {
           raised.push(id);
         }
       }
-      notifyMetadataUpdated(raised);
+      // SW v119 (Item 2): notify EVERY merged pin id, not only
+      // the funnel-raised ones. A card whose first paint came
+      // from its own snapshot while the funnel held no copy (and
+      // the pin load had not landed) had no repaint trigger when
+      // the floor arrived — it kept the stale figure until an
+      // unrelated refresh, which is why one surface could sit a
+      // full step below another that had already converged. The
+      // builders re-read the pin at paint time, so notifying the
+      // id is enough to converge the card.
+      notifyMetadataUpdated([...new Set([...raised, ...merged])]);
     })
     .catch(() => undefined);
 }
@@ -449,7 +503,18 @@ loadViewCountPins();
  */
 export function pinnedViewCount(youtubeVideoId: string): number | null {
   loadViewCountPins();
-  return viewCountPins.get(youtubeVideoId) ?? null;
+  const value = viewCountPins.get(youtubeVideoId);
+  if (value == null) return null;
+  // SW v119 (Item 2): LRU touch — a video whose floor is being
+  // READ (a card is painting it right now) is by definition in
+  // the working set; move it to the newest position so the
+  // cap's oldest-first eviction can never drop a displayed
+  // video's floor mid-session.
+  if (viewCountPins.keys().next().value !== youtubeVideoId) {
+    viewCountPins.delete(youtubeVideoId);
+    viewCountPins.set(youtubeVideoId, value);
+  }
+  return value;
 }
 
 /** Seed/refresh the shared cache with metadata obtained elsewhere. */

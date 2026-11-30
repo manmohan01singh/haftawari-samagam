@@ -38,6 +38,18 @@ export function historyLocalKeyFor(item: PlaybackItem): string | null {
   return null;
 }
 
+/** True when the item carries a displayable title. A provisional
+ *  bare-id snapshot (SW v116's Watch resolution seed) has none
+ *  until the metadata converges — recording it would manufacture
+ *  the blank card of the v117 re-check's Item 1b, and (SW v119)
+ *  no create path may stamp a snapshot that cannot be displayed.
+ *  The record is deferred, never lost: PlaybackHost's open effect
+ *  re-fires when the title lands, and recordLocalWatch preserves
+ *  stored display fields over blank incoming ones regardless. */
+export function itemHasDisplayTitle(item: PlaybackItem): boolean {
+  return typeof item.title === 'string' && item.title.trim().length > 0;
+}
+
 /** The gate's record: a fresh viewing of the item starts (or
  *  restamps) its history record. The stores restamp in place —
  *  one entry per recording, most recent first. */
@@ -47,14 +59,19 @@ export async function recordHistoryForItem(
 ): Promise<void> {
   const key = historyLocalKeyFor(item);
   if (!key) return;
-  await recordLocalWatch({
-    youtubeVideoId: key,
-    videoRowId: item.videoRowId ?? null,
-    channelTitle: item.channelLine || null,
-    title: item.title,
-    thumbnailUrl: item.thumbnailUrl,
-    durationSeconds: null,
-  }).catch(() => undefined);
+  // SW v119: an untitled provisional snapshot does not create or
+  // restamp the LOCAL record (see itemHasDisplayTitle). The
+  // account record below stores no title, so it proceeds.
+  if (itemHasDisplayTitle(item)) {
+    await recordLocalWatch({
+      youtubeVideoId: key,
+      videoRowId: item.videoRowId ?? null,
+      channelTitle: item.channelLine || null,
+      title: item.title,
+      thumbnailUrl: item.thumbnailUrl,
+      durationSeconds: null,
+    }).catch(() => undefined);
+  }
   if (userId && item.videoRowId) {
     await recordWatchHistory(userId, item.videoRowId, item.channelLine || null).catch(
       () => undefined,
@@ -83,15 +100,27 @@ export async function writeHistoryProgressForItem(
   if (!key) return;
   const whole = Math.max(0, Math.floor(wholeSeconds));
   if (whole >= 5) {
-    await ensureLocalWatch({
-      youtubeVideoId: key,
-      videoRowId: item.videoRowId ?? null,
-      channelTitle: item.channelLine || null,
-      title: item.title,
-      thumbnailUrl: item.thumbnailUrl,
-      durationSeconds: durationSeconds ?? null,
-      lastPositionSeconds: whole,
-    }).catch(() => undefined);
+    // SW v119: the ensure-CREATE half needs a displayable
+    // snapshot — an untitled provisional item must not
+    // manufacture a blank local entry (Item 1b). Untitled items
+    // stay update-only locally (a no-op without a record; the
+    // record lands when the title converges via the open path);
+    // the account ensure stores no title and proceeds either way.
+    if (itemHasDisplayTitle(item)) {
+      await ensureLocalWatch({
+        youtubeVideoId: key,
+        videoRowId: item.videoRowId ?? null,
+        channelTitle: item.channelLine || null,
+        title: item.title,
+        thumbnailUrl: item.thumbnailUrl,
+        durationSeconds: durationSeconds ?? null,
+        lastPositionSeconds: whole,
+      }).catch(() => undefined);
+    } else {
+      await updateLocalWatchProgress(key, whole, durationSeconds ?? undefined).catch(
+        () => undefined,
+      );
+    }
     if (userId && item.videoRowId) {
       await ensureWatchHistory(userId, item.videoRowId, item.channelLine || null, whole).catch(
         () => undefined,

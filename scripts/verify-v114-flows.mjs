@@ -90,9 +90,11 @@ const supabaseStub = {
 let ytModule = null;
 let videosModule = null;
 const origLoad = Module._load;
+let quotaPruneModule = null;
 Module._load = function (request, ...rest) {
   if (request === 'react-native') return rnStub;
   if (request === '@react-native-async-storage/async-storage') return asyncStorageStub;
+  if (quotaPruneModule && /(^|\/)quotaPrune$/.test(request)) return quotaPruneModule;
   if (request === 'zustand') return zustandModule;
   if (request === 'react') return reactModule;
   if (request === './supabase') return supabaseStub;
@@ -126,6 +128,7 @@ loadTs('src/features/playback/playerOwnership.ts', 'playerOwnership.js');
 loadTs('src/lib/format.ts', 'format.js');
 loadTs('src/lib/youtubeKeys.ts', 'youtubeKeys.js');
 loadTs('src/lib/uuid.ts', 'uuid.js');
+quotaPruneModule = loadTs('src/lib/quotaPrune.ts', 'quotaPrune.js');
 ytModule = loadTs('src/lib/youtube.ts', 'youtube.js');
 videosModule = loadTs('src/lib/videos.ts', 'videos.js');
 const store = loadTs('src/features/playback/playbackStore.ts', 'playbackStore.js');

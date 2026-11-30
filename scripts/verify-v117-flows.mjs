@@ -81,9 +81,11 @@ let ytKeysModule = null;
 let localHistoryModule = null;
 let formatModule = null;
 const origLoad = Module._load;
+let quotaPruneModule = null;
 Module._load = function (request, ...rest) {
   if (request === 'react-native') return rnStub;
   if (request === '@react-native-async-storage/async-storage') return asyncStorageStub;
+  if (quotaPruneModule && /(^|\/)quotaPrune$/.test(request)) return quotaPruneModule;
   if (request === 'zustand') return zustandModule;
   if (request === 'react') return reactModule;
   if (formatModule && /(^|\/)lib\/format$/.test(request)) return formatModule;
@@ -119,6 +121,7 @@ function loadTs(relPath, outName) {
 formatModule = loadTs('src/lib/format.ts', 'format.js');
 ytKeysModule = loadTs('src/lib/youtubeKeys.ts', 'youtubeKeys.js');
 loadTs('src/lib/uuid.ts', 'uuid.js');
+quotaPruneModule = loadTs('src/lib/quotaPrune.ts', 'quotaPrune.js');
 ytModule = loadTs('src/lib/youtube.ts', 'youtube.js');
 localHistoryModule = loadTs('src/features/library/localHistory.ts', 'localHistory.js');
 const historyWrite = loadTs('src/features/playback/historyWrite.ts', 'historyWrite.js');

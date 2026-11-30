@@ -58,14 +58,23 @@ const channelCacheStub = {
 let ytModule = null;
 let ytKeysModule = null;
 const origLoad = Module._load;
+let quotaPruneModule = null;
+const libVideosStubV115 = {
+  fetchVideoByRowId: async () => null,
+  recordWatchHistory: async () => undefined,
+  ensureWatchHistory: async () => undefined,
+  updateWatchHistoryPosition: async () => undefined,
+};
 Module._load = function (request, ...rest) {
   if (request === 'react-native') return rnStub;
   if (request === '@react-native-async-storage/async-storage') return asyncStorageStub;
+  if (quotaPruneModule && /(^|\/)quotaPrune$/.test(request)) return quotaPruneModule;
   if (request === 'zustand') return zustandModule;
   if (request === 'react') return reactModule;
   if (ytModule && /(^|\/)lib\/youtube$/.test(request)) return ytModule;
   if (ytKeysModule && /(^|\/)lib\/youtubeKeys$/.test(request)) return ytKeysModule;
   if (/(^|\/)channels\/channelCache$/.test(request)) return channelCacheStub;
+  if (/(^|\/)lib\/videos$/.test(request)) return libVideosStubV115;
   return origLoad.call(this, request, ...rest);
 };
 globalThis.window = {
@@ -93,6 +102,7 @@ function loadTs(relPath, outName) {
 loadTs('src/lib/format.ts', 'format.js');
 ytKeysModule = loadTs('src/lib/youtubeKeys.ts', 'youtubeKeys.js');
 loadTs('src/lib/uuid.ts', 'uuid.js');
+quotaPruneModule = loadTs('src/lib/quotaPrune.ts', 'quotaPrune.js');
 ytModule = loadTs('src/lib/youtube.ts', 'youtube.js');
 const localHistory = loadTs('src/features/library/localHistory.ts', 'localHistory.js');
 loadTs('src/features/search/normalize.ts', 'normalize.js');
