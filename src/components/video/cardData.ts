@@ -131,8 +131,10 @@ export function supabaseCardData(
     // Admin-presented recording (APK v3 item 10): the card says
     // "Uploaded by Admin" (the sentinel channel_id on the row) and
     // its channel tap is guarded by callers — never the official
-    // handle. channelAvatarUrl stays null, so the card shows the
-    // standard initial fallback ('U').
+    // handle. The avatar is forced null here (callers pass the
+    // official channel's avatar unconditionally): an admin row must
+    // never wear a channel's photo beside the presenter label, so
+    // the card shows the standard initial fallback ('U').
     channelLine: isAdminPresenter(video.channel_id) ? ADMIN_PRESENTER_TITLE : OFFICIAL_CHANNEL_HANDLE,
     // Reference correction (screenshot 01): recorded-item metadata
     // lines open with the ▷ glyph ("▷ 12K · 21 hr ago"). Archive rows
@@ -157,7 +159,7 @@ export function supabaseCardData(
           }
           return date ? `▷ ${date}` : '';
         })(),
-    channelAvatarUrl,
+    channelAvatarUrl: isAdminPresenter(video.channel_id) ? null : channelAvatarUrl,
     youtubeVideoId: video.youtube_video_id,
     channelId: isAdminPresenter(video.channel_id)
       ? ADMIN_PRESENTER_CHANNEL_ID

@@ -20,7 +20,11 @@ import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { apiCardData, listThumbnailUrl, supabaseCardData, type CardVideoData } from '../../components/video/cardData';
 import { useAuth } from '../../features/auth';
 import { useOfficialChannel } from '../../features/channel';
-import { isAdminPresenter } from '../../features/channel/presenter';
+import {
+  ADMIN_PRESENTER_TITLE,
+  fetchPresenterProfile,
+  isAdminPresenter,
+} from '../../features/channel/presenter';
 import { uploadsPlaylistIdFor, useActiveChannels } from '../../features/channels/channelsService';
 import {
   HOME_CHIPS,
@@ -423,6 +427,9 @@ export function HomeScreen({ navigation }: Props) {
       channelTitle: string | null;
       channelId: string | null;
       startAtMs: number;
+      // Who created the session — the presenter profile source for
+      // admin-presented cards (presenter everywhere, 30 Nov 2026).
+      createdBy: string | null;
     }[]
   >([]);
   const sessionsCheckRef = useRef<(() => Promise<void>) | null>(null);
@@ -439,7 +446,49 @@ export function HomeScreen({ navigation }: Props) {
     startAtMs: number;
     channelTitle: string | null;
     channelId: string | null;
+    createdBy: string | null;
   } | null>(null);
+
+  // Admin-presenter avatars for the session cards (presenter
+  // everywhere, user 30 Nov 2026): an admin-presented live/upcoming
+  // card shows the presenter's REAL DP (fetchPresenterProfile —
+  // RPC-first, so every viewer can read it once migration 0018 is
+  // applied; otherwise the initial fallback, never a fake photo).
+  // Keyed by presenter user id; fetched once per id per mount.
+  const [presenterAvatars, setPresenterAvatars] = useState<Map<string, string | null>>(
+    new Map(),
+  );
+  const presenterAskedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const wanted = new Set<string>();
+    for (const s of liveSessions) {
+      if (isAdminPresenter(s.channelId) && s.createdBy) wanted.add(s.createdBy);
+    }
+    if (upcomingSession && isAdminPresenter(upcomingSession.channelId) && upcomingSession.createdBy) {
+      wanted.add(upcomingSession.createdBy);
+    }
+    const missing = [...wanted].filter((id) => !presenterAskedRef.current.has(id));
+    if (missing.length === 0) return;
+    for (const id of missing) presenterAskedRef.current.add(id);
+    let active = true;
+    void (async () => {
+      const results = await Promise.all(
+        missing.map(async (id) => {
+          const profile = await fetchPresenterProfile(id).catch(() => null);
+          return [id, profile?.avatarUrl ?? null] as const;
+        }),
+      );
+      if (!active || results.length === 0) return;
+      setPresenterAvatars((prev) => {
+        const next = new Map(prev);
+        for (const [id, url] of results) next.set(id, url);
+        return next;
+      });
+    })();
+    return () => {
+      active = false;
+    };
+  }, [liveSessions, upcomingSession]);
 
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -455,6 +504,7 @@ export function HomeScreen({ navigation }: Props) {
           startAtMs: number;
           channelTitle?: string | null;
           channelId?: string | null;
+          createdBy?: string | null;
         };
         // Only a card whose start is still ahead (or just passed)
         // may paint from storage; the live check below replaces it
@@ -469,6 +519,7 @@ export function HomeScreen({ navigation }: Props) {
             startAtMs: stored.startAtMs,
             channelTitle: stored.channelTitle ?? null,
             channelId: stored.channelId ?? null,
+            createdBy: stored.createdBy ?? null,
           });
         }
       } catch {
@@ -508,6 +559,7 @@ export function HomeScreen({ navigation }: Props) {
             channelTitle: row.session.channel_title ?? row.video?.channel_title ?? null,
             channelId: row.session.channel_id ?? row.video?.channel_id ?? null,
             startAtMs: Date.parse(row.session.scheduled_start_at),
+            createdBy: row.session.created_by ?? null,
           })),
         );
         setLiveSession(
@@ -549,6 +601,7 @@ export function HomeScreen({ navigation }: Props) {
               // session cards, not always the official channel.
               channelTitle: next.session.channel_title ?? next.video?.channel_title ?? null,
               channelId: next.session.channel_id ?? next.video?.channel_id ?? null,
+              createdBy: next.session.created_by ?? null,
             }
           : null;
         setUpcomingSession(nextValue);
@@ -910,6 +963,10 @@ export function HomeScreen({ navigation }: Props) {
     () =>
       liveSessions.map((s) => {
         const isOfficial = !s.channelTitle || !s.channelId || s.channelId === OFFICIAL_CHANNEL_ID;
+        // Admin presenter (presenter everywhere): the card names
+        // the presenter and shows their real DP (fetched above via
+        // fetchPresenterProfile) — never a channel's name or photo.
+        const adminPresented = isAdminPresenter(s.channelId);
         return {
           key: `session-${s.id}`,
           title: s.title,
@@ -921,14 +978,22 @@ export function HomeScreen({ navigation }: Props) {
           // its meta line (sessionId + real start for "Started … ago").
           sessionId: s.id,
           sessionStartAtMs: s.startAtMs,
-          channelLine: s.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji',
+          channelLine: adminPresented
+            ? ADMIN_PRESENTER_TITLE
+            : (s.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji'),
           metaLine: 'Samagam Session',
-          channelAvatarUrl: isOfficial ? avatarUrl : null,
+          channelAvatarUrl: adminPresented
+            ? s.createdBy
+              ? (presenterAvatars.get(s.createdBy) ?? null)
+              : null
+            : isOfficial
+              ? avatarUrl
+              : null,
           youtubeVideoId: null,
           channelId: s.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
         };
       }),
-    [liveSessions, channel, avatarUrl],
+    [liveSessions, channel, avatarUrl, presenterAvatars],
   );
 
   // The NEXT upcoming session as a NORMAL feed card too (same user
@@ -938,6 +1003,9 @@ export function HomeScreen({ navigation }: Props) {
   // this card to the NOW PLAYING one on its own.
   const upcomingCardData = useMemo<CardVideoData | null>(() => {
     if (!upcomingSession) return null;
+    // Admin presenter (presenter everywhere): presenter label + the
+    // presenter's real DP, exactly like the live session cards.
+    const adminPresented = isAdminPresenter(upcomingSession.channelId);
     return {
       key: `session-upcoming-${upcomingSession.id}`,
       title: upcomingSession.title,
@@ -945,21 +1013,26 @@ export function HomeScreen({ navigation }: Props) {
       durationSeconds: null,
       broadcastState: 'none',
       upcomingSession: true,
-      channelLine:
-        upcomingSession.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji',
+      channelLine: adminPresented
+        ? ADMIN_PRESENTER_TITLE
+        : (upcomingSession.channelTitle ?? channel?.title ?? 'Bhai Gursharan Singh Ji'),
       metaLine: `Starts ${formatSessionStart(upcomingSession.startAtMs)}`,
-      // An admin-presented (or other-channel) session shows no
-      // official avatar — the standard initial fallback instead.
-      channelAvatarUrl:
-        !upcomingSession.channelTitle ||
-        !upcomingSession.channelId ||
-        upcomingSession.channelId === OFFICIAL_CHANNEL_ID
+      // An admin-presented session shows the presenter's DP (or the
+      // standard initial fallback until/unless it is readable); any
+      // other non-official channel likewise shows no official avatar.
+      channelAvatarUrl: adminPresented
+        ? upcomingSession.createdBy
+          ? (presenterAvatars.get(upcomingSession.createdBy) ?? null)
+          : null
+        : !upcomingSession.channelTitle ||
+            !upcomingSession.channelId ||
+            upcomingSession.channelId === OFFICIAL_CHANNEL_ID
           ? avatarUrl
           : null,
       youtubeVideoId: null,
       channelId: upcomingSession.channelId ?? channel?.channelId ?? OFFICIAL_CHANNEL_ID,
     };
-  }, [upcomingSession, channel, avatarUrl]);
+  }, [upcomingSession, channel, avatarUrl, presenterAvatars]);
 
   // Mirror of savedIds for the stable toggle handler below.
   const savedIdsRef = useRef(savedIds);

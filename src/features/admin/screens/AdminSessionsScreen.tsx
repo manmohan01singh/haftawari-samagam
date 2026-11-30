@@ -23,6 +23,7 @@ import {
   listTemplateSessions,
   resolveVideoForQuickCreate,
   setSessionTemplateActive,
+  setVideoChannel,
   setVideoDescription,
   setVideoPublishState,
   setVideoThumbnail,
@@ -34,6 +35,10 @@ import {
 import { shareContent, shareFeedback } from '../../../lib/share';
 import { sessionShareUrl } from '../../../navigation/linking';
 import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
+import {
+  ADMIN_PRESENTER_CHANNEL_ID,
+  ADMIN_PRESENTER_TITLE,
+} from '../../channel/presenter';
 import {
   ThumbnailCropSheet,
   resolveCropSource,
@@ -143,16 +148,21 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   // Quick Create picker existed since v82, but this full form's
   // createSession never passed a channel — same picker, same
   // 'original' default, wired through createSession's channel args.
+  // Presenter everywhere (user, 30 Nov 2026): the pick may also be
+  // 'admin' — the session is presented by the admin ("Uploaded by
+  // Admin" + their DP on every surface), as in the Hosted flow.
   const [formChannelPick, setFormChannelPick] = useState<string>('original');
   const pickedFormChannel = (video: Video) =>
-    formChannelPick === 'original'
-      ? { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null }
-      : (() => {
-          const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === formChannelPick);
-          return found
-            ? { channelId: found.youtubeChannelId, channelTitle: found.title }
-            : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
-        })();
+    formChannelPick === ADMIN_PRESENTER_CHANNEL_ID
+      ? { channelId: ADMIN_PRESENTER_CHANNEL_ID, channelTitle: ADMIN_PRESENTER_TITLE }
+      : formChannelPick === 'original'
+        ? { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null }
+        : (() => {
+            const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === formChannelPick);
+            return found
+              ? { channelId: found.youtubeChannelId, channelTitle: found.title }
+              : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
+          })();
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState(todayLocalDate());
   const [startTime, setStartTime] = useState('');
@@ -181,18 +191,34 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   // Channel pick (user, 29 Nov 2026): 'original' = the channel the
   // recording came from (the default); otherwise a registry
   // channel's YouTube id. The session is presented under the pick.
+  // 'admin' (presenter everywhere, user 30 Nov 2026) presents it by
+  // the admin — "Uploaded by Admin" + their DP, as in Hosted.
   const [quickChannelPick, setQuickChannelPick] = useState<string>('original');
   const pickedQuickChannel = (video: Video) =>
-    quickChannelPick === 'original'
-      ? { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null }
-      : (() => {
-          const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === quickChannelPick);
-          return found
-            ? { channelId: found.youtubeChannelId, channelTitle: found.title }
-            : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
-        })();
+    quickChannelPick === ADMIN_PRESENTER_CHANNEL_ID
+      ? { channelId: ADMIN_PRESENTER_CHANNEL_ID, channelTitle: ADMIN_PRESENTER_TITLE }
+      : quickChannelPick === 'original'
+        ? { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null }
+        : (() => {
+            const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === quickChannelPick);
+            return found
+              ? { channelId: found.youtubeChannelId, channelTitle: found.title }
+              : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
+          })();
   const [quickDate, setQuickDate] = useState(todayLocalDate());
   const [quickTime, setQuickTime] = useState('16:00');
+  // Admin presenter (presenter everywhere): mirror the Hosted flow —
+  // when the pick is 'admin', the sentinel is ALSO written,
+  // best-effort, to the video row, so the Watch page and cards
+  // present the admin too, not only the session surfaces.
+  const applyAdminPresenterToVideo = async (video: Video, pick: string) => {
+    if (pick !== ADMIN_PRESENTER_CHANNEL_ID) return;
+    try {
+      await setVideoChannel(video, ADMIN_PRESENTER_CHANNEL_ID, ADMIN_PRESENTER_TITLE, ctx.userId);
+    } catch {
+      // Session is what matters; the video row write is a bonus.
+    }
+  };
   // A picked custom thumbnail (compressed JPEG data URI), saved onto
   // the video when the session is created — same pipeline as the
   // Videos / Hosted screens.
@@ -355,6 +381,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
     setCreating(true);
     try {
       const selectedVideo = publishedVideos.find((v) => v.id === videoId) ?? null;
+      if (selectedVideo) await applyAdminPresenterToVideo(selectedVideo, formChannelPick);
       const session = await createSession(
         {
           videoId,
@@ -559,6 +586,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
         video = await setVideoPublishState(video, 'published', ctx.userId);
       }
       video = await applyQuickEdits(video);
+      await applyAdminPresenterToVideo(video, quickChannelPick);
       const session = await createSession(
         {
           videoId: video.id,
@@ -619,6 +647,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
         video = await setVideoPublishState(video, 'published', ctx.userId);
       }
       video = await applyQuickEdits(video);
+      await applyAdminPresenterToVideo(video, quickChannelPick);
       const startIso = new Date().toISOString();
       const endIso = video.duration_seconds
         ? new Date(Date.parse(startIso) + video.duration_seconds * 1000).toISOString()
@@ -1024,8 +1053,17 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
               The session shows under this channel. Default: the channel this recording
               originally came from
               {quickVideo.channel_title ? ` — ${quickVideo.channel_title}` : ''}. Pick another
-              only if the samagam is being presented by a different channel.
+              only if the samagam is being presented by a different channel. “Uploaded by
+              Admin” shows your profile photo with that label instead of a channel.
             </Text>
+            <Pressable
+              style={[styles.channelOption, quickChannelPick === 'admin' && styles.channelOptionOn]}
+              onPress={() => setQuickChannelPick('admin')}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: quickChannelPick === 'admin' }}
+            >
+              <Text style={styles.channelOptionText}>Uploaded by Admin</Text>
+            </Pressable>
             <Pressable
               style={[styles.channelOption, quickChannelPick === 'original' && styles.channelOptionOn]}
               onPress={() => setQuickChannelPick('original')}
@@ -1209,11 +1247,20 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
         <Text style={styles.help}>
           The session shows under this channel. Default: the channel this recording originally
           came from. Pick another only if the samagam is being presented by a different channel.
+          “Uploaded by Admin” shows your profile photo with that label instead of a channel.
         </Text>
         {(() => {
           const selectedVideo = publishedVideos.find((v) => v.id === videoId) ?? null;
           return (
             <>
+              <Pressable
+                style={[styles.channelOption, formChannelPick === 'admin' && styles.channelOptionOn]}
+                onPress={() => setFormChannelPick('admin')}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: formChannelPick === 'admin' }}
+              >
+                <Text style={styles.channelOptionText}>Uploaded by Admin</Text>
+              </Pressable>
               <Pressable
                 style={[styles.channelOption, formChannelPick === 'original' && styles.channelOptionOn]}
                 onPress={() => setFormChannelPick('original')}

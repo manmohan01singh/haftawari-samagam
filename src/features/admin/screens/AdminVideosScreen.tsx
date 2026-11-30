@@ -16,12 +16,17 @@ import {
   goLiveNow,
   listSessionsForAdmin,
   setVideoCategory,
+  setVideoChannel,
   setVideoPublishState,
   setVideoThumbnail,
   updateVideoTitle,
 } from '../adminService';
 import { deriveStatus } from '../../sessions/stateMachine';
 import { APP_REGISTRY_CHANNELS } from '../../channels/channelsService';
+import {
+  ADMIN_PRESENTER_CHANNEL_ID,
+  ADMIN_PRESENTER_TITLE,
+} from '../../channel/presenter';
 import {
   ThumbnailCropSheet,
   resolveCropSource,
@@ -58,6 +63,10 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   // LIVE always ran under the recording's original channel. Same
   // picker, per video: 'original' (default) or a registry channel's
   // YouTube id, passed to goLiveNow as the channel override.
+  // Presenter everywhere (user, 30 Nov 2026): the pick may also be
+  // 'admin' — the session is then presented by the admin ("Uploaded
+  // by Admin" + their DP on every surface), exactly as the Hosted
+  // flow's presenter picker has offered since item 10.
   const [liveChannelPickerFor, setLiveChannelPickerFor] = useState<string | null>(null);
   const [liveChannelByVideo, setLiveChannelByVideo] = useState<Record<string, string>>({});
   // Title edit (user, 29 Nov 2026): the admin renames a recording by
@@ -111,20 +120,43 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
     setNotice(null);
     try {
       const pick = liveChannelByVideo[video.id] ?? 'original';
+      const isAdminPick = pick === ADMIN_PRESENTER_CHANNEL_ID;
       const pickedChannel =
-        pick !== 'original'
+        !isAdminPick && pick !== 'original'
           ? APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === pick)
           : undefined;
+      // Admin presenter: mirror the Hosted flow — the sentinel goes
+      // to BOTH rows: best-effort on the video row (so the Watch
+      // page and cards present the admin too) and on the session
+      // row via goLiveNow's channel override.
+      if (isAdminPick) {
+        try {
+          await setVideoChannel(
+            video,
+            ADMIN_PRESENTER_CHANNEL_ID,
+            ADMIN_PRESENTER_TITLE,
+            ctx.userId,
+          );
+        } catch {
+          // Session is what matters; the video row write is a bonus.
+        }
+      }
       await goLiveNow(
         video,
         ctx.userId,
-        pickedChannel
-          ? { channelId: pickedChannel.youtubeChannelId, channelTitle: pickedChannel.title }
-          : null,
+        isAdminPick
+          ? { channelId: ADMIN_PRESENTER_CHANNEL_ID, channelTitle: ADMIN_PRESENTER_TITLE }
+          : pickedChannel
+            ? { channelId: pickedChannel.youtubeChannelId, channelTitle: pickedChannel.title }
+            : null,
       );
       setNotice(
         `LIVE now: "${video.title}" — it is playing as a session from this moment${
-          pickedChannel ? `, presented under ${pickedChannel.title}` : ''
+          isAdminPick
+            ? `, presented as ${ADMIN_PRESENTER_TITLE}`
+            : pickedChannel
+              ? `, presented under ${pickedChannel.title}`
+              : ''
         }.`,
       );
       await load();
@@ -403,15 +435,18 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
             {liveChannelPickerFor === video.id ? (
               <View style={styles.picker}>
                 <Text style={styles.pickerLabel}>
-                  Go LIVE under this channel (default: the recording&apos;s original channel):
+                  Go LIVE under this channel (default: the recording&apos;s original channel).
+                  “Uploaded by Admin” presents it under your profile photo instead of a channel:
                 </Text>
                 <View style={styles.pickerOptions}>
-                  {['original', ...APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => c.youtubeChannelId)].map(
+                  {[ADMIN_PRESENTER_CHANNEL_ID, 'original', ...APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => c.youtubeChannelId)].map(
                     (id) => {
                       const label =
-                        id === 'original'
-                          ? `Original channel${video.channel_title ? ` — ${video.channel_title}` : ''}`
-                          : (APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === id)?.title ?? id);
+                        id === ADMIN_PRESENTER_CHANNEL_ID
+                          ? ADMIN_PRESENTER_TITLE
+                          : id === 'original'
+                            ? `Original channel${video.channel_title ? ` — ${video.channel_title}` : ''}`
+                            : (APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === id)?.title ?? id);
                       const selected = (liveChannelByVideo[video.id] ?? 'original') === id;
                       return (
                         <AdminButton
