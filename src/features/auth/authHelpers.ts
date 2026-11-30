@@ -45,6 +45,54 @@ export function authRedirectUrl(): string | undefined {
   return `${origin}/`;
 }
 
+export interface OAuthReturnParams {
+  accessToken: string | null;
+  refreshToken: string | null;
+  error: string | null;
+  errorCode: string | null;
+  errorDescription: string | null;
+}
+
+/**
+ * Parse the URL the native OAuth browser session returns to the app
+ * (APK v2): with the implicit flow the tokens ride in the fragment
+ * (`haftawarisamagam://auth-callback#access_token=…&refresh_token=…`)
+ * and a provider-side failure rides as error params in the fragment
+ * or the query. Pure string work (no window, no Linking), so the
+ * native Google flow can turn the returned URL into a session via
+ * supabase.auth.setSession and surface failures through
+ * authLinkErrorMessage — the same messages the web landing uses.
+ */
+export function parseOAuthReturnUrl(url: string): OAuthReturnParams {
+  const out: OAuthReturnParams = {
+    accessToken: null,
+    refreshToken: null,
+    error: null,
+    errorCode: null,
+    errorDescription: null,
+  };
+  try {
+    const hashIndex = url.indexOf('#');
+    const fragment = hashIndex >= 0 ? url.slice(hashIndex + 1) : '';
+    const beforeHash = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+    const queryIndex = beforeHash.indexOf('?');
+    const query = queryIndex >= 0 ? beforeHash.slice(queryIndex + 1) : '';
+    const fromFragment = new URLSearchParams(fragment);
+    const fromQuery = new URLSearchParams(query);
+    const pick = (key: string): string | null =>
+      fromFragment.get(key) ?? fromQuery.get(key);
+    out.accessToken = pick('access_token');
+    out.refreshToken = pick('refresh_token');
+    out.error = pick('error');
+    out.errorCode = pick('error_code');
+    out.errorDescription = pick('error_description');
+  } catch {
+    // Unparseable return URL: all-null params; the caller reports a
+    // generic "didn't complete" instead of failing silently.
+  }
+  return out;
+}
+
 export type AuthErrorKind =
   | 'not_confirmed'
   | 'invalid_credentials'

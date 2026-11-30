@@ -56,14 +56,23 @@ interface PersistedDock {
   seconds: number | null;
 }
 
-function readPersistedDockSync(): PersistedDock | null {
-  if (Platform.OS !== 'web') return null;
+/** Validate a stored dock payload (shared by the web sync read and
+ *  the native async restore below — one acceptance rule for both). */
+function parsePersistedDock(raw: string | null): PersistedDock | null {
+  if (!raw) return null;
   try {
-    const raw = window.localStorage.getItem(DOCK_STORE_KEY);
-    if (!raw) return null;
     const parsed = JSON.parse(raw) as PersistedDock;
     if (!parsed.item?.key || parsed.item.kind !== 'youtube' || !parsed.item.youtubeVideoId) return null;
     return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function readPersistedDockSync(): PersistedDock | null {
+  if (Platform.OS !== 'web') return null;
+  try {
+    return parsePersistedDock(window.localStorage.getItem(DOCK_STORE_KEY));
   } catch {
     return null;
   }
@@ -112,9 +121,18 @@ function persistDock(item: PlaybackItem | null, seconds?: number | null): void {
 /** The host calls this while the dock plays, so a reload restores
  *  roughly where the listener left off (not from 0). */
 export function persistDockPosition(seconds: number): void {
-  const raw = readPersistedDockSync();
-  if (!raw) return;
-  persistDock(raw.item, Math.floor(seconds));
+  if (Platform.OS === 'web') {
+    const raw = readPersistedDockSync();
+    if (!raw) return;
+    persistDock(raw.item, Math.floor(seconds));
+    return;
+  }
+  // Native (APK v2): the sync read is web-only, so this used to
+  // no-op and the position never reached AsyncStorage — the item
+  // the store currently holds IS the docked one, persist against it.
+  const item = usePlaybackStore.getState().item;
+  if (!item || item.kind !== 'youtube') return;
+  persistDock(item, Math.floor(seconds));
 }
 
 const restoredDock = readPersistedDockSync();
@@ -339,3 +357,30 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
   setRouteName: (routeName) => set({ routeName }),
   setWatchKind: (watchKind) => set({ watchKind }),
 }));
+
+// Native dock restore (APK v2): persistDock has always WRITTEN to
+// AsyncStorage on native, but the read side was web-only (the sync
+// localStorage read at store creation), so a docked video never
+// came back after an app kill on the phone — the write was dead.
+// Restore it here with the web semantics (dock returns PAUSED in
+// mini mode, hand-back position on file), but only into a store
+// nobody has touched yet: if the user already opened something in
+// the moments after launch, their action wins and the stored dock
+// is left for persistDock to overwrite as usual.
+if (Platform.OS !== 'web' && !restoredDock) {
+  void AsyncStorage.getItem(DOCK_STORE_KEY)
+    .then((raw) => {
+      const dock = parsePersistedDock(raw);
+      if (!dock) return;
+      const state = usePlaybackStore.getState();
+      if (state.item !== null || state.mode !== 'closed') return;
+      if (dock.seconds != null) lastDockSeconds = dock.seconds;
+      usePlaybackStore.setState({
+        item: dock.item,
+        mode: 'mini',
+        playing: false,
+        rescuePosition: { key: dock.item.key, seconds: dock.seconds ?? 0 },
+      });
+    })
+    .catch(() => undefined);
+}
