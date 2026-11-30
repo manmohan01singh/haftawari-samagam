@@ -120,7 +120,9 @@ export function ChannelScreen({ route, navigation }: Props) {
   const [tab, setTab] = useState<ChannelTab>(route.params.tab ?? 'videos');
   const [menuOpen, setMenuOpen] = useState(false);
   const { width } = useWindowDimensions();
-  const columns = width >= 1024 ? 3 : width >= 640 ? 2 : 1;
+  // SW v108 (TV): 4 across at TV widths, matching Home — see the
+  // note there. Phone/tablet breakpoints untouched.
+  const columns = width >= 1600 ? 4 : width >= 1024 ? 3 : width >= 640 ? 2 : 1;
   const [uploads, setUploads] = useState<YouTubeVideoMetadata[]>([]);
   const [nextPage, setNextPage] = useState<string | null>(null);
   const [liveItems, setLiveItems] = useState<YouTubeVideoMetadata[]>([]);

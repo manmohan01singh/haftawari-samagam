@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -54,6 +54,10 @@ type Props = NativeStackScreenProps<LibraryRootStackParamList, 'History'>;
 export function HistoryScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // SW v108 (TV): cap the list column on wide screens (see
+  // styles.listWide). Phones never reach the breakpoint.
+  const { width: windowWidth } = useWindowDimensions();
+  const wideCap = windowWidth >= 1024;
   // TV fix (SW v104): measured explicit height for the thumbnail box.
   const thumbAspect = useAspectHeight();
   const { user, loading: authLoading } = useCurrentUser();
@@ -411,7 +415,7 @@ export function HistoryScreen({ navigation }: Props) {
           {...ptrLocal.listProps}
           data={local.entries}
           keyExtractor={(e) => e.youtubeVideoId}
-          contentContainerStyle={styles.listPad}
+          contentContainerStyle={[styles.listPad, wideCap ? styles.listWide : null]}
           refreshControl={<RefreshControl refreshing={local.refreshing} onRefresh={local.refresh} />}
           ListHeaderComponent={
             <View>
@@ -453,7 +457,7 @@ export function HistoryScreen({ navigation }: Props) {
           data={listRows}
           renderItem={renderRow}
           keyExtractor={keyExtractor}
-          contentContainerStyle={styles.listPad}
+          contentContainerStyle={[styles.listPad, wideCap ? styles.listWide : null]}
           refreshControl={<RefreshControl refreshing={history.refreshing} onRefresh={history.refresh} />}
           ListHeaderComponent={
             actionError || history.error ? (
@@ -498,6 +502,10 @@ export function HistoryScreen({ navigation }: Props) {
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   listPad: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, flexGrow: 1 },
+  // SW v108 (TV): centred list column on wide screens — uncapped,
+  // rows and their text lines ran the full 1920 TV width. Only
+  // applied >=1024 (see wideCap above).
+  listWide: { width: '100%', maxWidth: 960, alignSelf: 'center' },
   errorLine: { color: colors.danger, fontSize: 13, paddingBottom: spacing.sm },
   localSection: { paddingTop: spacing.lg },
   localSectionHeader: {

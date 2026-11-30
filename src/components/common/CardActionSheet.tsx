@@ -76,6 +76,12 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.xxl,
     paddingTop: spacing.sm,
+    // Wide screens (SW v108, TV): a bottom sheet spanning a 1920px
+    // TV is a phone sheet stretched absurd — cap and centre it.
+    // The cap never binds at phone widths, so phones are unchanged.
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
   },
   handle: {
     alignSelf: 'center',

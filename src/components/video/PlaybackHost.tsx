@@ -58,8 +58,12 @@ import {
   nextRecoveryAction,
   noteRecoveryPauseCommand,
   RECOVERY_CHECK_DELAYS_MS,
+  RECOVERY_WINDOW_MS,
   type TransitionRecovery,
 } from '../../features/playback/transitionRecovery';
+import { joinPresence, leavePresence } from '../../features/presence/presenceService';
+import { getGuestPresenceId } from '../../features/presence/presenceIdentity';
+import { isSupabaseConfigured } from '../../lib/supabase';
 import { serverClock } from '../../features/sessions/serverClock';
 import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
@@ -1352,7 +1356,7 @@ export function PlaybackHost({
   const ownerByKey = usePlaybackStore((s) => s.ownerByKey);
   const claimOwnership = usePlaybackStore((s) => s.claimOwnership);
   const releaseOwnership = usePlaybackStore((s) => s.releaseOwnership);
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
 
   const ytRef = useRef<YouTubePlayerHandle>(null);
   const hostedRef = useRef<HostedPlayerHandle>(null);
@@ -2120,6 +2124,73 @@ export function PlaybackHost({
     return () => clearInterval(t);
   }, [barHidden, item, mode, commandPause]);
 
+  // PRESENCE (SW v108 — the mini-player watching-count hole, the
+  // user's direct report): session presence used to be joined
+  // ONLY by SessionWatchScreen (and Watch-with-sessionId), so the
+  // moment the viewer docked the session into the mini player the
+  // screen unmounted, its cleanup left presence, and the viewer
+  // vanished from the live "X watching" count on every surface —
+  // while still watching. The count is now owned by the thing
+  // that actually plays: this host joins presence for the live
+  // session item it holds, in 'full' and 'mini' alike, under the
+  // SAME key the screens use (member: auth user id; guest: the
+  // shared presenceIdentity id). presenceService keys the count
+  // by that identity and its settle step stands down while any
+  // joined subscriber for the key remains, so screen + host
+  // joined together are still ONE viewer — no double count on
+  // expand, no drop on dock. The screens keep their own joins
+  // (they also drive the on-page count display); this join is
+  // the one that survives navigation.
+  //
+  // The item's sessionLive is a dock-time snapshot: when the
+  // session's known end (start + real duration — the app's
+  // known-end rule) passes while docked, the join leaves on
+  // time instead of haunting a finished session. While the
+  // SessionWatch surface is up it patches sessionLive on the
+  // live→replay flip, which re-runs this effect the same way.
+  const presenceSessionId = item?.sessionId ?? null;
+  const presenceSessionLive = item?.sessionLive ?? false;
+  const presenceStartedAt = item?.sessionStartedAt ?? null;
+  const presenceDurationSeconds = item?.sessionDurationSeconds ?? null;
+  const presenceUserId = user?.id ?? null;
+  const presenceDisplayName = profile?.display_name ?? '';
+  React.useEffect(() => {
+    if (!presenceSessionId || !presenceSessionLive || !isSupabaseConfigured) return;
+    let endMs: number | null = null;
+    if (presenceStartedAt && presenceDurationSeconds) {
+      const startMs = Date.parse(presenceStartedAt);
+      if (!Number.isNaN(startMs)) endMs = startMs + presenceDurationSeconds * 1000;
+    }
+    // The snapshot says live but the session's window is already
+    // over (it ended while docked and nobody patched the item):
+    // do not join a finished session's room at all.
+    if (endMs != null && Date.now() >= endMs) return;
+    const handle = joinPresence(
+      presenceSessionId,
+      {
+        userId: presenceUserId ?? getGuestPresenceId(),
+        displayName: presenceDisplayName,
+        onlineAt: new Date().toISOString(),
+      },
+      () => undefined,
+    );
+    const endTimer =
+      endMs != null
+        ? setTimeout(() => void leavePresence(handle), endMs - Date.now())
+        : null;
+    return () => {
+      if (endTimer) clearTimeout(endTimer);
+      void leavePresence(handle);
+    };
+  }, [
+    presenceSessionId,
+    presenceSessionLive,
+    presenceStartedAt,
+    presenceDurationSeconds,
+    presenceUserId,
+    presenceDisplayName,
+  ]);
+
   // Dock position writer (fix round 6, R5-7): while the dock
   // plays, note the position every 5 s so a full page load can
   // restore the dock where the listener actually was.
@@ -2509,8 +2580,24 @@ export function PlaybackHost({
     // fire within 1.7 s of the last mode/item change; a player
     // that is STILL invisible after that is genuinely parked
     // (fault 19) and is paused exactly as before.
+    //
+    // SW v108 (TV-class stall, the user's mini↔page report): the
+    // 1.7 s deadline was still inside the transition-recovery
+    // window (2.8 s) yet AFTER its last scheduled check (then
+    // 1400 ms) — on a slow TV the slot can land later than
+    // 1.7 s, so the sequence ran: recovery checks saw a healthy
+    // playing video and stood down → this pause landed on the
+    // carried video → the pause stamps the recovery disarmed,
+    // and no check remained to resume it. The video sat paused
+    // in the now-visible player: "expand karke atak gaya". The
+    // deadline is now the recovery window + margin: transition
+    // recovery owns the landing window outright (it re-plays
+    // self-pauses, including the new late check at 2400 ms),
+    // and this enforcement only judges a player still invisible
+    // after it — genuinely parked, exactly as before, just
+    // measured against the slower device class.
     const sinceTransition = Date.now() - lastTransitionAtRef.current;
-    const delay = Math.max(900, 1700 - sinceTransition);
+    const delay = Math.max(900, RECOVERY_WINDOW_MS + 400 - sinceTransition);
     const t = setTimeout(() => {
       if (!visibleRef.current) pauseNow();
     }, delay);
@@ -2879,6 +2966,15 @@ export function PlaybackHost({
               key={item.key}
               ref={ytRef}
               youtubeVideoId={item.youtubeVideoId}
+              // SW v108: the audited 8 s facade deadline — the
+              // Watch rescue player has always passed 8000 ("a
+              // healthy-but-slow player declared stuck" is worse
+              // than a slow recovery), but the PRIMARY player here
+              // silently used the component's 4 s default, so on
+              // a slow phone/TV a healthy player flipped to the
+              // tap-to-play facade mid-load: one more "video
+              // sticks on play" face. Same value everywhere now.
+              facadeDeadlineMs={8000}
               autoplay={
                 // Rescue hand-back (fix round 6, R5-1): when this
                 // mount inherits a rescue player's position, it

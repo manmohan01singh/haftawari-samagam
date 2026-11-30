@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -35,6 +35,10 @@ type Props = NativeStackScreenProps<LibraryRootStackParamList, 'Playlist'>;
 export function PlaylistScreen({ navigation, route }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // SW v108 (TV): cap the list column on wide screens (see
+  // styles.listWide). Phones never reach the breakpoint.
+  const { width: windowWidth } = useWindowDimensions();
+  const wideCap = windowWidth >= 1024;
   // TV fix (SW v104): measured explicit height for the cover box.
   const coverAspect = useAspectHeight();
   const { playlistId } = route.params;
@@ -204,7 +208,7 @@ export function PlaylistScreen({ navigation, route }: Props) {
           data={detail.items}
           renderItem={renderItem}
           keyExtractor={keyExtractor}
-          contentContainerStyle={styles.listPad}
+          contentContainerStyle={[styles.listPad, wideCap ? styles.listWide : null]}
           refreshControl={<RefreshControl refreshing={detailState.refreshing} onRefresh={detailState.refresh} />}
           ListHeaderComponent={header ?? undefined}
           ListEmptyComponent={
@@ -227,6 +231,9 @@ export function PlaylistScreen({ navigation, route }: Props) {
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   listPad: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, flexGrow: 1 },
+  // SW v108 (TV): centred list column on wide screens — see
+  // HistoryScreen. Only applied >=1024 (see wideCap above).
+  listWide: { width: '100%', maxWidth: 960, alignSelf: 'center' },
   header: { paddingBottom: spacing.md },
   coverSkeleton: {
     width: '100%',

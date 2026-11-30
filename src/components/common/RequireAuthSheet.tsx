@@ -61,6 +61,11 @@ const styles = StyleSheet.create({
     paddingTop: 22,
     paddingBottom: 30,
     gap: 10,
+    // Wide screens (SW v108, TV): cap and centre the sheet — see
+    // CardActionSheet. Never binds at phone widths.
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
   },
   title: { fontSize: 18, fontWeight: '700' },
   body: { fontSize: 14, lineHeight: 20 },

@@ -145,6 +145,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.xxl,
     paddingTop: spacing.sm,
+    // Wide screens (SW v108, TV): cap and centre the sheet — see
+    // CardActionSheet. Never binds at phone widths.
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
   },
   handle: {
     alignSelf: 'center',
