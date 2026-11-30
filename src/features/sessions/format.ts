@@ -57,6 +57,20 @@ export function formatStartedAgo(startIso: string, nowMs: number): string {
  * 2026: once the recording is over it must stop saying NOW PLAYING
  * and read as streamed-in-the-past instead).
  */
+/**
+ * "Just ended" line for a session inside the 30-minute just-ended
+ * window (catalogue #9, SW v111): "Ended just now" / "Ended 12 min
+ * ago", measured from the effective end the caller derived with
+ * stateMachine.deriveEffectiveEndMs — the same instant the status
+ * flipped to COMPLETED.
+ */
+export function formatEndedAgo(endIso: string, nowMs: number): string {
+  const diffMs = nowMs - Date.parse(endIso);
+  if (diffMs < 60_000) return 'Ended just now';
+  const minutes = Math.floor(diffMs / 60_000);
+  return `Ended ${minutes} min ago`;
+}
+
 export function formatStreamedAgo(endIso: string, nowMs: number): string {
   const diffMs = nowMs - Date.parse(endIso);
   if (diffMs < 60_000) return 'Streamed just now';

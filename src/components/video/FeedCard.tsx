@@ -235,7 +235,7 @@ export const FeedCard = memo(function FeedCard({
         {hasMenu ? (
           <Pressable
             onPress={() => setMenuOpen(true)}
-            accessibilityLabel="More actions"
+            accessibilityLabel={`Video options for ${data.title.length > 60 ? `${data.title.slice(0, 57)}…` : data.title}`}
             accessibilityRole="button"
             style={styles.moreButton}
           >
@@ -329,7 +329,7 @@ export const FeedCard = memo(function FeedCard({
               <Pressable
                 onPress={() => setMenuOpen(true)}
                 hitSlop={ICON_HIT_SLOP}
-                accessibilityLabel="More actions"
+                accessibilityLabel={`Video options for ${data.title.length > 60 ? `${data.title.slice(0, 57)}…` : data.title}`}
                 accessibilityRole="button"
               >
                 <MaterialIcons name="more-horiz" size={24} color={colors.text} />

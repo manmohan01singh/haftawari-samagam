@@ -232,6 +232,56 @@ export interface PlaybackItem {
   playerEpoch?: number;
 }
 
+/**
+ * Route params that reproduce an item's key on the Watch surface
+ * (Experiment B, SW v111): WatchScreen freezes its playerKey from
+ * the route params — the youtubeVideoId when one is passed, else
+ * `row:<videoRowId>` — so the SAME video arrives under two
+ * different keys depending on which param form the caller used.
+ * A docked item opened via one form and re-opened via the other
+ * (a History row always passes videoRowId alone) therefore read
+ * as a brand-new item in open() below: the mini was killed and
+ * the Watch page did a fresh load instead of expanding the dock.
+ * A return trip to an item that is already alive must pass ONLY
+ * the param form that produced its key, so every downstream key
+ * (store item, slotRect, coveredKey, expandKey) stays the docked
+ * item's own. Items whose key matches neither form (none today —
+ * Watch and SessionWatch build keys in exactly these two forms)
+ * fall back to the both-params navigation used before.
+ */
+export function watchRouteParamsForItem(item: PlaybackItem): {
+  videoRowId?: string;
+  youtubeVideoId?: string;
+} {
+  if (item.youtubeVideoId != null && item.key === item.youtubeVideoId) {
+    return { youtubeVideoId: item.youtubeVideoId };
+  }
+  if (item.videoRowId != null && item.key === `row:${item.videoRowId}`) {
+    return { videoRowId: item.videoRowId };
+  }
+  return {
+    videoRowId: item.videoRowId ?? undefined,
+    youtubeVideoId: item.youtubeVideoId ?? undefined,
+  };
+}
+
+/**
+ * True when a caller-side video reference (either id form, as
+ * history rows carry them) names the SAME video as a live store
+ * item — matched on whichever identifier both sides actually
+ * have, never on the item key alone (see the key-divergence note
+ * above: the key is only one of the two id forms, frozen).
+ */
+export function playbackItemMatchesVideo(
+  item: PlaybackItem,
+  videoRowId: string | null,
+  youtubeVideoId: string | null,
+): boolean {
+  if (youtubeVideoId != null && item.youtubeVideoId === youtubeVideoId) return true;
+  if (videoRowId != null && item.videoRowId === videoRowId) return true;
+  return false;
+}
+
 export interface SlotRect {
   key: string;
   x: number;

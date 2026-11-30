@@ -139,6 +139,64 @@ export function deriveStatus(args: {
   return 'now_playing';
 }
 
+/**
+ * The effective end instant (epoch ms) deriveStatus flips at:
+ * min(window end, start + duration) — the hard cap when neither is
+ * known — plus the hosted control pause shift. Factored out of
+ * deriveStatus (catalogue #9, SW v111) so the "just ended" surfaces
+ * measure from EXACTLY the instant the status flipped, never from a
+ * second, drifting copy of the end rule. Additive only: the status
+ * enum and deriveStatus' semantics are unchanged (the verify script
+ * still passes untouched).
+ */
+export function deriveEffectiveEndMs(args: {
+  scheduledStartAt: string;
+  scheduledEndAt: string | null;
+  durationSeconds: number | null;
+  nowMs: number;
+  control?: SessionControl | null;
+}): number {
+  const startMs = Date.parse(args.scheduledStartAt);
+  const windowEndMs = args.scheduledEndAt ? Date.parse(args.scheduledEndAt) : null;
+  const recordingEndMs =
+    args.durationSeconds != null ? startMs + args.durationSeconds * 1000 : null;
+  // Same hard cap as deriveStatus (see its comment): a legacy row
+  // with neither a window end nor a duration still ends.
+  const HARD_CAP_MS = 4 * 60 * 60 * 1000;
+  const endMs =
+    windowEndMs != null && recordingEndMs != null
+      ? Math.min(windowEndMs, recordingEndMs)
+      : (windowEndMs ?? recordingEndMs ?? startMs + HARD_CAP_MS);
+  const pauseShiftMs = args.control ? totalPauseMs(args.control, args.nowMs) : 0;
+  return endMs + pauseShiftMs;
+}
+
+/** How long after its effective end a completed session still
+ *  reads as "just ended" (catalogue #9: the flip to COMPLETED
+ *  minutes after a session was live must not be silent). */
+export const JUST_ENDED_WINDOW_MS = 30 * 60 * 1000;
+
+/**
+ * "Just ended" (catalogue #9, SW v111): the session's EFFECTIVE
+ * status is completed and its effective end fell within the last
+ * 30 minutes. Derived, never stored — no status enum change, so
+ * grouping, presence and the verify script are untouched; surfaces
+ * (badge, card, lists) layer the label on top of 'completed'.
+ */
+export function isJustEnded(args: {
+  storedStatus: SessionStatus;
+  scheduledStartAt: string;
+  scheduledEndAt: string | null;
+  durationSeconds: number | null;
+  nowMs: number;
+  control?: SessionControl | null;
+}): boolean {
+  if (deriveStatus(args) !== 'completed') return false;
+  const endMs = deriveEffectiveEndMs(args);
+  const sinceEndMs = args.nowMs - endMs;
+  return sinceEndMs >= 0 && sinceEndMs < JUST_ENDED_WINDOW_MS;
+}
+
 /** Playback offset (seconds) every participant should be at, right now. */
 export function deriveOffsetSeconds(args: {
   scheduledStartAt: string;

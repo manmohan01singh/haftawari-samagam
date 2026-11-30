@@ -23,7 +23,7 @@ import {
   unsubscribe,
   type SessionWithVideo,
 } from '../../features/sessions/sessionService';
-import { deriveStatus } from '../../features/sessions/stateMachine';
+import { deriveStatus, isJustEnded, sessionControlOf } from '../../features/sessions/stateMachine';
 import { useAuth } from '../../features/auth';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import { useDockInset } from '../../features/playback/useDockInset';
@@ -48,14 +48,25 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Sessions'>;
 
 type VisibleStatus = Exclude<SessionStatus, 'cancelled'>;
 
+/**
+ * Catalogue #9 (SW v111): 'just_ended' is a SECTION-ONLY pseudo
+ * status — a completed session whose effective end was within the
+ * last 30 minutes gets its own section above COMPLETED so the flip
+ * from NOW PLAYING is visible, not silent. The session's real
+ * status stays 'completed' everywhere (state machine untouched);
+ * SessionCard layers the JUST ENDED badge on top itself.
+ */
+type SectionStatus = VisibleStatus | 'just_ended';
+
 interface Section {
-  status: VisibleStatus;
+  status: SectionStatus;
   title: string;
   data: SessionWithVideo[];
 }
 
-const SECTION_TITLES: Record<VisibleStatus, string> = {
+const SECTION_TITLES: Record<SectionStatus, string> = {
   now_playing: 'NOW PLAYING',
+  just_ended: 'JUST ENDED',
   upcoming: 'UPCOMING',
   completed: 'COMPLETED',
 };
@@ -201,9 +212,28 @@ export function SessionsListScreen({ navigation, route }: Props) {
     grouped.completed.sort((a, b) =>
       b.session.scheduled_start_at.localeCompare(a.session.scheduled_start_at),
     );
-    const order: VisibleStatus[] = liveOnly
+    // Catalogue #9: pull the just-ended sessions out of COMPLETED
+    // into their own section (same isJustEnded helper SessionCard
+    // uses, control shift included for hosted sessions), so minutes
+    // after a session was live the list says JUST ENDED with its
+    // real count instead of silently inflating COMPLETED.
+    const justEnded = grouped.completed.filter((item) =>
+      isJustEnded({
+        storedStatus: item.session.status,
+        scheduledStartAt: item.session.scheduled_start_at,
+        scheduledEndAt: item.session.scheduled_end_at,
+        durationSeconds: item.video?.duration_seconds ?? null,
+        nowMs,
+        control: sessionControlOf(item.session),
+      }),
+    );
+    if (justEnded.length > 0) {
+      const justEndedIds = new Set(justEnded.map((i) => i.session.id));
+      grouped.completed = grouped.completed.filter((i) => !justEndedIds.has(i.session.id));
+    }
+    const order: SectionStatus[] = liveOnly
       ? ['now_playing']
-      : ['now_playing', 'upcoming', 'completed'];
+      : ['now_playing', 'just_ended', 'upcoming', 'completed'];
     // All three sections always render (fix round 4, Chat 2 #29):
     // with only finished sessions in the data, the page used to
     // show a lone COMPLETED heading and read as if nothing else
@@ -215,7 +245,16 @@ export function SessionsListScreen({ navigation, route }: Props) {
         ? [{ status: 'now_playing' as VisibleStatus, title: SECTION_TITLES.now_playing, data: grouped.now_playing }]
         : [];
     }
-    return order.map((status) => ({ status, title: SECTION_TITLES[status], data: grouped[status] }));
+    // The JUST ENDED section renders ONLY when it has rows (catalogue
+    // #9): an always-present empty fourth section would be noise the
+    // other three sections' honest empty lines already cover.
+    return order
+      .filter((status) => status !== 'just_ended' || justEnded.length > 0)
+      .map((status) => ({
+        status,
+        title: SECTION_TITLES[status],
+        data: status === 'just_ended' ? justEnded : grouped[status],
+      }));
   }, [items, nowMs, liveOnly]);
 
   const handlePressSession = useCallback(
@@ -297,12 +336,15 @@ export function SessionsListScreen({ navigation, route }: Props) {
     ({ item, section }: { item: SessionWithVideo; section: Section }) => (
       <SessionCard
         item={item}
-        effectiveStatus={section.status}
+        // Catalogue #9: JUST ENDED rows are completed sessions —
+        // the card receives the real status and adds its own
+        // just-ended badge/line from the same helper.
+        effectiveStatus={section.status === 'just_ended' ? 'completed' : section.status}
         nowMs={nowMinute}
         onPress={handlePressSession}
         presenceKeyHint={presenceKeyHint}
         totalJoined={
-          section.status === 'completed' &&
+          (section.status === 'completed' || section.status === 'just_ended') &&
           (totalsVerified || isAdmin || myJoinedIds.has(item.session.id))
             ? (joinTotals.get(item.session.id) ?? null)
             : undefined
@@ -328,7 +370,9 @@ export function SessionsListScreen({ navigation, route }: Props) {
           ? 'No samagam is playing right now.'
           : section.status === 'upcoming'
             ? 'No samagam is scheduled right now — new sessions appear here when they are announced.'
-            : 'No finished samagams yet.';
+            : section.status === 'just_ended'
+              ? 'No samagam has just ended.'
+              : 'No finished samagams yet.';
       return (
         <View style={styles.sectionEmpty}>
           <Text style={styles.sectionEmptyText}>{line}</Text>
@@ -344,7 +388,10 @@ export function SessionsListScreen({ navigation, route }: Props) {
         <Text
           style={[
             styles.sectionTitle,
-            section.status === 'now_playing' && styles.sectionTitlePlaying,
+            // Catalogue #9: JUST ENDED gets the accent title too —
+            // it is the section a returning viewer is looking for.
+            (section.status === 'now_playing' || section.status === 'just_ended') &&
+              styles.sectionTitlePlaying,
           ]}
         >
           {section.title}
@@ -471,7 +518,7 @@ export function SessionsListScreen({ navigation, route }: Props) {
         ) : (
           <EmptyState
             title="No Samagams scheduled"
-            message="Samagam Sessions are scheduled group playbacks of recordings — everyone watches together, starting at the same position. When one is scheduled it will appear here as UPCOMING, then NOW PLAYING while it runs. Until then, you can watch any recording from the home feed."
+            message="Samagam Sessions are live samagam broadcasts for the whole sangat — at the scheduled time the samagam plays live for everyone together and everyone joins at the same point: a pre-recorded kirtan samagam played live at that time, or a live channel stream. When one is scheduled it will appear here as UPCOMING, then NOW PLAYING while it runs. Until then, you can watch any samagam from the home feed."
             actionLabel="Browse recordings"
             onAction={() => navigation.navigate('MainTabs', { screen: 'Home' })}
           />

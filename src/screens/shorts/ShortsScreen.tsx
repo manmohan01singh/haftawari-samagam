@@ -187,8 +187,13 @@ function ShortRail({ item, onOpenFull, onSignIn, onRequireAuth, registerLike }: 
           <Pressable
             style={styles.sheetBackdropTap}
             onPress={() => setCommentsOpen(false)}
-            accessibilityLabel="Close comments"
-            accessibilityRole="button"
+            // Unlabelled on purpose (SW v111, catalogue #18): the
+            // sheet's own header ✕ is the ONE "Close comments"
+            // control in the a11y tree — this invisible backdrop
+            // carried the same label/role, so the DOM held two
+            // identical close buttons. The tap still dismisses.
+            accessibilityElementsHidden
+            importantForAccessibility="no"
           />
           <View style={styles.sheetHost}>
             <VideoCommentsSheet
@@ -419,6 +424,16 @@ export function ShortsScreen({ navigation }: Props) {
   const [soundOn, setSoundOn] = useState(false);
   const soundOnRef = useRef(false);
   const [playingIndex, setPlayingIndex] = useState(-1);
+  // Catalogue #37: the ACTIVE slide's live play state, as reported
+  // by its own player. playingIndex above is only a "has started"
+  // latch for the poster facade — the old onPlayingChange handler
+  // dropped every `playing === false` report, so nothing in the
+  // overlay ever learned that the active player had paused, and
+  // the sound pill (which read the latch as "is playing") could
+  // claim playing over a paused picture. activePlaying follows
+  // BOTH edges of the active player's reports, and only its
+  // reports (the handler ignores non-active slides by index).
+  const [activePlaying, setActivePlaying] = useState(false);
 
   // UNSEEN FIRST (user order, 29 Nov 2026): order the pool by
   // the load-time watched snapshot — every unseen Short (keeping
@@ -617,7 +632,14 @@ export function ShortsScreen({ navigation }: Props) {
   const readActiveProgress = useCallback(() => {
     const idx = activeIndexRef.current;
     const seconds = playerRefs.current.get(idx)?.getCurrentTime() ?? null;
-    const duration = itemsRef.current?.[idx]?.item.meta.durationSeconds ?? null;
+    // Catalogue #36: the app's total is the ROUNDED metadata
+    // duration. The player's own clock reports the stream's real
+    // length (54.x s for a "55 s" Short) and floors it, so a total
+    // taken from the player disagreed with the metadata by a
+    // second. Elapsed stays the player's real position; only the
+    // total is the rounded metadata value, so bar and data agree.
+    const rawDuration = itemsRef.current?.[idx]?.item.meta.durationSeconds ?? null;
+    const duration = rawDuration != null ? Math.round(rawDuration) : null;
     if (seconds != null && duration != null && duration > 0) {
       return Math.min(1, Math.max(0, seconds / duration));
     }
@@ -651,6 +673,9 @@ export function ShortsScreen({ navigation }: Props) {
     if (first && typeof first.index === 'number' && first.index !== activeIndexRef.current) {
       playerRefs.current.get(activeIndexRef.current)?.pause();
       setUserPaused(false);
+      // The new active slide has reported nothing yet (#37): its
+      // play state starts at not-playing until ITS player says so.
+      setActivePlaying(false);
       setActiveIndex(first.index);
     }
   }, []);
@@ -729,7 +754,15 @@ export function ShortsScreen({ navigation }: Props) {
                   }
                 }}
                 onPlayingChange={(playing) => {
-                  if (playing && index === activeIndexRef.current) setPlayingIndex(index);
+                  // Only the ACTIVE slide's player may drive the
+                  // overlay's state (#37): a neighbour's report —
+                  // or a recycled slide's late one — is ignored by
+                  // index, and BOTH edges are honoured, so a pause
+                  // report clears the playing state instead of the
+                  // latch claiming playing over a paused picture.
+                  if (index !== activeIndexRef.current) return;
+                  setActivePlaying(playing);
+                  if (playing) setPlayingIndex(index);
                 }}
               />
               {/* Facade until this page is REALLY playing (fault
@@ -770,7 +803,7 @@ export function ShortsScreen({ navigation }: Props) {
               <MaterialIcons name="favorite" size={92} color="rgba(255,255,255,0.95)" />
             </View>
           ) : null}
-          {isActive && !soundOn && playingIndex === index ? (
+          {isActive && !soundOn && activePlaying ? (
             // SW v109 (#34): the pill is centred at the top. At
             // top-left it sat on the embed's OWN top-left header
             // furniture (avatar/title inside the iframe) — two
@@ -847,7 +880,7 @@ export function ShortsScreen({ navigation }: Props) {
         </View>
       );
     },
-    [activeIndex, itemH, userPaused, openRoot, styles, soundOn, playingIndex, autoplayEnabled, handleStageTap, heartBurst, registerLike, shortsColW, windowWidth],
+    [activeIndex, itemH, userPaused, openRoot, styles, soundOn, playingIndex, activePlaying, autoplayEnabled, handleStageTap, heartBurst, registerLike, shortsColW, windowWidth],
   );
 
   return (

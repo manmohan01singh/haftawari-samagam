@@ -51,7 +51,11 @@ import {
   liveLineRenderFraction,
   liveLineSeekFloor,
 } from '../../features/playback/liveLineStability';
-import { persistDockPosition, usePlaybackStore } from '../../features/playback/playbackStore';
+import {
+  persistDockPosition,
+  usePlaybackStore,
+  watchRouteParamsForItem,
+} from '../../features/playback/playbackStore';
 import { planOverlayHide } from '../../features/playback/overlayAutoHide';
 import {
   armTransitionRecovery,
@@ -71,6 +75,7 @@ import { useAuth } from '../../features/auth';
 import { recordLocalWatch, updateLocalWatchProgress } from '../../features/library/localHistory';
 import { recordWatchHistory, updateWatchHistoryPosition } from '../../lib/videos';
 import { joinSession, leaveSession } from '../../features/sessions/sessionService';
+import { writeSessionProgress } from '../../features/sessions/sessionProgress';
 import {
   isSessionRosterJoined,
   markSessionRosterLeft,
@@ -2125,10 +2130,16 @@ export function PlaybackHost({
       navigationRef.current?.navigate('SessionWatch', { sessionId: item.sessionId });
       return;
     }
-    navigationRef.current?.navigate('Watch', {
-      videoRowId: item.videoRowId ?? undefined,
-      youtubeVideoId: item.youtubeVideoId ?? undefined,
-    });
+    // ONLY the param form that produced this item's key
+    // (watchRouteParamsForItem, Experiment B SW v111): passing
+    // both ids always lands WatchScreen on the youtubeVideoId
+    // key, so a docked item that was opened by catalogue row
+    // (`row:<id>` key) expanded into a DIFFERENT item key — the
+    // store treated the expand's own hand-off as a fresh open
+    // and the player remounted instead of just changing
+    // geometry. The session branch above is unaffected (its key
+    // is the session id, not a Watch param form).
+    navigationRef.current?.navigate('Watch', watchRouteParamsForItem(item));
   };
 
   // The native dock gesture (item 3a) acts through this ref. This
@@ -2564,6 +2575,33 @@ export function PlaybackHost({
     }, 5000);
     return () => clearInterval(t);
   }, [item, playing, historyPositionUserId, activePlayerTime]);
+
+  // SESSION PROGRESS WRITER (SW v111, catalogue #31): the
+  // SessionWatch surface writes a completed session's position to
+  // sessionProgress while IT is mounted — but time played solely
+  // in the DOCK after leaving the surface had no writer, so a
+  // fresh open resumed from the last surface moment instead of
+  // where a long mini stretch actually ended. While the surface
+  // is NOT the active one and a completed (non-live) YouTube
+  // session item plays here, write the same store from the same
+  // player's reported time. Live items are excluded (a live
+  // session is joined at its offset, never resumed); hosted items
+  // report no time through activePlayerTime, so their dock time
+  // remains surface-written only.
+  const sessionProgressId =
+    item?.sessionId != null && !item.sessionLive ? item.sessionId : null;
+  React.useEffect(() => {
+    if (!sessionProgressId || !item || item.kind !== 'youtube' || !playing) return;
+    if (activeSessionId === sessionProgressId) return;
+    const t = setInterval(() => {
+      const seconds = activePlayerTime();
+      if (seconds == null || seconds <= 1) return;
+      void writeSessionProgress(sessionProgressId, Math.floor(seconds)).catch(
+        () => undefined,
+      );
+    }, 5000);
+    return () => clearInterval(t);
+  }, [item, playing, sessionProgressId, activeSessionId, activePlayerTime]);
 
   // Live-edge discipline for a DOCKED session (session docking,
   // 29 Nov 2026): a session that was NOW PLAYING when it docked

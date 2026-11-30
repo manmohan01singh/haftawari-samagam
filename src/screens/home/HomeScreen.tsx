@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Pressable, SectionList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { FlatList, Pressable, ScrollView, SectionList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -55,7 +56,9 @@ import {
   uniqueTopic,
 } from '../../features/sessions/sessionService';
 import { formatStreamedAgo } from '../../features/sessions/format';
-import { deriveStatus } from '../../features/sessions/stateMachine';
+import { deriveEffectiveEndMs, deriveStatus, isJustEnded, sessionControlOf } from '../../features/sessions/stateMachine';
+import { fetchShorts, type ShortItem } from '../../features/shorts/shortsFeed';
+import { getWatchedShortsSnapshot } from '../../features/shorts/watchedShorts';
 import { serverClock } from '../../features/sessions/serverClock';
 import { layout, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import type { MainTabParamList, RootStackParamList } from '../../navigation/types';
@@ -92,6 +95,11 @@ interface HomeSessionEntry {
   videoRowId: string | null;
   youtubeVideoId: string | null;
   durationSeconds: number | null;
+  /** Catalogue #9 (SW v111): a completed entry whose effective end
+   *  was within the last 30 minutes (stateMachine.isJustEnded at
+   *  check time) — it renders in the JUST ENDED section, not buried
+   *  in COMPLETED minutes after it was live. */
+  justEnded?: boolean;
 }
 
 /**
@@ -311,6 +319,15 @@ export function HomeScreen({ navigation }: Props) {
   const [exhausted, setExhausted] = useState(false);
   const [endReached, setEndReached] = useState(false);
   const [playlistVideoId, setPlaylistVideoId] = useState<string | null>(null);
+  // Home Shorts shelf (catalogue #5, SW v111): a horizontal rail of
+  // Shorts in the All feed, fed by the SAME registry-only
+  // shortsFeed.fetchShorts pool as the Shorts tab and ordered
+  // unseen-first from the SAME watchedShorts snapshot rule
+  // ShortsScreen applies. Shorts still never appear as regular
+  // feed cards — the pager's isShortVideo filter is untouched;
+  // this rail is a separate surface, All chip only.
+  const [shortsShelf, setShortsShelf] = useState<ShortItem[]>([]);
+  const shortsShelfAskedRef = useRef(false);
   // Guest menu actions (Save / playlist) explain themselves here
   // instead of vanishing from the card menu (fault 27).
   const [authAction, setAuthAction] = useState<string | null>(null);
@@ -318,6 +335,18 @@ export function HomeScreen({ navigation }: Props) {
   const { toast, showToast } = useToast();
   const loadingRef = useRef(false);
   const pagerRef = useRef<HomeFeedPager | null>(null);
+  // Per-chip pager cache (catalogue #8, SW v111): a chip's pager —
+  // its channel cursors, scan positions and gathered-but-unemitted
+  // buffers — used to be DISCARDED on every chip switch (a fresh
+  // pager per tap), so returning to a topic chip re-ran the whole
+  // uploads scan from page 1 and the Kirtan chip took ~40 s to
+  // paint again. Pagers now live here, keyed by chip + the channel
+  // set they were built for, and startFeed reuses the live pager
+  // (its already-emitted items are the chip cache's items, painted
+  // instantly; scrolling continues its cursors where they stopped).
+  // A manual pull-to-refresh deletes the chip's pager so the
+  // refresh really does rebuild from fresh first pages.
+  const pagerCacheRef = useRef(new Map<string, HomeFeedPager>());
   // Bumped on every feed (re)start so a stale pager's late page can
   // never land on top of a newer filter/refresh.
   const generationRef = useRef(0);
@@ -649,6 +678,19 @@ export function HomeScreen({ navigation }: Props) {
         ): HomeSessionEntry => {
           const startAtMs = Date.parse(row.session.scheduled_start_at);
           const durationSeconds = row.video?.duration_seconds ?? null;
+          // Catalogue #9 (SW v111): the entry's end is the state
+          // machine's EFFECTIVE end (min(window, start+duration),
+          // hosted control shift included) — the same instant the
+          // status flipped — and a completed entry inside the
+          // 30-minute window is flagged justEnded for its section.
+          const control = sessionControlOf(row.session);
+          const endAtMs = deriveEffectiveEndMs({
+            scheduledStartAt: row.session.scheduled_start_at,
+            scheduledEndAt: row.session.scheduled_end_at,
+            durationSeconds,
+            nowMs,
+            control,
+          });
           return {
             id: row.session.id,
             status,
@@ -661,16 +703,20 @@ export function HomeScreen({ navigation }: Props) {
             channelId: row.session.channel_id ?? row.video?.channel_id ?? null,
             createdBy: row.session.created_by ?? row.video?.created_by ?? null,
             startAtMs,
-            endAtMs:
-              startAtMs +
-              (durationSeconds != null
-                ? durationSeconds * 1000
-                : row.session.scheduled_end_at
-                  ? Date.parse(row.session.scheduled_end_at) - startAtMs
-                  : 0),
+            endAtMs,
             videoRowId: row.video?.id ?? row.session.video_id ?? null,
             youtubeVideoId: row.video?.youtube_video_id ?? null,
             durationSeconds,
+            justEnded:
+              status === 'completed' &&
+              isJustEnded({
+                storedStatus: row.session.status,
+                scheduledStartAt: row.session.scheduled_start_at,
+                scheduledEndAt: row.session.scheduled_end_at,
+                durationSeconds,
+                nowMs,
+                control,
+              }),
           };
         };
         const liveEntries = withStatus
@@ -800,11 +846,29 @@ export function HomeScreen({ navigation }: Props) {
       setEndReached(false);
       setLoading(true);
     }
+    // Catalogue #8: reuse this chip's live pager when one exists.
+    // Its cursors have already emitted exactly the items the chip
+    // cache just painted — calling next() again here would REPLACE
+    // that list with the pager's NEXT batch and re-open the scan
+    // the user already waited for. With a live pager + cached items
+    // the return is instant and fetch-free; onEndReached continues
+    // the same pager when the user scrolls.
+    const pagerKey = `${selectedChip}|${channels.map((c) => c.youtubeChannelId).join(',')}`;
+    const livePager = pagerCacheRef.current.get(pagerKey);
+    if (livePager && cached) {
+      if (generationRef.current !== generation) return;
+      pagerRef.current = livePager;
+      loadingRef.current = false;
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     const resolved = resolveChipFilter(selectedChip, channels);
     const pager = createHomeFeedPager({
       channels,
       filter: resolved,
     });
+    pagerCacheRef.current.set(pagerKey, pager);
     pagerRef.current = pager;
     try {
       let first = await pager.next(PAGE_SIZE);
@@ -814,7 +878,18 @@ export function HomeScreen({ navigation }: Props) {
       // their place, so keep pulling (bounded) before settling
       // instead of flashing "No videos match" over a live hunt.
       let extraPulls = 0;
-      while (first.items.length === 0 && !first.exhausted && extraPulls < 5) {
+      // Catalogue #8: the extra pulls share a wall-clock budget —
+      // five unbounded pulls behind a sparse topic's deep scan were
+      // the other half of the ~40 s chip spinner. After ~9 s the
+      // screen settles with what it has (the pager's cursors keep
+      // their place; scrolling or re-tapping continues the hunt).
+      const huntStartMs = Date.now();
+      while (
+        first.items.length === 0 &&
+        !first.exhausted &&
+        extraPulls < 5 &&
+        Date.now() - huntStartMs < 9000
+      ) {
         extraPulls++;
         const more = await pager.next(PAGE_SIZE);
         first = { items: more.items, exhausted: more.exhausted, endOfReachable: more.endOfReachable };
@@ -855,6 +930,40 @@ export function HomeScreen({ navigation }: Props) {
     return () => clearTimeout(t);
   }, [channelsLoading, startFeed]);
 
+  // Catalogue #5: load the Shorts shelf pool ONCE per screen life
+  // (the fetch rides the shared uploads SWR cache the Shorts tab
+  // also uses — no search.list, no new quota kind). Ordering is
+  // ShortsScreen's unseen-first rule verbatim: unseen Shorts in
+  // pool order first, watched appended least-recently-watched
+  // first, judged by a snapshot taken before the fetch starts so
+  // marks made while browsing never reshuffle the rail.
+  useEffect(() => {
+    if (shortsShelfAskedRef.current) return;
+    shortsShelfAskedRef.current = true;
+    let active = true;
+    const snap = getWatchedShortsSnapshot();
+    const orderUnseenFirst = (pool: ShortItem[]): ShortItem[] => {
+      if (snap.size === 0) return pool;
+      const unseen: ShortItem[] = [];
+      const seen: ShortItem[] = [];
+      for (const it of pool) (snap.has(it.meta.youtubeVideoId) ? seen : unseen).push(it);
+      seen.sort(
+        (a, b) => (snap.get(a.meta.youtubeVideoId) ?? 0) - (snap.get(b.meta.youtubeVideoId) ?? 0),
+      );
+      return [...unseen, ...seen];
+    };
+    void fetchShorts(30, (partial) => {
+      if (active && partial.length > 0) setShortsShelf(orderUnseenFirst(partial));
+    })
+      .then((pool) => {
+        if (active && pool.length > 0) setShortsShelf(orderUnseenFirst(pool));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (!user) {
       // Reset in a timer callback (not synchronously in the effect).
@@ -883,10 +992,16 @@ export function HomeScreen({ navigation }: Props) {
         .map((c) => (c.youtubeChannelId ? uploadsPlaylistIdFor(c.youtubeChannelId) : null))
         .filter((x): x is string => !!x);
       await invalidateUploadsFirstPages(playlistIds).catch(() => undefined);
+      // Catalogue #8: a manual refresh is the ONE place the chip's
+      // cached pager (above) is dropped — otherwise the "refresh"
+      // would re-serve the pager's continuation, not fresh pages.
+      for (const key of [...pagerCacheRef.current.keys()]) {
+        if (key.startsWith(`${selectedChip}|`)) pagerCacheRef.current.delete(key);
+      }
       void refreshLive(true);
       await startFeed();
     })();
-  }, [startFeed, channels, refreshLive]);
+  }, [startFeed, channels, refreshLive, selectedChip]);
 
   // Web pull-to-refresh (gestures round): react-native-web's
   // RefreshControl is a no-op stub, so the FlatList's own
@@ -1307,7 +1422,10 @@ export function HomeScreen({ navigation }: Props) {
   // one, per the gate above).
   const sessionsSections = useMemo<
     {
-      status: HomeSessionEntry['status'];
+      // Catalogue #9 (SW v111): 'just_ended' is a section-only
+      // pseudo status (completed entries flagged justEnded) — the
+      // entry's own status stays 'completed'.
+      status: HomeSessionEntry['status'] | 'just_ended';
       title: string;
       data: { sessionId: string; card: CardVideoData }[];
     }[]
@@ -1370,6 +1488,10 @@ export function HomeScreen({ navigation }: Props) {
           ? (sessionJoinTotals.get(e.id) ?? null)
           : null;
       const streamed = formatStreamedAgo(new Date(e.endAtMs).toISOString(), serverClock.nowMs());
+      // Catalogue #9: a just-ended entry's meta line LEADS with
+      // "Just ended" — the Home Sessions strip must not read as a
+      // plain streamed count minutes after the session was live.
+      const completedLine = e.justEnded ? `Just ended · ${streamed}` : streamed;
       return {
         key: `session-completed-${e.id}`,
         title: e.title,
@@ -1377,7 +1499,7 @@ export function HomeScreen({ navigation }: Props) {
         durationSeconds: e.durationSeconds,
         broadcastState: 'none',
         channelLine: presenterLine,
-        metaLine: joined != null ? `${streamed} · ${joined} joined` : streamed,
+        metaLine: joined != null ? `${completedLine} · ${joined} joined` : completedLine,
         channelAvatarUrl: presenterAvatar,
         channelAvatarBuiltInId: presenterBuiltInId,
         youtubeVideoId: null,
@@ -1385,7 +1507,7 @@ export function HomeScreen({ navigation }: Props) {
       };
     };
     const toSection = (
-      status: HomeSessionEntry['status'],
+      status: HomeSessionEntry['status'] | 'just_ended',
       title: string,
       entries: HomeSessionEntry[],
     ) => ({
@@ -1393,10 +1515,20 @@ export function HomeScreen({ navigation }: Props) {
       title,
       data: entries.map((e) => ({ sessionId: e.id, card: buildCard(e) })),
     });
+    // Catalogue #9: just-ended completed entries get their own
+    // section (with its real count in the section header) between
+    // NOW PLAYING and UPCOMING, and leave COMPLETED — the strip no
+    // longer flips silently from "NOW PLAYING, watching" to a plain
+    // COMPLETED count. The section exists only while it has rows.
+    const justEndedEntries = allSessions.completed.filter((e) => e.justEnded);
+    const completedEntries = allSessions.completed.filter((e) => !e.justEnded);
     return [
       toSection('now_playing', 'NOW PLAYING', allSessions.live),
+      ...(justEndedEntries.length > 0
+        ? [toSection('just_ended', 'JUST ENDED', justEndedEntries)]
+        : []),
       toSection('upcoming', 'UPCOMING', allSessions.upcoming),
-      toSection('completed', 'COMPLETED', allSessions.completed),
+      toSection('completed', 'COMPLETED', completedEntries),
     ];
   }, [
     allSessions,
@@ -1417,12 +1549,14 @@ export function HomeScreen({ navigation }: Props) {
     allSessions.completed.length === 0;
 
   // The per-section empty line, shared by both Sessions lists.
-  const sessionEmptyLine = (status: HomeSessionEntry['status']): string =>
+  const sessionEmptyLine = (status: HomeSessionEntry['status'] | 'just_ended'): string =>
     status === 'now_playing'
       ? 'No samagam is playing right now.'
       : status === 'upcoming'
         ? 'No samagam is scheduled right now — new sessions appear here when they are announced.'
-        : 'No finished samagams yet.';
+        : status === 'just_ended'
+          ? 'No samagam has just ended.'
+          : 'No finished samagams yet.';
 
   // One session card, shared by the phone SectionList and the
   // wide grid below — the wrappers differ, the card never does.
@@ -1454,9 +1588,9 @@ export function HomeScreen({ navigation }: Props) {
   // maxWidth percentages, never bare flex:1). Phone (1 column)
   // keeps the SectionList exactly as before.
   type SessionRow =
-    | { kind: 'header'; key: string; status: HomeSessionEntry['status']; title: string; count: number }
+    | { kind: 'header'; key: string; status: HomeSessionEntry['status'] | 'just_ended'; title: string; count: number }
     | { kind: 'cards'; key: string; cards: { sessionId: string; card: CardVideoData }[] }
-    | { kind: 'empty'; key: string; status: HomeSessionEntry['status'] };
+    | { kind: 'empty'; key: string; status: HomeSessionEntry['status'] | 'just_ended' };
   const sessionRows = useMemo<SessionRow[]>(() => {
     if (columns <= 1) return [];
     const rows: SessionRow[] = [];
@@ -1483,6 +1617,42 @@ export function HomeScreen({ navigation }: Props) {
     }
     return rows;
   }, [sessionsSections, columns]);
+
+  // Catalogue #11 (SW v111): returning from SessionWatch left the
+  // Home Sessions list scrolled mid-section with the UPCOMING
+  // heading sliced in half — the stored offset survived, but the
+  // layout above it did not (the live section mounts/unmounts as
+  // sessions flip, shifting every section boundary). On focus
+  // return, once layout has had a moment to settle, the Sessions
+  // list is re-anchored to its top — a clean section boundary —
+  // instead of restoring an offset that no longer aligns. Phone
+  // behaviour is the same clean landing; the feed list is untouched.
+  const sessionsSectionListRef = useRef<SectionList<{ sessionId: string; card: CardVideoData }, (typeof sessionsSections)[number]> | null>(null);
+  const sessionsGridListRef = useRef<FlatList<SessionRow> | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      if (selectedChip !== SESSIONS_CHIP) return;
+      const t = setTimeout(() => {
+        try {
+          sessionsSectionListRef.current?.scrollToLocation({
+            sectionIndex: 0,
+            itemIndex: 0,
+            viewOffset: 0,
+            animated: false,
+          });
+        } catch {
+          // An empty first section can refuse the location; the
+          // onScrollToIndexFailed handler below covers that path.
+        }
+        try {
+          sessionsGridListRef.current?.scrollToOffset({ offset: 0, animated: false });
+        } catch {
+          // Grid not mounted (phone layout) — nothing to anchor.
+        }
+      }, 350);
+      return () => clearTimeout(t);
+    }, [selectedChip]),
+  );
 
   // Mirror of savedIds for the stable toggle handler below.
   const savedIdsRef = useRef(savedIds);
@@ -1569,6 +1739,11 @@ export function HomeScreen({ navigation }: Props) {
   // used to ride in this strip moved up under the header in Phase 11
   // (the YouTube pattern the user asked for); there is ONE filter row
   // now, not two.
+  // Catalogue #9: the most recent just-ended session (if any) for
+  // the Sessions entry strip — minutes after a session ends, the
+  // strip says JUST ENDED instead of falling back to a plain line.
+  const justEndedSession = allSessions.completed.find((e) => e.justEnded) ?? null;
+
   const feedStrip = useMemo(
     () => (
       <Pressable
@@ -1576,17 +1751,21 @@ export function HomeScreen({ navigation }: Props) {
         onPress={() =>
           liveSession
             ? navigation.navigate('SessionWatch', { sessionId: liveSession.id })
-            : upcomingSession
-              ? navigation.navigate('SessionWatch', { sessionId: upcomingSession.id })
-              : navigation.navigate('Sessions')
+            : justEndedSession
+              ? navigation.navigate('SessionWatch', { sessionId: justEndedSession.id })
+              : upcomingSession
+                ? navigation.navigate('SessionWatch', { sessionId: upcomingSession.id })
+                : navigation.navigate('Sessions')
         }
         accessibilityRole="button"
         accessibilityLabel={
           liveSession
             ? `Now playing: ${liveSession.title}`
-            : upcomingSession
-              ? `Upcoming Samagam: ${upcomingSession.title}`
-              : 'Samagam Sessions'
+            : justEndedSession
+              ? `Just ended: ${justEndedSession.title}`
+              : upcomingSession
+                ? `Upcoming Samagam: ${upcomingSession.title}`
+                : 'Samagam Sessions'
         }
       >
         <MaterialIcons name="groups" size={24} color={colors.text} />
@@ -1595,16 +1774,61 @@ export function HomeScreen({ navigation }: Props) {
           <Text style={styles.sessionsSub} numberOfLines={1}>
             {liveSession
               ? `NOW PLAYING · ${liveSession.title}`
-              : upcomingSession
-                ? `UPCOMING · ${formatSessionStart(upcomingSession.startAtMs)} · ${upcomingSession.title}`
-                : 'Watch together at the scheduled time'}
+              : justEndedSession
+                ? `JUST ENDED · ${justEndedSession.title}`
+                : upcomingSession
+                  ? `UPCOMING · ${formatSessionStart(upcomingSession.startAtMs)} · ${upcomingSession.title}`
+                  : 'Watch together at the scheduled time'}
           </Text>
         </View>
         <MaterialIcons name="chevron-right" size={24} color={colors.textSecondary} />
       </Pressable>
     ),
-    [navigation, liveSession, upcomingSession, colors, styles],
+    [navigation, liveSession, justEndedSession, upcomingSession, colors, styles],
   );
+
+  // Catalogue #5: the Shorts shelf row — YouTube's Home Shorts
+  // shelf pattern: a titled horizontal rail of vertical thumbnails.
+  // The tab route takes no "open at this short" param (MainTabParamList
+  // Shorts: undefined), so a tap opens the Shorts tab, whose own
+  // unseen-first ordering starts on an unseen Short.
+  const shortsShelfElement = useMemo(() => {
+    if (selectedChip !== ALL_CHIP || shortsShelf.length === 0) return null;
+    return (
+      <View style={styles.shortsShelf}>
+        <Text style={styles.shortsShelfTitle}>Shorts</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.shortsShelfRow}>
+          {shortsShelf.map((short) => (
+            <Pressable
+              key={short.meta.youtubeVideoId}
+              style={({ pressed }) => [styles.shortsShelfItem, pressed && styles.pressed]}
+              onPress={() => navigation.navigate('Shorts')}
+              accessibilityRole="button"
+              accessibilityLabel={short.meta.title}
+            >
+              {short.meta.thumbnailUrl ? (
+                <Image
+                  source={{ uri: short.meta.thumbnailUrl }}
+                  style={styles.shortsShelfThumb}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                  recyclingKey={short.meta.youtubeVideoId}
+                />
+              ) : (
+                <View style={[styles.shortsShelfThumb, styles.shortsShelfThumbEmpty]} />
+              )}
+              <Text style={styles.shortsShelfItemTitle} numberOfLines={2}>
+                {short.meta.title}
+              </Text>
+              <Text style={styles.shortsShelfChannel} numberOfLines={1}>
+                {short.channelTitle}
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      </View>
+    );
+  }, [selectedChip, shortsShelf, navigation, styles]);
 
   const renderItem = useCallback(
     ({ item, index }: { item: HomeFeedItem; index: number }) => {
@@ -1664,6 +1888,10 @@ export function HomeScreen({ navigation }: Props) {
               onAuthNeededItem={handleAuthNeeded}
             />
           {index === stripAfter ? feedStrip : null}
+          {/* Catalogue #5: the Shorts shelf sits after the first
+              few feed items (after the 3rd card, or the last card
+              of a shorter feed) in the single-column feed. */}
+          {index === Math.min(2, feedItems.length - 1) ? shortsShelfElement : null}
         </>
       );
     },
@@ -1680,6 +1908,7 @@ export function HomeScreen({ navigation }: Props) {
       handleOpenPlaylistItem,
       feedItems.length,
       feedStrip,
+      shortsShelfElement,
       columns,
       styles,
     ],
@@ -1731,9 +1960,15 @@ export function HomeScreen({ navigation }: Props) {
           {/* In grid mode the Sessions strip lives here
               (in 1-column mode it sits after the 2nd card). */}
           {columns > 1 ? feedStrip : null}
+          {/* Catalogue #5 (grid mode): a full-width shelf cannot
+              live inside a numColumns cell, so on wide screens the
+              Shorts shelf rides at the top of the grid header
+              instead of after the 3rd card — same rail, same
+              All-only rule. */}
+          {columns > 1 ? shortsShelfElement : null}
         </View>
       ) : undefined,
-    [sessionCardsData, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, navigation, presenceKeyHint, wideCards, styles],
+    [sessionCardsData, upcomingCardData, upcomingSession, selectedChip, columns, feedStrip, shortsShelfElement, navigation, presenceKeyHint, wideCards, styles],
   );
 
   const initial = profile?.display_name?.charAt(0)?.toUpperCase() ?? user?.email?.charAt(0)?.toUpperCase() ?? null;
@@ -1772,7 +2007,7 @@ export function HomeScreen({ navigation }: Props) {
         sessionsEmpty ? (
           <EmptyState
             title="No samagam sessions yet"
-            message="Samagam Sessions are scheduled group playbacks — when one is announced it will appear here, play live for everyone together, and stay listed after it finishes."
+            message="Samagam Sessions are live samagam broadcasts for the whole sangat — when one is announced it will appear here, play live for everyone together at the scheduled time (a pre-recorded kirtan samagam played live at that time, or a live channel stream), and stay listed after it finishes."
           />
         ) : columns > 1 ? (
           // Wide grid (SW v109, #10): sections flattened into
@@ -1780,6 +2015,7 @@ export function HomeScreen({ navigation }: Props) {
           // cards sit in the feed grid's cells, so a TV shows a
           // real grid of sessions instead of one giant card.
           <FlatList
+            ref={sessionsGridListRef}
             key={`sessions-grid-${columns}`}
             data={sessionRows}
             keyExtractor={(row) => row.key}
@@ -1790,7 +2026,7 @@ export function HomeScreen({ navigation }: Props) {
                     <Text
                       style={[
                         styles.sectionTitle,
-                        row.status === 'now_playing' && styles.sectionTitlePlaying,
+                        (row.status === 'now_playing' || row.status === 'just_ended') && styles.sectionTitlePlaying,
                       ]}
                     >
                       {row.title}
@@ -1829,6 +2065,17 @@ export function HomeScreen({ navigation }: Props) {
           />
         ) : (
           <SectionList
+            ref={sessionsSectionListRef}
+            onScrollToIndexFailed={() => {
+              // Catalogue #11 fallback: if the anchored location
+              // cannot be measured (empty first section), land on
+              // offset 0 — still a clean top, never mid-heading.
+              try {
+                sessionsSectionListRef.current?.getScrollResponder()?.scrollTo({ y: 0, animated: false });
+              } catch {
+                // No responder yet — the list is at its top anyway.
+              }
+            }}
             sections={sessionsSections}
             keyExtractor={(item) => item.card.key}
             renderItem={({ item }) => (
@@ -1841,7 +2088,7 @@ export function HomeScreen({ navigation }: Props) {
                 <Text
                   style={[
                     styles.sectionTitle,
-                    section.status === 'now_playing' && styles.sectionTitlePlaying,
+                    (section.status === 'now_playing' || section.status === 'just_ended') && styles.sectionTitlePlaying,
                   ]}
                 >
                   {section.title}
@@ -2006,6 +2253,27 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingVertical: spacing.md,
   },
   sessionsRowPressed: { backgroundColor: colors.surfaceVariant },
+  // Shorts shelf (catalogue #5): a distinct rail section — vertical
+  // 9:16 thumbnails in a horizontal scroll, YouTube's Home shelf
+  // shape, clearly separate from the 16:9 feed cards around it.
+  shortsShelf: { paddingTop: spacing.md, paddingBottom: spacing.sm },
+  shortsShelfTitle: {
+    ...typography.sectionTitle,
+    color: colors.text,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm,
+  },
+  shortsShelfRow: { paddingHorizontal: spacing.lg, gap: spacing.sm },
+  shortsShelfItem: { width: 108 },
+  shortsShelfThumb: {
+    width: 108,
+    height: 192,
+    borderRadius: radii.badge + 6,
+    backgroundColor: colors.surfaceVariant,
+  },
+  shortsShelfThumbEmpty: { backgroundColor: colors.surfaceVariant },
+  shortsShelfItemTitle: { ...typography.metadata, color: colors.text, marginTop: spacing.xs },
+  shortsShelfChannel: { ...typography.metadata, color: colors.textSecondary },
   sessionsLines: { flex: 1 },
   sessionsTitle: { ...typography.channelName, fontWeight: '600', color: colors.text },
   sessionsSub: { ...typography.metadata, color: colors.textSecondary, marginTop: 1 },

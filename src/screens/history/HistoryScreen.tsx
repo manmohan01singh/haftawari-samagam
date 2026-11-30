@@ -23,6 +23,11 @@ import {
 } from '../../features/library/localHistory';
 import type { HistoryItem } from '../../features/library/types';
 import type { LibraryRootStackParamList } from '../../features/library/screenTypes';
+import {
+  playbackItemMatchesVideo,
+  usePlaybackStore,
+  watchRouteParamsForItem,
+} from '../../features/playback/playbackStore';
 import { goBackOrTab } from '../../navigation/safeBack';
 import { StackHeader } from '../../components/layout/StackHeader';
 import { StackTabBar } from '../../components/layout/StackTabBar';
@@ -229,6 +234,54 @@ export function HistoryScreen({ navigation }: Props) {
     }, [user, history.loading, mergeLocalIntoAccount]),
   );
 
+  // ── Open a history row (Experiment B, SW v111) ─────────────────
+  // Tapping the row for the video that is CURRENTLY DOCKED used to
+  // kill the mini and do a fresh Watch load. The divergence: this
+  // screen's rows navigate by videoRowId alone, so WatchScreen
+  // froze its playerKey as `row:<id>` — while the docked item may
+  // have been opened by youtubeVideoId (Home / Search / the dock's
+  // own expand) and carry that as its key. playbackStore.open()
+  // already treats a same-key open out of mini as an expand, but
+  // the keys never matched, so it saw a new item and the host
+  // remounted. When the tapped video IS the live store item
+  // (matched on either real id — playbackItemMatchesVideo), this
+  // is an expand, not an open: expand() the dock and navigate with
+  // ONLY the param form that produced the docked item's key
+  // (watchRouteParamsForItem), so WatchScreen re-derives exactly
+  // that key and its focus hand-off lands as the same-item expand
+  // the store already implements. A docked SESSION item returns
+  // to its SessionWatch surface, exactly as the dock's own expand
+  // does. Anything else keeps the plain fresh-open navigation.
+  const openHistoryVideo = useCallback(
+    (target: { videoRowId?: string | null; youtubeVideoId?: string | null }) => {
+      const st = usePlaybackStore.getState();
+      const docked = st.item;
+      if (
+        docked &&
+        st.mode !== 'closed' &&
+        playbackItemMatchesVideo(
+          docked,
+          target.videoRowId ?? null,
+          target.youtubeVideoId ?? null,
+        )
+      ) {
+        st.expand();
+        if (docked.sessionId) {
+          navigation.navigate('SessionWatch', { sessionId: docked.sessionId });
+        } else {
+          navigation.navigate('Watch', watchRouteParamsForItem(docked));
+        }
+        return;
+      }
+      if (target.videoRowId) {
+        navigation.navigate('Watch', { videoRowId: target.videoRowId });
+      } else if (target.youtubeVideoId) {
+        navigation.navigate('Watch', { youtubeVideoId: target.youtubeVideoId });
+      }
+    },
+    [navigation],
+  );
+
   const renderItem = useCallback(
     ({ item }: { item: HistoryItem }) => (
       <SwipeableRow onRemove={() => removeOne(item)} removeLabel="Remove">
@@ -242,14 +295,19 @@ export function HistoryScreen({ navigation }: Props) {
           channelLine={item.entry.channel_title ?? undefined}
           metaLine={`Watched ${formatDateLine(item.entry.watched_at)}`}
           resumePositionSeconds={item.entry.last_position_seconds}
-          onPress={(video) => navigation.navigate('Watch', { videoRowId: video.id })}
+          onPress={(video) =>
+            openHistoryVideo({
+              videoRowId: video.id,
+              youtubeVideoId: video.youtube_video_id,
+            })
+          }
           actionIcon="close"
           actionLabel="Remove from history"
           onAction={() => removeOne(item)}
         />
       </SwipeableRow>
     ),
-    [navigation, removeOne],
+    [openHistoryVideo, removeOne],
   );
 
   const keyExtractor = useCallback(
@@ -280,12 +338,10 @@ export function HistoryScreen({ navigation }: Props) {
         <Pressable
           style={styles.localRow}
           onPress={() =>
-            navigation.navigate(
-              'Watch',
-              item.videoRowId
-                ? { videoRowId: item.videoRowId }
-                : { youtubeVideoId: item.youtubeVideoId },
-            )
+            openHistoryVideo({
+              videoRowId: item.videoRowId,
+              youtubeVideoId: item.youtubeVideoId,
+            })
           }
           accessibilityRole="button"
           accessibilityLabel={item.title}
@@ -344,7 +400,7 @@ export function HistoryScreen({ navigation }: Props) {
       </SwipeableRow>
       );
     },
-    [navigation, removeLocal, colors, styles, thumbAspect],
+    [openHistoryVideo, removeLocal, colors, styles, thumbAspect],
   );
 
   /** The "On this device" heading as a list row (title + Clear +

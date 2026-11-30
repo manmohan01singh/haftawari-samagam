@@ -94,6 +94,11 @@ import {
   isControlPaused,
   sessionControlOf,
 } from '../../features/sessions/stateMachine';
+import {
+  isResumableSessionPosition,
+  readSessionProgress,
+  writeSessionProgress,
+} from '../../features/sessions/sessionProgress';
 import { usePlaybackStore, type PlaybackItem } from '../../features/playback/playbackStore';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import {
@@ -538,6 +543,16 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     const live = status === 'now_playing';
     const done = status === 'completed';
     if (!live && !done) return;
+    // Catalogue #31: a COMPLETED session leaving for the dock
+    // freezes the position its player actually reported into the
+    // resume store, so a later FRESH open (after the dock has
+    // been closed) can resume where this viewing stopped instead
+    // of restarting at 0:01. Live sessions never write — they
+    // rejoin at the derived live offset, never at a stored place.
+    if (done) {
+      const seconds = playerTimeRef.current;
+      if (seconds != null) void writeSessionProgress(sessionId, seconds);
+    }
     // Watching is never gated on sign-in (standing rule, user
     // 30 Nov 2026): a hosted session docks as a HOSTED item for
     // guests and members alike. (The pre-rule guest YouTube-copy
@@ -705,13 +720,57 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     };
   }, [itemKey, isHosted]);
 
+  // Catalogue #31: the stored resume position for a COMPLETED
+  // session (features/sessions/sessionProgress.ts), read once the
+  // session's status is known. The record is keyed by sessionId
+  // in state too, so a read that lands after the viewer has moved
+  // to another session can never leak into that session's open.
+  // `seconds: null` means the read finished and there is no
+  // resumable record — the open then starts at 0, as before.
+  const [resumeState, setResumeState] = useState<{
+    sessionId: string;
+    seconds: number | null;
+  } | null>(null);
+  useEffect(() => {
+    if (status !== 'completed') return;
+    let active = true;
+    void readSessionProgress(sessionId).then((progress) => {
+      if (active) setResumeState({ sessionId, seconds: progress?.seconds ?? null });
+    });
+    return () => {
+      active = false;
+    };
+  }, [status, sessionId]);
+
+  // Catalogue #31: while a COMPLETED session plays on this
+  // surface, persist the bridge-reported position every 5 s and
+  // once more as the surface goes away (the effect cleanup —
+  // dockSession writes the same value on its own way out). The
+  // bridge subscriptions above keep playerTimeRef current for
+  // both sources. A LIVE session writes nothing: its place is
+  // the schedule's, not the viewer's.
+  useEffect(() => {
+    if (status !== 'completed') return;
+    const write = () => {
+      const seconds = playerTimeRef.current;
+      if (seconds != null) void writeSessionProgress(sessionId, seconds);
+    };
+    const t = setInterval(write, 5_000);
+    return () => {
+      write();
+      clearInterval(t);
+    };
+  }, [status, sessionId]);
+
   // Surface open: hand the session to the host in full mode. The
   // gate is exactly where the in-screen player's mount used to be:
   // NOW PLAYING waits for joinReady so the frozen start offset is
-  // the true live offset; COMPLETED opens at once, from 0, with the
-  // default controls. While the store already holds THIS session's
-  // item the effect is a no-op — returning from the dock
-  // re-attaches to the warm instance, no open and no remount.
+  // the true live offset; COMPLETED opens at once with the default
+  // controls, from its stored resume position when one honestly
+  // exists (catalogue #31, below). While the store already holds
+  // THIS session's item the effect is a no-op — returning from
+  // the dock re-attaches to the warm instance, no open and no
+  // remount.
   useEffect(() => {
     if (!session || !video || !itemKey) return;
     if (status !== 'now_playing' && status !== 'completed') return;
@@ -721,7 +780,27 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       if (st.mode === 'mini') st.expand();
       return;
     }
+    // Catalogue #31: a FRESH open of a completed session waits
+    // for the resume read above before opening. Opening first at
+    // 0 and patching the position in afterwards would need an
+    // epoch remount — startSeconds is mount-frozen — which is
+    // exactly the restart this fix exists to avoid; the read is
+    // one AsyncStorage lookup, and the already-held return above
+    // means dock returns never wait for it.
+    if (status === 'completed' && resumeState?.sessionId !== sessionId) return;
     const live = status === 'now_playing';
+    // Catalogue #31: the resume rides the SAME mount-frozen
+    // startSeconds the live offset uses, so the player starts at
+    // the stored place with no post-mount seek and no epoch bump.
+    // The gate is honest: only a position meaningfully inside
+    // the recording resumes; anything else opens at 0. Live
+    // sessions never reach this value — theirs is the live
+    // offset, full stop.
+    const resumeSeconds =
+      status === 'completed' &&
+      isResumableSessionPosition(resumeState?.seconds, durationSeconds)
+        ? (resumeState?.seconds as number)
+        : 0;
     st.open({
       key: itemKey,
       kind: isHosted ? 'hosted' : 'youtube',
@@ -740,13 +819,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       sessionStartedAt: session.scheduled_start_at,
       sessionDurationSeconds: durationSeconds,
       sessionLive: live,
-      startSeconds: live ? offsetRef.current : 0,
+      startSeconds: live ? offsetRef.current : resumeSeconds,
       hideControls: live,
       playerEpoch: 0,
       hostedLiveEdgeSeconds: live ? offsetRef.current : null,
       hostedSessionPaused: live ? sessionPaused : false,
     });
-  }, [session, video, itemKey, isHosted, status, joinReady, sessionId, officialChannel, presenterIsAdmin, durationSeconds, sessionPaused]);
+  }, [session, video, itemKey, isHosted, status, joinReady, sessionId, officialChannel, presenterIsAdmin, durationSeconds, sessionPaused, resumeState]);
 
   // Live → completed while watching: the presentation flips with
   // the Samagam (chromeless live → replay with controls, from 0).

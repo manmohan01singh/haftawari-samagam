@@ -336,6 +336,27 @@ const MIN_BATCH_BEFORE_RETURN = 8;
 /** Round cap per call once anything is collected (same fix). */
 const MAX_ROUNDS_PER_CALL = 6;
 /**
+ * First-call round cap (catalogue #8, SW v111): the caps above only
+ * bite once SOMETHING is collected — a sparse topic whose channels
+ * keep finding a match every few rounds (so `progressed` stayed
+ * true) hunted round after round inside the FIRST call, and the
+ * Kirtan chip sat on a spinner for ~40 s before any card painted.
+ * The first call now returns after at most 3 rounds with whatever
+ * it holds (possibly nothing); HomeScreen's bounded extra pulls and
+ * ordinary scrolling continue the same cursors deeper. First paint
+ * is a few seconds, never a full hunt.
+ */
+const FIRST_CALL_MAX_ROUNDS = 3;
+/**
+ * Per-round fill deadline (catalogue #8, SW v111): was 5 s — with
+ * several rounds per call the deadlines alone stacked to tens of
+ * seconds behind one slow channel. 2.5 s still gives a warm-cache
+ * round ample time (cached pages answer in well under a second);
+ * fills that miss it keep running and join the next round/call
+ * exactly as before.
+ */
+const ROUND_FILL_DEADLINE_MS = 2500;
+/**
  * Per-call TOTAL page cap across all channels (same fix, measured
  * round 2): without it, a sparse topic's later rounds re-scanned
  * every channel's full budget again and again — one Sakhi batch
@@ -748,7 +769,7 @@ export function createHomeFeedPager({ channels, filter }: HomeFeedPagerOptions):
       // next round; the channel is not marked failed for being slow.
       await Promise.race([
         Promise.all(cursors.map((c) => fillBuffer(c))),
-        new Promise((resolve) => setTimeout(resolve, 5000)),
+        new Promise((resolve) => setTimeout(resolve, ROUND_FILL_DEADLINE_MS)),
       ]);
       for (const cursor of cursors) {
         if (collected.length >= count) break;
@@ -777,6 +798,11 @@ export function createHomeFeedPager({ channels, filter }: HomeFeedPagerOptions):
       // first screen instead of landing in the second batch.
       if (isFirstCall && collected.length >= 4) break;
       if (isFirstCall && collected.length > 0 && (rounds >= 2 || collected.some((i) => feedItemIsLive(i)))) break;
+      // Catalogue #8: the first call's hunt is capped even when it
+      // is still empty-handed or dribbling in one match per round —
+      // returning (even empty-handed, not exhausted) lets the
+      // screen paint and lets the next pull continue the cursors.
+      if (isFirstCall && rounds >= FIRST_CALL_MAX_ROUNDS) break;
       if (collected.length > 0 && rounds >= MAX_ROUNDS_PER_CALL) break;
     }
     const catalogueDrained = catalogueEmitted >= catalogueRows.length;

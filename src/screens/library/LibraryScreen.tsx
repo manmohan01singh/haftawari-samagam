@@ -39,8 +39,13 @@ import {
   removeHistoryEntry,
   SAVED_FETCH_LIMIT,
 } from '../../features/library/libraryService';
-import { resumeRatio } from '../../features/library/format';
-import type { HistoryItem, LikedItem, PlaylistSummary } from '../../features/library/types';
+import { formatClock, resumeRatio } from '../../features/library/format';
+import type {
+  ContinueWatchingItem,
+  HistoryItem,
+  LikedItem,
+  PlaylistSummary,
+} from '../../features/library/types';
 import type { LibraryRootStackParamList } from '../../features/library/screenTypes';
 import { CreatePlaylistSheet } from '../../features/library/components/CreatePlaylistSheet';
 import { ConfirmModal } from '../../features/library/components/ConfirmModal';
@@ -65,6 +70,26 @@ type Props = CompositeScreenProps<
  *  ~690px shelf cards. Capped at 300px; phone values (36% of
  *  <=480 ≈ <=173) never reach the cap. */
 const HISTORY_CARD_WIDTH = Math.min(300, Math.round(Dimensions.get('window').width * 0.36));
+
+/** Continue Watching rail cap (SW v111, catalogue #53). */
+const CONTINUE_WATCHING_LIMIT = 15;
+
+/**
+ * Continue Watching qualification (SW v111, catalogue #53): the
+ * recorded position must be meaningfully inside the recording —
+ * more than 10 s in (a stray open is not "in progress"), and, when
+ * the real duration is known, at least 15 s short of the end (a
+ * recording watched to its credits is finished, not resumable).
+ * With no known duration the position alone decides, exactly as
+ * History's "Left at" line already renders without a duration.
+ */
+function isContinueWatching(positionSeconds: number, durationSeconds: number | null): boolean {
+  if (!positionSeconds || positionSeconds <= 10) return false;
+  if (durationSeconds != null && durationSeconds > 0 && positionSeconds >= durationSeconds - 15) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * "You" / Library page (reference §4): Accounts pill header, profile
@@ -281,6 +306,47 @@ export function LibraryScreen({ navigation }: Props) {
   // 29 Nov 2026). Playlists have no fetch cap — their count is exact.
   const cappedCount = (n: number, cap: number) => (n >= cap ? `${cap}+` : `${n}`);
   const historyShelf = history.data.slice(0, 10);
+  // Continue Watching rail (SW v111, catalogue #53): in-progress
+  // entries only, most-recent first — both sources are already
+  // ordered newest-first (account fetch orders by watched_at;
+  // the local store sorts by watchedAt), so filtering preserves
+  // the order. Signed-in reads the ACCOUNT rows (their position
+  // comes from fetchHistory's `select('*')`, which includes
+  // last_position_seconds — the column the SW v109 position
+  // writer updates); guests read the device-local entries. The
+  // rail hides entirely when nothing qualifies — no empty
+  // section, no fabricated rows.
+  const continueItems: ContinueWatchingItem[] = user
+    ? history.data
+        .filter((item) =>
+          isContinueWatching(item.entry.last_position_seconds, item.video.duration_seconds),
+        )
+        .slice(0, CONTINUE_WATCHING_LIMIT)
+        .map((item) => ({
+          key: `account-${item.entry.video_id}`,
+          title: item.video.title,
+          thumbnailUrl: listThumbnailUrl(item.video.youtube_video_id, item.video.thumbnail_url),
+          channelTitle: item.entry.channel_title ?? null,
+          positionSeconds: item.entry.last_position_seconds,
+          durationSeconds: item.video.duration_seconds,
+          videoRowId: item.video.id,
+          youtubeVideoId: item.video.youtube_video_id,
+        }))
+    : local.entries
+        .filter((entry) =>
+          isContinueWatching(entry.lastPositionSeconds ?? 0, entry.durationSeconds),
+        )
+        .slice(0, CONTINUE_WATCHING_LIMIT)
+        .map((entry) => ({
+          key: `device-${entry.youtubeVideoId}`,
+          title: entry.title,
+          thumbnailUrl: entry.thumbnailUrl,
+          channelTitle: entry.channelTitle ?? null,
+          positionSeconds: entry.lastPositionSeconds ?? 0,
+          durationSeconds: entry.durationSeconds,
+          videoRowId: entry.videoRowId,
+          youtubeVideoId: entry.youtubeVideoId,
+        }));
   const savedPreview = saved.data.slice(0, 4);
   const playlistPreview = summaries.data.slice(0, 4);
 
@@ -484,6 +550,78 @@ export function LibraryScreen({ navigation }: Props) {
               <Text style={styles.errorBannerAction}>Retry</Text>
             </Pressable>
           </View>
+        ) : null}
+
+        {/* Continue Watching rail (SW v111, catalogue #53):
+            in-progress recordings only — tapping a card opens
+            the recording the same way History cards do, and the
+            Watch resume path picks up the stored position.
+            Rendered only when at least one entry qualifies. */}
+        {continueItems.length > 0 ? (
+          <>
+            <View style={styles.sectionHeadingRow}>
+              <Text style={styles.sectionHeading}>Continue Watching</Text>
+            </View>
+            <FlatList
+              horizontal
+              data={continueItems}
+              keyExtractor={(item) => item.key}
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.historyContent}
+              {...H_LIST_PERF}
+              renderItem={({ item }) => {
+                const ratio = resumeRatio(item.positionSeconds, item.durationSeconds);
+                return (
+                  <View style={styles.historyCard}>
+                    <Pressable
+                      onPress={() =>
+                        navigation.navigate(
+                          'Watch',
+                          item.videoRowId
+                            ? { videoRowId: item.videoRowId }
+                            : { youtubeVideoId: item.youtubeVideoId ?? undefined },
+                        )
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel={item.title}
+                    >
+                      <View style={styles.historyThumbWrap} onLayout={historyAspect.onLayout}>
+                        {item.thumbnailUrl ? (
+                          <Image
+                            source={{ uri: item.thumbnailUrl }}
+                            style={[styles.historyThumb, historyAspect.heightStyle]}
+                            contentFit="cover"
+                            cachePolicy="memory-disk"
+                            recyclingKey={item.key}
+                          />
+                        ) : (
+                          <View style={[styles.historyThumb, styles.thumbEmpty, historyAspect.heightStyle]} />
+                        )}
+                        {ratio != null ? (
+                          <View style={styles.progressTrack}>
+                            <View style={[styles.progressFill, { width: `${Math.round(ratio * 100)}%` }]} />
+                          </View>
+                        ) : null}
+                      </View>
+                    </Pressable>
+                    <Text style={styles.historyTitle} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+                    {item.channelTitle ? (
+                      <Text style={styles.historyChannel} numberOfLines={1}>
+                        {item.channelTitle}
+                      </Text>
+                    ) : null}
+                    {/* Same wording HistoryScreen uses for the
+                        same stored position (SW v109, #53). */}
+                    <Text style={styles.historyChannel} numberOfLines={1}>
+                      Left at {formatClock(item.positionSeconds)}
+                    </Text>
+                  </View>
+                );
+              }}
+            />
+          </>
         ) : null}
 
         {/* History shelf */}

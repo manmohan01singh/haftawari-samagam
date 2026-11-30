@@ -65,7 +65,7 @@ export const GridCard = memo(function GridCard({ data, onPress, menuActions }: G
             <Pressable
               onPress={() => setMenuOpen(true)}
               accessibilityRole="button"
-              accessibilityLabel="Video options"
+              accessibilityLabel={`Video options for ${data.title.length > 60 ? `${data.title.slice(0, 57)}…` : data.title}`}
               style={styles.moreButton}
             >
               <MaterialIcons name="more-vert" size={18} color={colors.text} />

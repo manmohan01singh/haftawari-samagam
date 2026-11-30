@@ -42,7 +42,23 @@ export function SearchScreen({ navigation, route }: Props) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
   const [query, setQuery] = useState('');
-  const [historyEntries, setHistoryEntries] = useState<SearchHistoryEntry[]>([]);
+  // History state is KEYED by the identity it was loaded for
+  // (catalogue #51): the recents on screen must belong strictly to
+  // the current identity. Unkeyed state kept the previous
+  // identity's entries rendered after an account switch (or a
+  // sign-out to guest) until the async reload landed — one
+  // person's searches visibly sitting in another's list. Keyed
+  // like the suggestions state below, a stale list can never
+  // render for the wrong identity: it reads as empty instead.
+  const [histState, setHistState] = useState<{ uid: string | null; entries: SearchHistoryEntry[] }>({
+    uid: null,
+    entries: [],
+  });
+  const historyEntries = histState.uid === userId ? histState.entries : [];
+  const setHistoryEntries = useCallback(
+    (entries: SearchHistoryEntry[]) => setHistState({ uid: userId, entries }),
+    [userId],
+  );
   const history = historyEntries.map((e) => e.text);
   const [catalogue, setCatalogue] = useState<Video[]>([]);
   // Suggestions are stored keyed by the exact query they answer, so a
@@ -93,7 +109,7 @@ export function SearchScreen({ navigation, route }: Props) {
     return () => {
       active = false;
     };
-  }, [userId]);
+  }, [userId, setHistoryEntries]);
 
   // Debounced suggestions while typing; stale responses are dropped
   // by sequence number so a slow earlier reply can never overwrite a
@@ -121,7 +137,7 @@ export function SearchScreen({ navigation, route }: Props) {
       void addSearchHistory(q, userId).then(() => listSearchHistoryEntries(userId)).then(setHistoryEntries).catch(() => undefined);
       navigation.navigate('SearchResults', { query: q });
     },
-    [navigation, query, userId],
+    [navigation, query, userId, setHistoryEntries],
   );
 
   const onRemoveHistory = useCallback(
@@ -129,7 +145,7 @@ export function SearchScreen({ navigation, route }: Props) {
       setLastRemoved(entry);
       void removeSearchHistory(entry, userId).then(() => listSearchHistoryEntries(userId)).then(setHistoryEntries).catch(() => undefined);
     },
-    [userId],
+    [userId, setHistoryEntries],
   );
 
   // Clear-all is destructive: it goes through the shared ConfirmModal
@@ -140,14 +156,14 @@ export function SearchScreen({ navigation, route }: Props) {
     const entry = lastRemoved;
     setLastRemoved(null);
     void addSearchHistory(entry, userId).then(() => listSearchHistoryEntries(userId)).then(setHistoryEntries).catch(() => undefined);
-  }, [lastRemoved, userId]);
+  }, [lastRemoved, userId, setHistoryEntries]);
 
   const onClearHistory = useCallback(() => {
     setConfirmClear(false);
     void clearSearchHistory(userId)
       .then(() => setHistoryEntries([]))
       .catch(() => undefined);
-  }, [userId]);
+  }, [userId, setHistoryEntries]);
 
   const onClearQuery = useCallback(() => {
     setQuery('');

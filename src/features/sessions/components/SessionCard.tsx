@@ -7,7 +7,8 @@ import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColo
 import { useAspectHeight } from '../../../lib/useAspectHeight';
 import type { SessionStatus } from '../../../types/database';
 import { useWatchingCount } from '../../presence/useWatchingCount';
-import { formatCountdown, formatSessionDateTime, formatStartedAgo, formatStreamedAgo } from '../format';
+import { formatCountdown, formatEndedAgo, formatSessionDateTime, formatStartedAgo, formatStreamedAgo } from '../format';
+import { deriveEffectiveEndMs, isJustEnded, sessionControlOf } from '../stateMachine';
 import type { SessionWithVideo } from '../sessionService';
 import { SessionStatusBadge } from './SessionStatusBadge';
 
@@ -62,16 +63,34 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
     : null;
 
   // Completed cards speak the session page's language (audit B9):
-  // "Streamed … ago" from the effective end (start + the recording's
-  // duration, else the scheduled end) — not a raw timestamp.
+  // "Streamed … ago" from the effective end — now derived by the
+  // state machine itself (catalogue #9, SW v111:
+  // deriveEffectiveEndMs = min(window end, start + duration), plus
+  // the hosted control shift), so the card, the badge and the list
+  // grouping all measure from the one instant the status flipped.
+  const control = sessionControlOf(session);
   const effectiveEndIso = new Date(
-    Date.parse(session.scheduled_start_at) +
-      (video?.duration_seconds != null
-        ? video.duration_seconds * 1000
-        : session.scheduled_end_at
-          ? Date.parse(session.scheduled_end_at) - Date.parse(session.scheduled_start_at)
-          : 0),
+    deriveEffectiveEndMs({
+      scheduledStartAt: session.scheduled_start_at,
+      scheduledEndAt: session.scheduled_end_at,
+      durationSeconds: video?.duration_seconds ?? null,
+      nowMs,
+      control,
+    }),
   ).toISOString();
+  // Catalogue #9: a session that ended within the last 30 minutes
+  // is "just ended", not a plain COMPLETED — the flip minutes after
+  // it was live must be visible on the card itself.
+  const justEnded =
+    effectiveStatus === 'completed' &&
+    isJustEnded({
+      storedStatus: session.status,
+      scheduledStartAt: session.scheduled_start_at,
+      scheduledEndAt: session.scheduled_end_at,
+      durationSeconds: video?.duration_seconds ?? null,
+      nowMs,
+      control,
+    });
 
   const scheduleLine =
     effectiveStatus === 'now_playing'
@@ -81,9 +100,13 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
       : effectiveStatus === 'upcoming'
         ? `${formatSessionDateTime(session.scheduled_start_at)} · ${formatCountdown(session.scheduled_start_at, nowMs)}`
         : effectiveStatus === 'completed'
-          ? totalJoined != null
-            ? `${formatStreamedAgo(effectiveEndIso, nowMs)} · ${totalJoined} joined`
-            : formatStreamedAgo(effectiveEndIso, nowMs)
+          ? justEnded
+            ? totalJoined != null
+              ? `${formatEndedAgo(effectiveEndIso, nowMs)} · ${totalJoined} joined`
+              : formatEndedAgo(effectiveEndIso, nowMs)
+            : totalJoined != null
+              ? `${formatStreamedAgo(effectiveEndIso, nowMs)} · ${totalJoined} joined`
+              : formatStreamedAgo(effectiveEndIso, nowMs)
           : formatSessionDateTime(session.scheduled_start_at);
 
   return (
@@ -114,7 +137,7 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
             position on shelf/feed thumbnails (REFERENCE_UI §1/§2);
             previously it sat bottom-left, unlike every other card. */}
         <View style={styles.badgeWrap} pointerEvents="none">
-          <SessionStatusBadge status={effectiveStatus} />
+          <SessionStatusBadge status={effectiveStatus} justEnded={justEnded} />
         </View>
         {effectiveStatus === 'completed' && video?.duration_seconds != null ? (
           <View style={styles.durationBadge} pointerEvents="none">

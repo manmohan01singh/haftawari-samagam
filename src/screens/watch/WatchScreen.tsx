@@ -166,7 +166,16 @@ export function WatchScreen({ route, navigation }: Props) {
   // stage may use at most ~62% of the window height, so on a very
   // wide/short TV viewport the stage shrinks to fit instead of
   // reading as zoomed. Portrait phones never reach the cap.
-  const stageHeightCapW = Math.floor(((windowHeight * 0.62) * 16) / 9);
+  // Catalogue #21 (TV test, 30 Nov 2026): in the WIDE theatre the
+  // 62% reserve was the binding constraint at 1919×998 — it held
+  // the player to ~1100px inside a 1280px column and left a dead
+  // band beside/under it. SessionWatch's wide layout already
+  // uses an 80% reserve for exactly this reason (its SW v106
+  // note); the wide theatre now takes the same 80% so the player
+  // fills its column. The phone/non-wide formula is unchanged.
+  const stageHeightCapW = Math.floor(
+    ((windowHeight * (wideTheatre ? 0.8 : 0.62)) * 16) / 9,
+  );
   const officialChannel = useOfficialChannel();
   // The resolved video is stored keyed by its route params; loading and
   // error are derived from whether the stored entry matches the current
@@ -539,6 +548,28 @@ export function WatchScreen({ route, navigation }: Props) {
     const t = setTimeout(measureSlot, 300);
     return () => clearTimeout(t);
   }, [isFocused, persistent, storeItemKey, storeRectKey, playerKey, measureSlot]);
+
+  // Catalogue #14 (TV test, 30 Nov 2026): with the description
+  // open, the title's first line was sliced in half by the
+  // player's bottom edge. Code inspection found the expand path
+  // reflows everything under the player — the title unclamps
+  // (numberOfLines 2 → undefined), the meta line unwraps, the
+  // description box grows — but NOTHING re-measured the player
+  // slot after that reflow, while PlaybackHost covers the slot
+  // from the last measurement on file and freezes its stage size
+  // from it: a measurement taken before the reflow settled left
+  // the host's stage painting over the sheet's top, and the
+  // title — the first full line under the back row — is what it
+  // cut. Re-measure on the toggle, immediately and once the
+  // reflow has settled, the same two-beat pattern as the
+  // store-open re-measure above. (The sheet's own clearance fix
+  // is in styles.sheet / the title element below.)
+  useEffect(() => {
+    if (!persistent) return;
+    measureSlot();
+    const t = setTimeout(measureSlot, 300);
+    return () => clearTimeout(t);
+  }, [expanded, persistent, measureSlot]);
 
   const [savedState, setSavedState] = useState<{ rowId: string; saved: boolean } | null>(null);
   // Like (Phase 13): REAL state now — migration 0005's video_likes
@@ -1374,7 +1405,12 @@ export function WatchScreen({ route, navigation }: Props) {
         mini && styles.playerWrapMini,
         !mini && { marginTop: insets.top },
         wideTheatre && !mini ? styles.playerWrapWide : null,
-        !mini ? { maxWidth: Math.min(wideTheatre ? 1280 : 1100, stageHeightCapW) } : null,
+        // Catalogue #21: the wide cap is 1440 (was 1280) so the
+        // player can use the widened theatre column; the height
+        // cap above still binds first on a 1080p TV (~1419px), so
+        // the stage grows to fill the column instead of floating
+        // in it with dead space on either side.
+        !mini ? { maxWidth: Math.min(wideTheatre ? 1440 : 1100, stageHeightCapW) } : null,
       ]}
     >
       {/* The player box is in the SAME tree position in both modes —
@@ -1578,7 +1614,12 @@ export function WatchScreen({ route, navigation }: Props) {
       return (
         <View style={styles.headerWrap}>
           <View style={styles.sheet}>
-            <View style={styles.backRowLine}>{backRow}</View>
+            {/* Catalogue #22: in the wide layout the back control
+                lives above the player (theatreBackRow), not here —
+                exactly one Back per page. */}
+            {wideTheatre ? null : (
+              <View style={styles.backRowLine}>{backRow}</View>
+            )}
           </View>
         </View>
       );
@@ -1616,10 +1657,27 @@ export function WatchScreen({ route, navigation }: Props) {
       <View style={styles.headerWrap}>
         <View style={styles.sheet}>
           {/* Back is the ONLY way to the mini player (user order,
-              29 Nov 2026) — no header drag, no minimise chevron. */}
+              29 Nov 2026) — no header drag, no minimise chevron.
+              Catalogue #22: in the wide layout that one Back sits
+              above the player (theatreBackRow in the render below)
+              and this sheet row is suppressed, so the page never
+              carries two Back buttons. */}
           <View>
-            <View style={styles.backRowLine}>{backRow}</View>
-            <Text style={styles.title} numberOfLines={expanded ? undefined : 2}>
+            {wideTheatre ? null : (
+              <View style={styles.backRowLine}>{backRow}</View>
+            )}
+            {/* Catalogue #14: the title is KEYED by the expanded
+                state so toggling the description remounts the
+                text instead of flipping its line clamp in place —
+                an in-place clamp toggle can keep the previously
+                clipped text box on web, which is exactly what a
+                half-sliced first line is. A fresh mount lays the
+                title out at its true height, open or closed. */}
+            <Text
+              key={expanded ? 'watch-title-open' : 'watch-title-shut'}
+              style={styles.title}
+              numberOfLines={expanded ? undefined : 2}
+            >
               {resolved.title}
             </Text>
           </View>
@@ -1976,6 +2034,7 @@ export function WatchScreen({ route, navigation }: Props) {
     sessionId,
     presenceCount,
     mini,
+    wideTheatre,
     minimizeAndLeave,
     colors,
     styles,
@@ -2074,6 +2133,9 @@ export function WatchScreen({ route, navigation }: Props) {
       {wideTheatre && !mini ? (
         <View style={styles.theatreRow}>
           <View style={styles.theatreMain}>
+            {/* Catalogue #22: top-left back above the player in
+                the wide layout (see styles.theatreBackRow). */}
+            <View style={styles.theatreBackRow}>{backRow}</View>
             {player}
             <ScrollView style={styles.theatreScroll} contentContainerStyle={styles.theatreScrollContent}>
               {header}
@@ -2282,8 +2344,13 @@ export function WatchScreen({ route, navigation }: Props) {
           <Pressable
             style={styles.chatBackdropTap}
             onPress={() => setCommentsOpen(false)}
-            accessibilityLabel="Close comments"
-            accessibilityRole="button"
+            // Unlabelled on purpose (SW v111, catalogue #18): the
+            // sheet's own header ✕ is the ONE "Close comments"
+            // control in the a11y tree — this invisible backdrop
+            // carried the same label/role, so the DOM held two
+            // identical close buttons. The tap still dismisses.
+            accessibilityElementsHidden
+            importantForAccessibility="no"
           />
           <View style={styles.chatSheetHost}>
             <VideoCommentsSheet
@@ -2356,17 +2423,41 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // player inside it — only changes size, never remounts.
   playerBox: { width: '100%', aspectRatio: layout.thumbnailAspectRatio },
   // Desktop theatre (fix round 4 #12).
-  playerWrapWide: { maxWidth: 1280 },
+  // Catalogue #21: the wide caps grow from 1280/1720 to 1440/1920.
+  // At 1919px the old row cap centred a 1720px row and left
+  // ~100px of dead margin on each side — ~250px of unused space
+  // past the Up Next rail once the player's own shortfall (see
+  // stageHeightCapW) was counted. The row now spans the full
+  // viewport width up to 1920 and the main column up to 1440, so
+  // player + gap + 380px rail + gutters ≈ the whole width; on
+  // narrower wide screens (1280–1720) the flex layout is exactly
+  // as before, and phones never enter this branch at all.
+  playerWrapWide: { maxWidth: 1440 },
   theatreRow: {
     flex: 1,
     flexDirection: 'row',
     alignSelf: 'center',
     width: '100%',
-    maxWidth: 1720,
+    maxWidth: 1920,
     gap: spacing.lg,
     paddingHorizontal: spacing.lg,
   },
-  theatreMain: { flex: 1, maxWidth: 1280 },
+  theatreMain: { flex: 1, maxWidth: 1440 },
+  // Catalogue #22: the wide layout's ONE back control sits in
+  // this in-flow row ABOVE the player, top-left — the StackHeader
+  // placement pattern SessionWatch's states use — instead of
+  // only below the player inside the sheet. Nothing overlays the
+  // player rectangle (round-3 rule stands); the row is in normal
+  // flow, and its left padding puts the BackButton glyph at the
+  // same 16dp inset the sheet's title text uses below. The sheet
+  // suppresses its own back row in the wide layout (see the
+  // header memo), so there is exactly one Back on the page.
+  theatreBackRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: spacing.lg,
+    paddingBottom: spacing.xs,
+  },
   theatreScroll: { flex: 1 },
   theatreScrollContent: { paddingBottom: spacing.xl },
   theatreRail: { width: 380, paddingTop: spacing.md },
@@ -2451,7 +2542,13 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     // shared BackButton is 48dp tall (was a hand-rolled 36dp), so top
     // padding drops to 0 — the title lands ≈4dp below the round-3
     // measured offset, the accepted cost of the standard 48dp target.
-    paddingTop: 0,
+    // Catalogue #14: top padding is spacing.sm again — with 0 the
+    // sheet's content box began flush at the player's bottom edge,
+    // so any sub-pixel rounding in the player box (or a host stage
+    // a pixel tall) shaved the first line under it. The 8dp is the
+    // sheet's own clearance: the title block can no longer touch
+    // the player's edge, description open or closed.
+    paddingTop: spacing.sm,
     paddingBottom: spacing.md,
     zIndex: 1,
   },

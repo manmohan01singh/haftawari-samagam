@@ -192,7 +192,16 @@ export function VideoCommentsSheet({
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const isPanel = variant === 'livePanel';
-  const { height: windowHeight } = useWindowDimensions();
+  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
+  // Wide screens (SW v111, catalogue #18): at TV width the sheet
+  // stretched into a huge empty white sheet. At >=1024 the SHEET
+  // variant caps its width and centres (the SW v108 pattern the
+  // other sheets use — 560 centred), keeping its bottom anchor
+  // and its locked height exactly as they are. Below 1024 nothing
+  // changes: the locked phone geometry (50% height, keyboard
+  // never moving the page) is untouched, and the livePanel
+  // variant — which must fill its host edge-to-edge — is exempt.
+  const wideSheet = !isPanel && windowWidth >= 1024;
   // GEOMETRY — HALF SCREEN, LOCKED AT OPEN (user orders, 29 Nov
   // 2026: the comments popup stays half screen — it was 85% — and
   // "stable hon comment krna": no resize, jump or shift while
@@ -523,6 +532,11 @@ export function VideoCommentsSheet({
             <Text style={styles.headerCount}>{formatCount(commentCount)}</Text>
           ) : null}
           <View style={styles.headerSpacer} />
+          {/* This ✕ is the sheet's ONE labelled close control
+              (catalogue #18): the modal hosts' backdrop tap areas
+              must stay UNLABELLED dismiss gestures — when they
+              also carried accessibilityLabel="Close comments" the
+              DOM held two identical close buttons. */}
           {onClose ? (
             <Pressable
               onPress={handleClose}
@@ -731,7 +745,13 @@ export function VideoCommentsSheet({
       // under the player, flex:1 to the screen bottom) — no
       // fixed height.
       [styles.sheet, styles.panelFill]
-    : [styles.sheet, { height: sheetHeight, paddingBottom: isWeb ? kbInset : 0 }];
+    : [
+        styles.sheet,
+        { height: sheetHeight, paddingBottom: isWeb ? kbInset : 0 },
+        // Wide-screen cap only (see wideSheet above): width and
+        // centring — height stays the locked sheetHeight.
+        wideSheet ? styles.sheetWide : null,
+      ];
   if (isWeb) {
     return <View style={rootStyle}>{content}</View>;
   }
@@ -753,6 +773,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     borderTopRightRadius: nativeApp.watchSheet.topRadius,
     overflow: 'hidden',
   },
+  // Wide-screen cap (SW v111, catalogue #18): applied only at
+  // >=1024 (see wideSheet) — the same 560 centred cap the other
+  // sheets took in SW v108. Width/centring only; never height.
+  sheetWide: { width: '100%', maxWidth: 560, alignSelf: 'center' },
   handleRow: { alignItems: 'center', paddingTop: spacing.sm, paddingBottom: spacing.xs },
   dragHandle: {
     width: nativeApp.watchSheet.dragHandleWidth,

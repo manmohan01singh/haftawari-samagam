@@ -17,6 +17,27 @@ export interface HistoryItem {
   video: Video;
 }
 
+/**
+ * One "Continue Watching" rail entry (SW v111, catalogue #53):
+ * a history entry — account (signed-in) or device-local (guest) —
+ * normalised to the fields the rail card renders. Built ONLY from
+ * entries whose recorded position is meaningfully inside the
+ * recording (see isContinueWatching in LibraryScreen); position and
+ * duration are the real stored values, never estimates.
+ */
+export interface ContinueWatchingItem {
+  key: string;
+  title: string;
+  thumbnailUrl: string | null;
+  channelTitle: string | null;
+  positionSeconds: number;
+  durationSeconds: number | null;
+  /** Catalogue row id to open with, when the entry carries one. */
+  videoRowId: string | null;
+  /** YouTube id to open with when there is no catalogue row. */
+  youtubeVideoId: string | null;
+}
+
 /** One saved_videos row joined with the recording it points at. */
 export interface SavedItem {
   entry: SavedVideo;

@@ -95,7 +95,7 @@ export const ShelfCard = memo(function ShelfCard({ data, onPress, showAvatar = f
                 onPress={() => setMenuOpen(true)}
                 hitSlop={SMALL_ICON_HIT_SLOP}
                 accessibilityRole="button"
-                accessibilityLabel="More actions"
+                accessibilityLabel={`Video options for ${data.title.length > 60 ? `${data.title.slice(0, 57)}…` : data.title}`}
                 style={styles.moreButton}
               >
                 <MaterialIcons name="more-horiz" size={20} color={colors.text} />

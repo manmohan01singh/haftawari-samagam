@@ -375,7 +375,7 @@ export function SearchResultsScreen({ route, navigation }: Props) {
         // the batched backfill only fills what no leg carried.
         item.viewCount ?? (item.youtubeVideoId ? (statsMap.get(item.youtubeVideoId) ?? null) : null),
       );
-      return (
+      const card = (
         <ShelfCard
           data={cardData}
           showAvatar={item.liveBroadcastContent === 'live'}
@@ -398,8 +398,18 @@ export function SearchResultsScreen({ route, navigation }: Props) {
           }
         />
       );
+      // Catalogue #49 (TV): an "In this app" (local catalogue)
+      // result stretched to the full 960px column rendered as one
+      // huge ~940px card on TV. On wide screens the catalogue row
+      // is capped to a narrower centred width; phone layout and
+      // the channel-leg rows are unchanged.
+      return wideList && item.source === 'local' ? (
+        <View style={styles.localRowCap}>{card}</View>
+      ) : (
+        card
+      );
     },
-    [channel, channelResult, navigation, shareVideo, statsMap],
+    [channel, channelResult, navigation, shareVideo, statsMap, styles, wideList],
   );
 
   const keyExtractor = useCallback(
@@ -686,6 +696,78 @@ export function SearchResultsScreen({ route, navigation }: Props) {
               <ActivityIndicator size="small" color={colors.accent} />
               <Text style={styles.searchingLabel}>{`Searching for “${query}”…`}</Text>
             </View>
+            {/* Catalogue #49: the channel card is a STAGE-1 result
+                too — runLegs matches the query against the added
+                channels locally (zero quota) and returns the card
+                even in localOnly mode — but this pending gate hid
+                it behind the skeleton until stage 2 landed or the
+                6s cap fired, so a channel-name search ("SGPC",
+                "Amritvela") showed no channel card for most of a
+                slow TV search. The card paints as soon as stage 1
+                returns it; the VIDEO list still waits for stage 2
+                (the Part D-N2 gate above is unchanged). */}
+            {channelResult ? (
+              <View style={styles.tintBlock}>
+                <View style={styles.channelBlock}>
+                  {channelResult.avatarUrl ? (
+                    <Image source={{ uri: channelResult.avatarUrl }} style={styles.channelAvatar} contentFit="cover" cachePolicy="memory-disk" />
+                  ) : (
+                    <View style={[styles.channelAvatar, styles.avatarFallback]}>
+                      <Text style={styles.avatarInitial}>{channelResult.title.charAt(0)}</Text>
+                    </View>
+                  )}
+                  <View style={styles.channelLines}>
+                    <View style={styles.channelNameRow}>
+                      <Text style={styles.channelName} numberOfLines={2}>
+                        {channelResult.title}
+                      </Text>
+                      {channelResult.channelId === OFFICIAL_CHANNEL_ID ? (
+                        <MaterialIcons name="verified" size={16} color={colors.textSecondary} style={styles.verifiedBadge} />
+                      ) : null}
+                    </View>
+                    {channelResult.handle ? <Text style={styles.channelHandle}>{channelResult.handle}</Text> : null}
+                    <Text style={styles.channelMeta} numberOfLines={1}>
+                      {[
+                        channelResult.subscriberCount != null
+                          ? `${formatCount(channelResult.subscriberCount)} subscribers`
+                          : null,
+                        channelResult.videoCount != null
+                          ? `${formatCount(channelResult.videoCount)} videos`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' • ')}
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.buttonRow}>
+                  <Pressable
+                    style={styles.followPill}
+                    onPress={toggleFollow}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: following }}
+                    accessibilityLabel={following ? 'Following this channel on this device' : 'Follow this channel on this device'}
+                  >
+
+                    <MaterialIcons
+                      name={following ? 'notifications' : 'notifications-none'}
+                      size={20}
+                      color={colors.text}
+                    />
+                    <Text style={styles.followPillText}>{following ? 'Following' : 'Follow'}</Text>
+                    {following ? <MaterialIcons name="expand-more" size={18} color={colors.text} /> : null}
+                  </Pressable>
+                  <Pressable
+                    style={styles.viewChannelPill}
+                    onPress={() => navigation.navigate('Channel', { channelId: channelResult.channelId })}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.viewChannelText}>View Channel</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.followNote}>Follow is saved on this device only</Text>
+              </View>
+            ) : null}
             <SkeletonCard variant="shelf" />
             <SkeletonCard variant="shelf" />
             <SkeletonCard variant="shelf" />
@@ -810,6 +892,9 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   actionPillOutlineText: { ...typography.chip, color: colors.text },
   listPad: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.xl },
+  // Catalogue #49: wide-screen cap for "In this app" catalogue rows
+  // (see renderItem) — centred, narrower than the 960 results column.
+  localRowCap: { width: '100%', maxWidth: 720, alignSelf: 'center' },
   // SW v108 (TV): centred results column on wide screens — the
   // SessionsList contentWide pattern. Only applied >=1024.
   listWide: { width: '100%', maxWidth: 960, alignSelf: 'center' },

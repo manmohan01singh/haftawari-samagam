@@ -27,11 +27,12 @@ export function HelpScreen({ navigation }: Props) {
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.sectionTitle}>Samagam Sessions</Text>
         <Text style={styles.body}>
-          Sessions are scheduled group playbacks of a recording. When a samagam is
-          scheduled, it appears under Sessions labelled UPCOMING, then NOW PLAYING
-          while it plays, then COMPLETED. Open a session at its scheduled time and
-          it plays in sync with the sangat — the live chat and the joined count on
-          that page are the app&apos;s own.
+          Sessions are live samagam broadcasts. When a samagam is scheduled, it
+          appears under Sessions labelled UPCOMING, then LIVE while it is on, then
+          COMPLETED. A session is either a live channel stream, or pre-recorded
+          kirtan played live at the scheduled time so the whole sangat listens
+          together, in sync — the live chat and the watching count on that page
+          are the app&apos;s own, in real time.
         </Text>
 
         <Text style={styles.sectionTitle}>Watching recordings</Text>

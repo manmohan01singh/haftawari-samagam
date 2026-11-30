@@ -6,6 +6,14 @@ import { SESSION_LABELS } from '../types';
 
 interface SessionStatusBadgeProps {
   status: Exclude<SessionStatus, 'cancelled'>;
+  /**
+   * Catalogue #9 (SW v111): a COMPLETED session whose effective end
+   * was within the last 30 minutes (stateMachine.isJustEnded, judged
+   * by the caller) reads "JUST ENDED" instead of "COMPLETED", so the
+   * flip minutes after it was live is not silent. The status itself
+   * stays 'completed' — this is a label layer only.
+   */
+  justEnded?: boolean;
 }
 
 /**
@@ -13,9 +21,11 @@ interface SessionStatusBadgeProps {
  * the reference live UI) but the WORDS stay truthful — a session plays a
  * prerecorded recording together and is never labelled "LIVE".
  */
-export function SessionStatusBadge({ status }: SessionStatusBadgeProps) {
+export function SessionStatusBadge({ status, justEnded }: SessionStatusBadgeProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
+  // Catalogue #9: the just-ended label only ever replaces COMPLETED.
+  const showJustEnded = justEnded === true && status === 'completed';
   return (
     <View
       style={[
@@ -24,12 +34,14 @@ export function SessionStatusBadge({ status }: SessionStatusBadgeProps) {
           ? styles.badgePlaying
           : status === 'upcoming'
             ? styles.badgeUpcoming
-            : styles.badgeCompleted,
+            : showJustEnded
+              ? styles.badgeJustEnded
+              : styles.badgeCompleted,
       ]}
     >
       {status === 'now_playing' ? <View style={styles.dot} /> : null}
       <Text style={status === 'now_playing' ? styles.textOnAccent : styles.textMuted}>
-        {SESSION_LABELS[status]}
+        {showJustEnded ? 'JUST ENDED' : SESSION_LABELS[status]}
       </Text>
     </View>
   );
@@ -47,6 +59,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   badgePlaying: { backgroundColor: colors.accent },
   badgeUpcoming: { backgroundColor: 'rgba(0,0,0,0.8)' },
   badgeCompleted: { backgroundColor: 'rgba(0,0,0,0.8)' },
+  // Catalogue #9: just-ended keeps the dark pill but with the accent
+  // edge, so a freshly finished session reads as a distinct state at
+  // a glance without claiming it is still playing.
+  badgeJustEnded: { backgroundColor: 'rgba(0,0,0,0.8)', borderWidth: 1, borderColor: colors.accent },
   dot: {
     width: 7,
     height: 7,
