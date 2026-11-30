@@ -14,8 +14,12 @@ interface ShelfCardProps {
   onPress?: () => void;
   /**
    * Search "Latest videos" variant (reference §3): a 48px channel
-   * avatar with a red ring and an overlapping LIVE pill sits left of
-   * the title when the item is a live broadcast.
+   * avatar with a red ring sits left of the title when the item is
+   * a live broadcast. The ring is the avatar's only live styling —
+   * the single "LIVE" label is the thumbnail badge, exactly as on
+   * Home's FeedCard (badge + "Live now"/"N watching" meta). A second
+   * LIVE pill under the avatar rendered "LIVE LIVE" on live search
+   * results (SW v111 steer item C).
    */
   showAvatar?: boolean;
   /** Real actions for the ⋮ kebab menu (QA 31). Without them no kebab is rendered — a decorative ⋮ that opens the video is the bug being fixed. */
@@ -78,11 +82,6 @@ export const ShelfCard = memo(function ShelfCard({ data, onPress, showAvatar = f
                 <Text style={styles.avatarInitial}>{data.channelLine.replace('@', '').charAt(0).toUpperCase()}</Text>
               </View>
             )}
-            {isLive ? (
-              <View style={styles.avatarLivePill} pointerEvents="none">
-                <Text style={styles.avatarLiveText}>LIVE</Text>
-              </View>
-            ) : null}
           </View>
         ) : null}
         <View style={styles.lines}>
@@ -166,16 +165,6 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
   },
   avatarInitial: { fontSize: 18, fontWeight: '600', color: colors.textSecondary },
-  avatarLivePill: {
-    position: 'absolute',
-    bottom: -6,
-    alignSelf: 'center',
-    backgroundColor: colors.accent,
-    borderRadius: 4,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-  },
-  avatarLiveText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700' },
   lines: { flex: 1 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start' },
   title: { flex: 1, ...typography.cardTitle, color: colors.text },

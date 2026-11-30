@@ -2554,6 +2554,14 @@ export function PlaybackHost({
   React.useEffect(() => {
     if (!item || item.kind !== 'youtube' || !item.youtubeVideoId) return;
     if (item.sessionId != null || !playing) return;
+    // SUPPRESSED = the Watch rescue player owns this item (SW
+    // v111, #53 remainder): this host instance is parked + paused,
+    // so its reported time is FROZEN at wherever it stopped —
+    // writing it would stamp a stale place, and the rescue's real
+    // place is invisible from here. The rescue's position reaches
+    // history through the hand-back flush below instead (it
+    // publishes rescuePosition when it unmounts/blurs).
+    if (suppressed) return;
     const ytId = item.youtubeVideoId;
     const rowId = item.videoRowId;
     const progress: { duration: number | null } = { duration: null };
@@ -2562,19 +2570,32 @@ export function PlaybackHost({
         progress.duration = metas[0]?.durationSeconds ?? null;
       })
       .catch(() => undefined);
-    const t = setInterval(() => {
-      const seconds = activePlayerTime();
-      if (seconds == null || seconds <= 1) return;
-      const whole = Math.floor(seconds);
+    // Last REAL position this effect ticked for THIS item. The
+    // cleanup flushes it: without that, a watch that ends (pause,
+    // close, item change) inside the 5 s between ticks — the
+    // common "watched part of a video, then left" case — never
+    // landed a position at all, and the History card showed no
+    // bar and no "Left at" despite the writer existing.
+    let lastWhole = 0;
+    const writePosition = (whole: number) => {
       void updateLocalWatchProgress(ytId, whole, progress.duration).catch(() => undefined);
       if (historyPositionUserId && rowId) {
         void updateWatchHistoryPosition(historyPositionUserId, rowId, whole).catch(
           () => undefined,
         );
       }
+    };
+    const t = setInterval(() => {
+      const seconds = activePlayerTime();
+      if (seconds == null || seconds <= 1) return;
+      lastWhole = Math.floor(seconds);
+      writePosition(lastWhole);
     }, 5000);
-    return () => clearInterval(t);
-  }, [item, playing, historyPositionUserId, activePlayerTime]);
+    return () => {
+      clearInterval(t);
+      if (lastWhole > 1) writePosition(lastWhole);
+    };
+  }, [item, playing, historyPositionUserId, activePlayerTime, suppressed]);
 
   // SESSION PROGRESS WRITER (SW v111, catalogue #31): the
   // SessionWatch surface writes a completed session's position to
@@ -2696,9 +2717,37 @@ export function PlaybackHost({
     } else if (rp.seconds > 1) {
       seekActivePlayer(rp.seconds);
     }
+    // HISTORY HAND-BACK FLUSH (SW v111, #53 remainder): while the
+    // rescue owned this item, the history position writer above
+    // could not see a moving position at all (the host instance
+    // sat parked + paused) — a whole watch could play in the
+    // rescue and leave NO position in history. The rescue's
+    // published hand-back position IS its real reported place,
+    // so land it in both history stores now (the local entry's
+    // duration backfills from the shared metadata cache/API —
+    // the bar needs it; "Left at" does not wait for it). Plain
+    // (non-session) recordings only, exactly like the writer.
+    if (item.kind === 'youtube' && item.youtubeVideoId && !item.sessionId && rp.seconds > 1) {
+      const ytId = item.youtubeVideoId;
+      const whole = Math.floor(rp.seconds);
+      void updateLocalWatchProgress(ytId, whole).catch(() => undefined);
+      void fetchVideosMetadata([ytId])
+        .then((metas) => {
+          const d = metas[0]?.durationSeconds ?? null;
+          if (d != null) {
+            void updateLocalWatchProgress(ytId, whole, d).catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
+      if (historyPositionUserId && item.videoRowId) {
+        void updateWatchHistoryPosition(historyPositionUserId, item.videoRowId, whole).catch(
+          () => undefined,
+        );
+      }
+    }
     st.setRescuePosition(null);
     if (st.playing) playActivePlayer();
-  }, [suppressed, item, seekActivePlayer, playActivePlayer]);
+  }, [suppressed, item, seekActivePlayer, playActivePlayer, historyPositionUserId]);
 
   // Session bridge registration (seamless-player fix): while a
   // session item's embed is mounted here, SessionWatch drives it

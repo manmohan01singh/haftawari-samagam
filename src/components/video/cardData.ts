@@ -1,4 +1,9 @@
-import { OFFICIAL_CHANNEL_HANDLE, OFFICIAL_CHANNEL_ID, type YouTubeVideoMetadata } from '../../lib/youtube';
+import {
+  OFFICIAL_CHANNEL_HANDLE,
+  OFFICIAL_CHANNEL_ID,
+  freshCachedMetadata,
+  type YouTubeVideoMetadata,
+} from '../../lib/youtube';
 import {
   ADMIN_PRESENTER_CHANNEL_ID,
   ADMIN_PRESENTER_TITLE,
@@ -188,20 +193,33 @@ export function apiCardData(
     // item when it was gathered — the card and the Watch page read
     // the same live source, refreshed on a timer.
     //
-    // SW v110 — the override is now the ONLY source. The item's
-    // own meta reaches this builder from the uploads cache, whose
-    // pages are served stale-while-revalidate for up to 6 hours:
-    // its concurrentViewers is a snapshot from whenever that page
-    // was gathered, and painting it as "watching" on first load
+    // SW v110 — the item's OWN meta must never supply the count:
+    // it reaches this builder from the uploads cache, whose pages
+    // are served stale-while-revalidate for up to 6 hours, so its
+    // concurrentViewers is a snapshot from whenever that page was
+    // gathered, and painting it as "watching" on first load
     // flashed a wrong figure (v109 re-sweep: the SGPC live card
     // opened at a subscriber-scale 2.31 lakh, then settled to the
     // real ~11K once the live map landed). A stale cached value
-    // must never paint as the live count: before the fresh
-    // watching value lands the card honestly reads "Live now",
-    // and the override — the screens' live map, re-read on mount
-    // and patched every refresh tick — is the last consistent
-    // watching value for the item.
-    const viewers = overrides?.liveMeta?.concurrentViewers ?? null;
+    // must never paint as the live count.
+    //
+    // SW v111 (TV-test re-check #41/#45): the override is no
+    // longer the only fallback. Only Home ever built a live map —
+    // Subscriptions and Channel passed no override, so their live
+    // cards read "Live now" with no number FOREVER, even though
+    // those screens DO run the same getLiveCached checks. The
+    // builder now resolves the count itself from the shared
+    // metadata funnel (freshCachedMetadata): a funnel copy inside
+    // its 25 s live TTL is a current value by the funnel's own
+    // contract — the same freshness base Home's live map is built
+    // from (getLiveCached → fetchVideosMetadata → the funnel) —
+    // never the 6 h SWR snapshot v110 banned. Outside the TTL the
+    // funnel reads null and the card honestly stays "Live now"
+    // until the surface's next live check lands.
+    const viewers =
+      overrides?.liveMeta?.concurrentViewers ??
+      freshCachedMetadata(meta.youtubeVideoId)?.concurrentViewers ??
+      null;
     metaLine = viewers != null ? `${formatCount(viewers)} watching` : 'Live now';
   } else if (meta.liveBroadcastContent === 'upcoming') {
     metaLine = `Upcoming · ${formatDateLine(meta.publishedAt)}`;

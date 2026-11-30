@@ -23,6 +23,9 @@ import {
   fetchChannelLiveAndUpcoming,
   fetchChannelUploads,
   fetchChannelsByIds,
+  fetchVideosMetadata,
+  noteVideosMetadataAt,
+  overlayFreshestMetadata,
   searchChannelVideoPage,
   type YouTubeChannelInfo,
   type YouTubeVideoMetadata,
@@ -202,20 +205,44 @@ export async function invalidateUploadsFirstPages(uploadsPlaylistIds: string[]):
   );
 }
 
+/**
+ * Serve-time count unification (SW v111, TV-test re-check #12): a
+ * disk page's embedded statistics are a snapshot from the page's
+ * own fetch moment, while Watch reads the shared metadata funnel
+ * in lib/youtube — the same video showed different view counts on
+ * different pages in the same minute. Every disk serve therefore
+ * (a) overlays the funnel's freshest copy of each video (never
+ * older than the page's own copy — see overlayFreshestMetadata),
+ * and (b) kicks a deduped background funnel refresh for the served
+ * ids: fetchVideosMetadata skips ids the funnel still trusts, so
+ * this costs an API call only for genuinely stale ids and makes
+ * the NEXT read on every surface agree.
+ */
+function servePageWithFreshestCounts(page: UploadsPage): UploadsPage {
+  const videos = overlayFreshestMetadata(page.videos);
+  if (videos.length > 0) {
+    const ids = videos.map((v) => v.youtubeVideoId);
+    void dedupe(`funnel:${ids.join(',')}`, () => fetchVideosMetadata(ids)).catch(
+      () => undefined,
+    );
+  }
+  return videos === page.videos ? page : { ...page, videos };
+}
+
 export async function getUploadsPageCached(
   uploadsPlaylistId: string,
   pageToken?: string,
 ): Promise<UploadsPage> {
   const key = `${PREFIX}page:${uploadsPlaylistId}:${pageToken ?? 'first'}`;
   const entry = await readCacheEntry<UploadsPage>(key);
-  if (entry && entry.ageMs <= UPLOADS_TTL_MS) return entry.value;
+  if (entry && entry.ageMs <= UPLOADS_TTL_MS) return servePageWithFreshestCounts(entry.value);
   if (entry && entry.ageMs <= UPLOADS_SWR_MS) {
     void dedupe(key, async () => {
       const page = await fetchChannelUploads(uploadsPlaylistId, pageToken);
       await writeCache(key, page);
       return page;
     }).catch(() => undefined);
-    return entry.value;
+    return servePageWithFreshestCounts(entry.value);
   }
   return dedupe(key, async () => {
     try {
@@ -236,7 +263,7 @@ export async function getUploadsPageCached(
           `${PREFIX}uploads:UC${uploadsPlaylistId.slice(2)}`,
         );
         if (legacy && legacy.ageMs <= UPLOADS_SWR_MS) {
-          return { videos: legacy.value, nextPageToken: null };
+          return servePageWithFreshestCounts({ videos: legacy.value, nextPageToken: null });
         }
       }
       throw e;
@@ -264,7 +291,7 @@ export async function getTopicSearchPageCached(
 ): Promise<TopicSearchPage> {
   const key = `${PREFIX}topic:${channelId}:${query.toLowerCase()}`;
   const cached = await readCache<TopicSearchPage>(key, TOPIC_TTL_MS);
-  if (cached) return cached;
+  if (cached) return { ...cached, videos: overlayFreshestMetadata(cached.videos) };
   return dedupe(key, async () => {
     const page = await searchChannelVideoPage(channelId, query);
     await writeCache(key, page);
@@ -294,8 +321,19 @@ export async function getLiveFresh(channelId: string): Promise<YouTubeVideoMetad
 
 export async function getLiveCached(channelId: string): Promise<YouTubeVideoMetadata[]> {
   const key = `${PREFIX}live:${channelId}`;
-  const cached = await readCache<YouTubeVideoMetadata[]>(key, LIVE_TTL_MS);
-  if (cached) return cached;
+  const entry = await readCacheEntry<YouTubeVideoMetadata[]>(key);
+  if (entry && entry.ageMs <= LIVE_TTL_MS) {
+    // Same serve-time unification as uploads pages (SW v111,
+    // #12/#41/#45): overlay the funnel's fresher figure where one
+    // exists, and seed the funnel with this copy at its TRUE age
+    // so the card builder's funnel read (cardData) judges it by
+    // the funnel's own 25 s live TTL — a just-fetched disk copy
+    // supplies the live count on Subscriptions/Channel, an old
+    // one honestly reads as no count yet.
+    const items = overlayFreshestMetadata(entry.value);
+    noteVideosMetadataAt(items, Date.now() - entry.ageMs);
+    return items;
+  }
   return dedupe(key, async () => {
     // Only a SUCCESS is cached (audit P1, 28 Nov 2026): previously a
     // failed check (quota death, network blip) was swallowed into []

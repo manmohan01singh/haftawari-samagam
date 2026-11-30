@@ -235,7 +235,7 @@ const META_CACHE_TTL_RECORDED_MS = 5 * 60_000;
 const META_CACHE_MAX_ENTRIES = 300;
 const metadataCache = new Map<string, { meta: YouTubeVideoMetadata; fetchedAt: number }>();
 
-function freshCachedMetadata(youtubeVideoId: string): YouTubeVideoMetadata | null {
+export function freshCachedMetadata(youtubeVideoId: string): YouTubeVideoMetadata | null {
   const hit = metadataCache.get(youtubeVideoId);
   if (!hit) return null;
   const ttl =
@@ -244,15 +244,62 @@ function freshCachedMetadata(youtubeVideoId: string): YouTubeVideoMetadata | nul
   return hit.meta;
 }
 
+/**
+ * Overlay the funnel's freshest copy onto metadata obtained
+ * elsewhere (SW v111, TV-test re-check #12). The disk caches
+ * (channelCache uploads/live pages) embed the statistics snapshot
+ * from THEIR fetch moment — up to 30 min (fresh window) or 6 h
+ * (SWR window) old — while Watch reads this funnel, so the same
+ * video showed 1.97 lakh on Home/Subs/Channel and 2.58 lakh on
+ * Watch in the same minute. Every metadata object in the app is
+ * produced through the funnel (noteVideosMetadata runs at fetch
+ * time), so a funnel entry is never OLDER than a disk page's
+ * embedded copy of the same video: replacing the volatile fields
+ * with the funnel's copy whenever one exists can only move a
+ * surface toward the freshest figure the app has. Surfaces that
+ * serve disk pages call this on the way out, so every surface
+ * reads the one freshness base.
+ */
+export function overlayFreshestMetadata(
+  metas: YouTubeVideoMetadata[],
+): YouTubeVideoMetadata[] {
+  if (metas.length === 0) return metas;
+  let changed = false;
+  const out = metas.map((meta) => {
+    const hit = metadataCache.get(meta.youtubeVideoId);
+    if (hit && hit.meta !== meta) {
+      changed = true;
+      return hit.meta;
+    }
+    return meta;
+  });
+  return changed ? out : metas;
+}
+
 /** Seed/refresh the shared cache with metadata obtained elsewhere. */
 export function noteVideosMetadata(metas: YouTubeVideoMetadata[]): void {
+  noteVideosMetadataAt(metas, Date.now());
+}
+
+/**
+ * Seed the shared cache with metadata whose REAL fetch moment is
+ * known (SW v111, #41/#45): a disk-cache hit (channelCache live
+ * lists) re-enters the funnel with its true age, so the funnel's
+ * TTL gates judge it exactly as if the fetch had happened in this
+ * process — a 10-second-old disk copy is a current live count, an
+ * 8-minute-old one is stale and reads as absent. Stamping `now`
+ * for an old copy would resurrect the stale-paint bug v110 fixed.
+ */
+export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: number): void {
   if (metas.length === 0) return;
-  const now = Date.now();
   for (const meta of metas) {
+    // Never let an older seed displace a fresher funnel entry.
+    const existing = metadataCache.get(meta.youtubeVideoId);
+    if (existing && existing.fetchedAt >= fetchedAt) continue;
     // Delete-then-set keeps Map iteration order = insertion order,
     // so the eviction below really drops the OLDEST entry.
     metadataCache.delete(meta.youtubeVideoId);
-    metadataCache.set(meta.youtubeVideoId, { meta, fetchedAt: now });
+    metadataCache.set(meta.youtubeVideoId, { meta, fetchedAt });
   }
   while (metadataCache.size > META_CACHE_MAX_ENTRIES) {
     const oldest = metadataCache.keys().next().value;

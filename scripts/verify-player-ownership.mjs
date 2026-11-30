@@ -298,8 +298,9 @@ const cardDataSrc = fs.readFileSync(
   'utf8',
 );
 check(
-  'SW v110: the card live count comes only from the fresh live override',
-  cardDataSrc.includes('overrides?.liveMeta?.concurrentViewers ?? null'),
+  'SW v111: the card live count comes from the fresh live override or the shared funnel fresh copy',
+  cardDataSrc.includes('overrides?.liveMeta?.concurrentViewers') &&
+    cardDataSrc.includes('freshCachedMetadata(meta.youtubeVideoId)?.concurrentViewers'),
   true,
 );
 check(
