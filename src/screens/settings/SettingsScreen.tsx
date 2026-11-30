@@ -25,7 +25,7 @@ import { clearLocalHistory } from '../../features/library/localHistory';
 import { clearSearchHistory } from '../../features/search/history';
 import { UserAvatar } from '../../components/common/UserAvatar';
 import { AvatarPickerSheet } from '../../components/avatar/AvatarPickerSheet';
-import { avatarById } from '../../config/avatars';
+import { profileAvatarById } from '../../config/avatars';
 import { useAvatarStore } from '../../features/avatar/avatarStore';
 import type { RootStackParamList } from '../../navigation/types';
 import {
@@ -112,7 +112,9 @@ export function SettingsScreen({ navigation }: Props) {
   // Built-in avatar (user order, 29 Nov 2026): the Avatar row
   // under Appearance opens the same picker as the Profile hero.
   const avatarId = useAvatarStore((s) => s.avatarId);
-  const selectedAvatar = avatarById(avatarId);
+  // Admin-exclusivity guard: the admin-only pick reads as "no
+  // pick" for anyone who is not the admin (see config/avatars).
+  const selectedAvatar = profileAvatarById(avatarId, isAdmin);
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
 
   const libraryRows: SettingsRow[] = [
@@ -191,6 +193,7 @@ export function SettingsScreen({ navigation }: Props) {
                 initial={initial}
                 size={40}
                 initialFontSize={17}
+                isAdmin={isAdmin}
               />
             ) : (
               <View style={styles.avatar}>

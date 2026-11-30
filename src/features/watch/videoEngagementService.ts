@@ -1,5 +1,5 @@
 import { isSupabaseConfigured, requireSupabase } from '../../lib/supabase';
-import { avatarById } from '../../config/avatars';
+import { profileAvatarId } from '../../config/avatars';
 import { uniqueTopic } from '../sessions/sessionService';
 import type { VideoComment } from '../../types/database';
 
@@ -98,7 +98,7 @@ export async function fetchCommentAuthors(
   }[]) {
     map[row.user_id] = {
       displayName: row.display_name,
-      avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
+      avatarId: profileAvatarId(row.avatar_id, row.is_admin === true),
       avatarUrl: row.avatar_url ?? null,
       isAdmin: row.is_admin === true,
     };

@@ -149,6 +149,52 @@ export function avatarById(id: string | null | undefined): BuiltInAvatar | null 
   return BUILT_IN_AVATARS.find((avatar) => avatar.id === id) ?? null;
 }
 
+/**
+ * Admin-exclusive avatar (user order, 30 Nov 2026): 'sky-khanda'
+ * is the admin's own picked avatar — it is HIS, not a public
+ * option. The picker never offers it to a non-admin, and every
+ * surface that resolves ANOTHER profile's pick must run it
+ * through profileAvatarById with that profile's admin flag: a
+ * non-admin profile that somehow carries the id (a stale device
+ * pick, a row written before this rule) renders its fallback
+ * (photo/initial) instead of the admin's avatar. The admin
+ * himself keeps seeing and using it everywhere.
+ */
+export const ADMIN_ONLY_AVATAR_ID = 'sky-khanda';
+
+export function isAdminOnlyAvatar(id: string | null | undefined): boolean {
+  return id === ADMIN_ONLY_AVATAR_ID;
+}
+
+/**
+ * Resolve a PROFILE's avatar pick with the admin-exclusivity
+ * guard applied: the admin-only avatar resolves only for an
+ * admin profile; for anyone else it reads as "no pick".
+ */
+export function profileAvatarById(
+  id: string | null | undefined,
+  isAdmin: boolean,
+): BuiltInAvatar | null {
+  const avatar = avatarById(id);
+  if (!avatar) return null;
+  if (!isAdmin && isAdminOnlyAvatar(avatar.id)) return null;
+  return avatar;
+}
+
+/**
+ * The same guard for the author-payload services, which carry a
+ * profile's pick as a raw id next to its admin flag: returns the
+ * id when it is a real registry id AND the profile may wear it,
+ * null otherwise (unknown id, or the admin-only id on a
+ * non-admin profile).
+ */
+export function profileAvatarId(
+  id: string | null | undefined,
+  isAdmin: boolean,
+): string | null {
+  return profileAvatarById(id, isAdmin)?.id ?? null;
+}
+
 export function avatarsForGender(gender: AvatarGender): BuiltInAvatar[] {
   return BUILT_IN_AVATARS.filter((avatar) => avatar.gender === gender);
 }

@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Image, type ImageSource } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useTheme, type ThemeColors } from '../../theme';
+import { AdminAvatarRing } from './AdminAvatarRing';
 
 interface UserAvatarProps {
   /** Real profile photo URL (e.g. the synced Google DP), when one exists. */
@@ -23,6 +24,14 @@ interface UserAvatarProps {
   size?: number;
   /** Font size of the fallback initial; defaults to ~40% of size. */
   initialFontSize?: number;
+  /**
+   * The ADMIN's DP (user order, 30 Nov 2026): renders inside the
+   * red-and-white AdminAvatarRing so the admin reads as special.
+   * Callers pass the profile's own admin flag (profiles.role via
+   * useAuth / the author payloads) — never a guess. Everyone else
+   * renders exactly as before.
+   */
+  isAdmin?: boolean;
 }
 
 /**
@@ -34,51 +43,61 @@ interface UserAvatarProps {
  * header/nav components (AppHeader, BottomNav) apply the same rule
  * in their own avatar slots.
  */
-export function UserAvatar({ avatarUrl, builtInSource, initial, size = 40, initialFontSize }: UserAvatarProps) {
+export function UserAvatar({ avatarUrl, builtInSource, initial, size = 40, initialFontSize, isAdmin }: UserAvatarProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   // Remember WHICH url failed: a new URL (sign-in as someone else,
   // DP changed) automatically gets a fresh try, no effect needed.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
-  const circle = { width: size, height: size, borderRadius: size / 2 };
-  if (builtInSource) {
-    // The built-in renders are transparent busts, not square photos:
-    // they sit on the surface-variant disc, framed from the top so
-    // the face — not the chest — fills the circle.
-    return (
-      <View style={[styles.builtInDisc, circle]}>
+  // The avatar itself at a given render size — the admin ring
+  // (below) re-renders this at its inner size, so the picture,
+  // photo and initial all shrink together inside the frame.
+  const renderCircle = (renderSize: number) => {
+    const circle = { width: renderSize, height: renderSize, borderRadius: renderSize / 2 };
+    if (builtInSource) {
+      // The built-in renders are transparent busts, not square photos:
+      // they sit on the surface-variant disc, framed from the top so
+      // the face — not the chest — fills the circle.
+      return (
+        <View style={[styles.builtInDisc, circle]}>
+          <Image
+            source={builtInSource}
+            style={{ width: renderSize, height: renderSize }}
+            contentFit="cover"
+            contentPosition="top"
+          />
+        </View>
+      );
+    }
+    if (avatarUrl && failedUrl !== avatarUrl) {
+      return (
         <Image
-          source={builtInSource}
-          style={{ width: size, height: size }}
+          source={{ uri: avatarUrl }}
+          style={circle}
           contentFit="cover"
-          contentPosition="top"
+          cachePolicy="memory-disk"
+          onError={() => setFailedUrl(avatarUrl)}
         />
+      );
+    }
+    return (
+      <View style={[styles.fallback, circle]}>
+        {initial ? (
+          <Text style={[styles.initial, { fontSize: initialFontSize ?? Math.round(renderSize * 0.4) }]}>
+            {initial}
+          </Text>
+        ) : (
+          <MaterialIcons name="person" size={Math.round(renderSize * 0.6)} color={colors.subscribeText} />
+        )}
       </View>
     );
+  };
+
+  if (isAdmin) {
+    return <AdminAvatarRing size={size}>{(inner) => renderCircle(inner)}</AdminAvatarRing>;
   }
-  if (avatarUrl && failedUrl !== avatarUrl) {
-    return (
-      <Image
-        source={{ uri: avatarUrl }}
-        style={circle}
-        contentFit="cover"
-        cachePolicy="memory-disk"
-        onError={() => setFailedUrl(avatarUrl)}
-      />
-    );
-  }
-  return (
-    <View style={[styles.fallback, circle]}>
-      {initial ? (
-        <Text style={[styles.initial, { fontSize: initialFontSize ?? Math.round(size * 0.4) }]}>
-          {initial}
-        </Text>
-      ) : (
-        <MaterialIcons name="person" size={Math.round(size * 0.6)} color={colors.subscribeText} />
-      )}
-    </View>
-  );
+  return renderCircle(size);
 }
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({

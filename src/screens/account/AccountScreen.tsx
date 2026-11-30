@@ -92,6 +92,7 @@ export function AccountScreen({ navigation }: Props) {
                   initial={(profile?.display_name ?? user.email ?? '?').charAt(0).toUpperCase()}
                   size={72}
                   initialFontSize={28}
+                  isAdmin={isAdmin}
                 />
               </View>
               <Text style={styles.name}>{profile?.display_name ?? 'Sangat member'}</Text>

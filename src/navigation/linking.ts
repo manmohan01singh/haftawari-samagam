@@ -58,7 +58,16 @@ const DEPLOY_BASE = '/haftawari-samagam';
 function webPrefixes(): string[] {
   // window is only read on web, inside this function.
   const origin = window.location.origin;
-  return [`${origin}${DEPLOY_BASE}`, origin];
+  // Both canonical deployments are accepted as prefixes, so a link
+  // shared from either public address parses on the other (the
+  // github.io links shared before the short address existed must
+  // keep opening — user order, 30 Nov 2026).
+  return [
+    `${origin}${DEPLOY_BASE}`,
+    origin,
+    'https://ytgurbani.vercel.app',
+    'https://manmohan01singh.github.io/haftawari-samagam',
+  ];
 }
 
 /** The base path the app was loaded under, or '' when served from a root. */
@@ -159,19 +168,20 @@ export const appLinking: LinkingOptions<RootStackParamList> | undefined =
 
 // ── Shareable app links (Phase 13) ───────────────────────────────────
 /**
- * Canonical deployed PWA origin+base, used on native where there is
- * no window: a shared link must land in THIS app, and the PWA is the
- * app's public home (the APK has no custom scheme configured — see
- * the linking note above). On web the CURRENT origin + the base the
- * app was actually loaded under wins, so links shared from a dev
- * server or a future custom domain stay on that origin.
+ * Canonical public address of the app — the short Vercel address
+ * (user order, 30 Nov 2026: "share links must carry the Vercel
+ * address, not the github.io address"). EVERY shared link is built
+ * on this base, whichever deployment served the app: a member who
+ * opens the github.io mirror and taps Share still sends the
+ * ytgurbani.vercel.app link. Paths are the root-based route paths
+ * from the linking config above (the Vercel deployment serves the
+ * app from its root, so no base prefix belongs in them). Incoming
+ * links keep working on BOTH bases: each deployment parses its own
+ * URLs, and webPrefixes lists both canonical origins.
  */
-const APP_WEB_BASE_URL = 'https://manmohan01singh.github.io/haftawari-samagam';
+const APP_WEB_BASE_URL = 'https://ytgurbani.vercel.app';
 
 export function appUrlForPath(path: string): string {
-  if (Platform.OS === 'web' && typeof window !== 'undefined') {
-    return `${window.location.origin}${deployedBase()}${path}`;
-  }
   return `${APP_WEB_BASE_URL}${path}`;
 }
 

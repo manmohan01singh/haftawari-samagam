@@ -12,7 +12,6 @@ import {
   type ViewStyle,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { Image } from 'expo-image';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import type { NavigationContainerRef } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -70,6 +69,17 @@ import { recordWatchHistory } from '../../lib/videos';
 import { layout, typography, useTheme, type ThemeColors } from '../../theme';
 import type { RootStackParamList } from '../../navigation/types';
 
+// ── Mini BOX geometry (user order, 30 Nov 2026) ─────────────────
+// The YouTube mini is a floating box at the bottom-right, like
+// real YouTube's miniplayer: a 200-wide 16:9 video window over a
+// 52-tall chrome row (title/channel + play/pause + close). It
+// replaces the slim full-width strip (104×59 window in a 64-tall
+// bar) the user rejected — "not a thin strip", a proper box.
+const MINI_BOX_WIDTH = 200;
+const MINI_BOX_VIDEO_HEIGHT = MINI_BOX_WIDTH / layout.thumbnailAspectRatio;
+const MINI_BOX_CHROME_HEIGHT = 52;
+const MINI_BOX_HEIGHT = MINI_BOX_VIDEO_HEIGHT + MINI_BOX_CHROME_HEIGHT;
+
 /**
  * Phase E — the persistent player host. This component mounts ONCE
  * at the app root (inside NavigationContainer, above the navigator)
@@ -79,27 +89,23 @@ import type { RootStackParamList } from '../../navigation/types';
  *   page's measured slot (store.slotRect), so it looks and behaves
  *   exactly as the in-screen player always did — but it is not
  *   inside the screen.
- * - mode 'mini', YouTube: the dock is a slim 104×59 window in a
- *   64-tall DOCK strip above the bottom nav — YouTube-miniplayer
- *   proportions, title + channel beside the picture, play/pause
- *   and close as real buttons in the strip, tap the picture or
- *   the title to expand back to Watch. (The earlier 200-wide
- *   window in a 129 strip, with a black shade over the picture,
- *   was the user's "boht broad, black shadow and lines"
- *   complaint, 28 Nov 2026.) The picture in the window is a LIVE
- *   CENTRE WINDOW of the full-size stage, shown through a
- *   clipping viewport — see CONSTANT STAGE / CLIPPED WINDOW
- *   below; the iframe's layout box never changes size and no
- *   transform ever touches it or its ancestors. The window
- *   itself is covered by the video's OWN THUMBNAIL (the user's
- *   "mini player video zoomed too much" verdict on the centre
- *   window, 29 Nov 2026): a 16:9 still cover-fit into the 16:9
- *   window is the ENTIRE frame with zero crop or zoom, the
- *   iframe keeps playing underneath it completely untouched
- *   (sound and position carry on; the cover also masks any
- *   transition load), and expanding lifts the cover with the
- *   geometry change. A video with no thumbnail keeps the live
- *   centre window as its fallback. On
+ * - mode 'mini', YouTube: the dock is a floating BOX at the
+ *   bottom-right (user order, 30 Nov 2026 — it replaces the slim
+ *   full-width strip): a 200-wide 16:9 video window over a 52-tall
+ *   chrome row carrying the title/channel and the play/pause +
+ *   close buttons; tap the picture or the title to expand back to
+ *   Watch. The picture in the window is a LIVE CENTRE WINDOW of
+ *   the full-size stage, shown through a clipping viewport — see
+ *   CONSTANT STAGE / CLIPPED WINDOW below; the iframe's layout
+ *   box never changes size and no transform ever touches it or
+ *   its ancestors. The window shows the LIVE picture itself: the
+ *   29 Nov thumbnail cover is GONE (user report, 30 Nov 2026 —
+ *   the still read as the video being stuck: "video atke na te
+ *   ruke na"). The centre-window crop is the honest price of the
+ *   constant stage; the full frame returns on expand. The box is
+ *   DRAGGABLE vertically on native AND web (the v83 web
+ *   Back-only order was reversed by the user on 30 Nov 2026) —
+ *   see the dockPan note below. On
  *   routes where the mini must not show (a session watch, admin,
  *   auth) the embed parks off-screen at that same stage size —
  *   and the park-pause effect pauses it there; a parked player
@@ -1467,7 +1473,8 @@ export function PlaybackHost({
   );
 
   // ── YouTube dock gestures (APK v3 item 3a + drag-to-reposition,
-  // player-system fix 30 Nov 2026, NATIVE ONLY) ──────────────────
+  // player-system fix 30 Nov 2026; WEB ENABLED by the user's
+  // reversal later the same day) ────────────────────────────────
   // The v83 removal took ALL gestures off the YouTube dock (a phone
   // stall traced to the old drag-transform dock) and left web-style
   // Back-only docking everywhere. The v3 order restored swipe on
@@ -1488,20 +1495,23 @@ export function PlaybackHost({
   //  - TERMINATE settles exactly like a slow release (stay at the
   //    clamped drop point, no threshold action) — the v92 rule:
   //    threshold actions fire only on a genuine release.
-  // Web keeps Back-only docking exactly as ordered in v83 —
-  // dockPan is null there and nothing renders differently.
+  // Web joins in (user reversal, 30 Nov 2026 — "ohnu apa drag kr
+  // skiye"): the same responder runs on the PWA, where PanResponder
+  // rides mouse/touch drags; the v83 web Back-only order is
+  // superseded. The geometry below is the floating BOX's: bottom
+  // edge at bottomOffset + 8, MINI_BOX_HEIGHT tall.
   // The gesture layer follows the house rules:
   //  - it claims a move ONLY after clear vertical travel (> 8px and
   //    dominantly vertical), so plain taps still reach the expand
   //    Pressable / transport buttons, and horizontal scrolls are
   //    never stolen;
   //  - it drives ONE Animated.Value (dockDragY) applied as a
-  //    translateY to BOTH the dock strip and the dock window, so
-  //    picture and bar travel together — the value carries the
+  //    translateY to BOTH the dock chrome row and the dock window,
+  //    so picture and bar travel together — the value carries the
   //    resting offset (dockHomeY) plus the live drag delta;
   //  - it never resizes or transforms the STAGE — the clipped-window
   //    dock's constant-stage rule (the actual v83 stall fix) is
-  //    untouched; only the window/strip containers translate.
+  //    untouched; only the window/chrome containers translate.
   const [dockDragY] = useState(() => new Animated.Value(0));
   // The dock's resting translateY (≤ 0: it can rest anywhere from
   // its home above the bottom nav UP to the top stop). A ref, not
@@ -1520,13 +1530,13 @@ export function PlaybackHost({
     dockDragY.setValue(0);
   }, [dockItemKey, dockDragY]);
   const dockPan = useMemo(() => {
-    if (Platform.OS === 'web') return null;
-    // The strip's geometry, from the same formula as the render's
-    // bottomOffset: bottom edge at bottomOffset − 8, 64 tall.
+    // The box's geometry, from the same formula as the render's
+    // bottomOffset: bottom edge at bottomOffset + 8,
+    // MINI_BOX_HEIGHT tall.
     const bottomOffset = layout.bottomNavHeight + Math.max(insets.bottom, 12) + 8;
     const maxUp = Math.max(
       0,
-      windowHeight - insets.top - 8 - (bottomOffset - 8) - 64,
+      windowHeight - insets.top - 8 - (bottomOffset + 8) - MINI_BOX_HEIGHT,
     );
     const clampDockY = (y: number) => Math.min(0, Math.max(-maxUp, y));
     const springHome = () => {
@@ -2237,10 +2247,10 @@ export function PlaybackHost({
   // at exactly its full-mode size and conditions, a real slice of
   // it is painted in the window, and nothing about the embed's
   // own rendering ever changes across dock/expand. The full frame
-  // returns untouched on expand. (The centre slice is also no
-  // longer what the viewer usually SEES in the window: the
-  // video's own thumbnail covers it there — full frame, no zoom
-  // — while the embed plays on beneath; see the header note.)
+  // returns untouched on expand. (Since the 30 Nov 2026 box
+  // rework the centre slice IS what the viewer sees in the
+  // window: the thumbnail cover that used to hide it is gone —
+  // the still read as a stuck video; see the header note.)
   let viewportStyle: ViewStyle = {};
   let stageStyle: ViewStyle = {};
   if (item.kind === 'youtube' && fullVisible && slotRect) {
@@ -2262,24 +2272,32 @@ export function PlaybackHost({
       height: stageH,
     };
   } else if (item.kind === 'youtube' && (miniCardVisible || bridgeYouTubeVisible)) {
-    // The dock window: 104×59 at left 8, its bottom edge at
-    // bottomOffset - 5 (the miniDock strip's spacer box). The
-    // stage centres on the window — its middle 104×59 shows
-    // through the clip; the rest is simply not painted.
+    // The dock window: the floating BOX's video pane — 200 wide,
+    // 16:9, at the bottom-right, its bottom edge resting on the
+    // chrome row (bottomOffset + 8 + the chrome height). The
+    // stage centres on the window — its middle slice shows
+    // through the clip; the rest is simply not painted. The
+    // hairline border (no bottom edge — the chrome row carries
+    // that side) plus the rounded top corners make the pane read
+    // as one box with the row beneath it.
     viewportStyle = {
       position: 'absolute',
-      left: 8,
-      bottom: bottomOffset - 5,
-      width: 104,
-      height: 59,
-      borderRadius: 6,
+      right: 12,
+      bottom: bottomOffset + 8 + MINI_BOX_CHROME_HEIGHT,
+      width: MINI_BOX_WIDTH,
+      height: MINI_BOX_VIDEO_HEIGHT,
+      borderTopLeftRadius: 10,
+      borderTopRightRadius: 10,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: 0,
+      borderColor: colors.border,
       overflow: 'hidden',
       backgroundColor: '#000000',
     };
     stageStyle = {
       position: 'absolute',
-      left: (104 - stageW) / 2,
-      top: (59 - stageH) / 2,
+      left: (MINI_BOX_WIDTH - stageW) / 2,
+      top: (MINI_BOX_VIDEO_HEIGHT - stageH) / 2,
       width: stageW,
       height: stageH,
     };
@@ -2359,11 +2377,10 @@ export function PlaybackHost({
         <Animated.View
           style={[
             styles.miniDock,
-            { bottom: bottomOffset - 8, transform: [{ translateY: dockDragY }] },
+            { bottom: bottomOffset + 8, transform: [{ translateY: dockDragY }] },
           ]}
           {...(dockPan ? dockPan.panHandlers : {})}
         >
-          <View style={styles.miniDockSpacer} />
           <Pressable
             style={styles.miniDockText}
             onPress={expandToWatch}
@@ -2553,9 +2570,10 @@ export function PlaybackHost({
           ) : null}
             </View>
             {miniCardVisible ? (
-              // The card body expands (the dock beside it carries
-              // the title and the transport/close controls — nothing
-              // rides on the picture any more, fix round 4 #20).
+              // The picture expands (the chrome row under it
+              // carries the title and the transport/close
+              // controls — nothing rides on the picture any more,
+              // fix round 4 #20).
               <Pressable
                 style={StyleSheet.absoluteFill}
                 onPress={expandToWatch}
@@ -2595,27 +2613,6 @@ export function PlaybackHost({
               />
             ) : null}
           </Animated.View>
-          {(miniCardVisible || bridgeYouTubeVisible) && item.thumbnailUrl ? (
-            // DOCK THUMBNAIL COVER (user, 29 Nov 2026 — see the
-            // header note): in the dock window (and the bridge,
-            // which holds the same window geometry) the video's
-            // own thumbnail covers the clipped live window —
-            // cover-fit 16:9 into 16:9, the ENTIRE frame, zero
-            // crop or zoom. The iframe keeps playing underneath
-            // in its untouched stage (sound + position carry
-            // on; the still also masks any transition load, so
-            // no spinner ever shows over the dock), and taps
-            // pass straight through to the expand layer inside
-            // the stage. No thumbnail → no cover: the live
-            // centre window remains, exactly as before.
-            <Image
-              source={{ uri: item.thumbnailUrl }}
-              style={styles.dockThumbCover}
-              contentFit="cover"
-              cachePolicy="memory-disk"
-              pointerEvents="none"
-            />
-          ) : null}
         </Animated.View>
       ) : (
         <Animated.View
@@ -2762,29 +2759,29 @@ export function PlaybackHost({
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     stageFill: { flex: 1 },
-    // The dock window's thumbnail cover: fills the viewport
-    // exactly (the viewport IS the 104×59 window whenever this
-    // renders — see the cover's render condition).
-    dockThumbCover: { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 },
-    // The mini dock: a slim 64-tall strip docked above the bottom
-    // nav, YouTube-miniplayer style — spacer where the player
-    // window sits, then the title/channel, then real buttons
-    // beside the picture. No shadow/elevation (the user's "black
-    // shadow" complaint); a hairline top border is the only edge.
+    // The mini box's chrome row (user order, 30 Nov 2026): a
+    // 200-wide, 52-tall floating bar docked at the bottom-right
+    // directly under the 16:9 video pane — title/channel, then
+    // real buttons. Rounded bottom corners + a hairline border
+    // (no top edge — the pane carries that side) make row and
+    // pane read as ONE box. No shadow/elevation (the user's
+    // "black shadow" complaint).
     miniDock: {
       position: 'absolute',
-      left: 0,
-      right: 0,
-      height: 64,
+      right: 12,
+      width: MINI_BOX_WIDTH,
+      height: MINI_BOX_CHROME_HEIGHT,
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: 8,
-      gap: 8,
+      gap: 4,
       backgroundColor: colors.surface,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.border,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderTopWidth: 0,
+      borderColor: colors.border,
+      borderBottomLeftRadius: 10,
+      borderBottomRightRadius: 10,
     },
-    miniDockSpacer: { width: 104, height: 59 },
     miniDockText: { flex: 1, justifyContent: 'center' },
     miniDockTitle: { ...typography.cardTitle, color: colors.text },
     miniDockChannel: { ...typography.metadata, color: colors.textSecondary, marginTop: 2 },

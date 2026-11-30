@@ -6,7 +6,9 @@ import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColo
 import { formatDuration } from './VideoCard';
 import { ICON_HIT_SLOP } from '../../lib/touch';
 import type { CardVideoData } from './cardData';
+import { isAdminPresenter } from '../../features/channel/presenter';
 import { avatarById } from '../../config/avatars';
+import { AdminAvatarRing } from '../common/AdminAvatarRing';
 import { LiveWatchingMetaText } from '../../features/presence/WatchingCount';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { IkOnkarMark } from '../layout/IkOnkarMark';
@@ -125,29 +127,44 @@ export const FeedCard = memo(function FeedCard({
     </View>
   );
   const avatarBuiltIn = avatarById(data.channelAvatarBuiltInId);
-  const avatar = avatarBuiltIn ? (
-    // Presenter's built-in pick (item E): transparent busts sit
-    // on the surface-variant disc, framed from the top — the
-    // UserAvatar built-in treatment.
-    <View style={[styles.avatar, styles.avatarBuiltInDisc]}>
+  // The avatar at a given render size — an admin-presented card
+  // renders it inside the admin ring (below) at the ring's inner
+  // size, a channel card at the full 40.
+  const renderAvatar = (avatarSize: number) => {
+    const sizeStyle = { width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2 };
+    return avatarBuiltIn ? (
+      // Presenter's built-in pick (item E): transparent busts sit
+      // on the surface-variant disc, framed from the top — the
+      // UserAvatar built-in treatment.
+      <View style={[sizeStyle, styles.avatarBuiltInDisc]}>
+        <Image
+          source={avatarBuiltIn.image}
+          style={sizeStyle}
+          contentFit="cover"
+          contentPosition="top"
+        />
+      </View>
+    ) : data.channelAvatarUrl ? (
       <Image
-        source={avatarBuiltIn.image}
-        style={styles.avatar}
+        source={{ uri: data.channelAvatarUrl }}
+        style={sizeStyle}
         contentFit="cover"
-        contentPosition="top"
+        cachePolicy="memory-disk"
       />
-    </View>
-  ) : data.channelAvatarUrl ? (
-    <Image
-      source={{ uri: data.channelAvatarUrl }}
-      style={styles.avatar}
-      contentFit="cover"
-      cachePolicy="memory-disk"
-    />
+    ) : (
+      <View style={[sizeStyle, styles.avatarFallback]}>
+        <Text style={styles.avatarInitial}>{data.channelLine.replace('@', '').charAt(0).toUpperCase()}</Text>
+      </View>
+    );
+  };
+  // Admin presenter (user order, 30 Nov 2026): the card's avatar
+  // is the ADMIN's DP (his pick, his photo, or the fallback
+  // initial), so it wears the red-and-white AdminAvatarRing. A
+  // channel's own logo never does.
+  const avatar = isAdminPresenter(data.channelId) ? (
+    <AdminAvatarRing size={40}>{(inner) => renderAvatar(inner)}</AdminAvatarRing>
   ) : (
-    <View style={[styles.avatar, styles.avatarFallback]}>
-      <Text style={styles.avatarInitial}>{data.channelLine.replace('@', '').charAt(0).toUpperCase()}</Text>
-    </View>
+    renderAvatar(40)
   );
   if (isUpNext) {
     // QA issue 57: Up Next is a COMPACT HORIZONTAL row — small 16:9

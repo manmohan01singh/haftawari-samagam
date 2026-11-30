@@ -488,6 +488,7 @@ export function SessionChat({
                 avatarUrl={chat.user.avatarUrl ?? null}
                 builtInSource={ownBuiltInSource}
                 size={32}
+                isAdmin={chat.user.isAdmin}
               />
             ) : null}
             <View style={styles.inputPill}>

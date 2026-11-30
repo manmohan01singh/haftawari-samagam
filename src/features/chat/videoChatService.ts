@@ -10,7 +10,7 @@
  * No message is ever fabricated; an empty chat is an empty chat.
  */
 import { isSupabaseConfigured, requireSupabase } from '../../lib/supabase';
-import { avatarById } from '../../config/avatars';
+import { profileAvatarId } from '../../config/avatars';
 import { uniqueTopic } from '../sessions/sessionService';
 
 export interface VideoChatMessage {
@@ -83,7 +83,7 @@ async function fetchAuthors(
       if (!wanted.has(row.user_id)) continue;
       map.set(row.user_id, {
         displayName: row.display_name,
-        avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
+        avatarId: profileAvatarId(row.avatar_id, row.is_admin === true),
         avatarUrl: row.avatar_url ?? null,
         isAdmin: row.is_admin === true,
       });
@@ -114,7 +114,7 @@ async function fetchAuthors(
   for (const row of profileRows) {
     map.set(row.id, {
       displayName: row.display_name,
-      avatarId: avatarById(row.avatar_id) ? (row.avatar_id as string) : null,
+      avatarId: profileAvatarId(row.avatar_id, row.role === 'admin'),
       avatarUrl: row.avatar_url ?? null,
       isAdmin: row.role === 'admin',
     });

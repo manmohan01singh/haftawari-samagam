@@ -18,6 +18,7 @@ import {
   subscribeAvatarChanges,
   type AvatarChange,
 } from '../avatar/profileBroadcast';
+import { profileAvatarId } from '../../config/avatars';
 
 export type EngagementStatus = 'loading' | 'ready' | 'unavailable' | 'error';
 export type ToggleLikeOutcome = 'ok' | 'unavailable' | 'failed';
@@ -331,9 +332,12 @@ export function useVideoEngagement(
     // "no photo change" — the known photo stands.
     const patchAuthorAvatar = (change: AvatarChange) => {
       const known = authorsRef.current[change.userId];
+      // Admin-exclusivity guard (see config/avatars): the
+      // admin-only pick only lands for an admin author.
+      const nextAvatarId = profileAvatarId(change.avatarId, known?.isAdmin ?? false);
       authorsRef.current[change.userId] = {
         displayName: known?.displayName ?? null,
-        avatarId: change.avatarId,
+        avatarId: nextAvatarId,
         avatarUrl: change.avatarUrl ?? known?.avatarUrl ?? null,
         isAdmin: known?.isAdmin ?? false,
       };
@@ -348,7 +352,7 @@ export function useVideoEngagement(
             ...comment,
             author: {
               ...comment.author,
-              avatarId: change.avatarId,
+              avatarId: nextAvatarId,
               avatarUrl: change.avatarUrl ?? comment.author.avatarUrl,
             },
           };

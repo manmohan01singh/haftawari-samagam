@@ -85,6 +85,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
         displayName={message.author.displayName}
         avatarUrl={isOwn ? (ownAvatarUrl ?? null) : (message.author.avatarUrl ?? null)}
         builtInSource={isOwn ? (ownBuiltInSource ?? null) : authorBuiltInSource}
+        isAdmin={admin}
       />
       <View style={styles.textWrap}>
         {admin ? (

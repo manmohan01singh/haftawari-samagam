@@ -52,7 +52,7 @@ export const MAX_DISPLAY_NAME_LENGTH = 50;
 export function EditProfileScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const { user, profile, refreshProfile } = useAuth();
+  const { user, profile, refreshProfile, isAdmin } = useAuth();
   const { toast, showToast } = useToast();
   // Own DP: a built-in pick, when set, is what this block shows
   // (user order, 29 Nov 2026); the pick itself is changed from
@@ -135,6 +135,7 @@ export function EditProfileScreen({ navigation }: Props) {
                 initial={initial}
                 size={96}
                 initialFontSize={38}
+                isAdmin={isAdmin}
               />
               {builtInSource ? (
                 // The note is a link (deepest-audit fix): it used to
