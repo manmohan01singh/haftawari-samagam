@@ -140,6 +140,12 @@ export function WatchScreen({ route, navigation }: Props) {
   // watches and the mini state keep the single column untouched.
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const wideTheatre = windowWidth >= 1280 && !route.params.sessionId;
+  // TV fit (SW v105): cap the watch column by viewport HEIGHT as
+  // well as width (same rule as SessionWatchScreen): the 16:9
+  // stage may use at most ~62% of the window height, so on a very
+  // wide/short TV viewport the stage shrinks to fit instead of
+  // reading as zoomed. Portrait phones never reach the cap.
+  const stageHeightCapW = Math.floor(((windowHeight * 0.62) * 16) / 9);
   const officialChannel = useOfficialChannel();
   // The resolved video is stored keyed by its route params; loading and
   // error are derived from whether the stored entry matches the current
@@ -1365,6 +1371,7 @@ export function WatchScreen({ route, navigation }: Props) {
         mini && styles.playerWrapMini,
         !mini && { marginTop: insets.top },
         wideTheatre && !mini ? styles.playerWrapWide : null,
+        !mini ? { maxWidth: Math.min(wideTheatre ? 1280 : 1100, stageHeightCapW) } : null,
       ]}
     >
       {/* The player box is in the SAME tree position in both modes —
