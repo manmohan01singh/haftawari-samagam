@@ -39,6 +39,8 @@ import {
   publishStateChip,
 } from '../components/AdminUi';
 import { uploadOriginalToR2 } from '../../hosted/hostedUpload';
+import { hostedFileWarnings, parseMp4Layout } from '../../hosted/mp4Layout';
+import * as FileSystem from 'expo-file-system/legacy';
 import { useHostedUpload } from '../../hosted/useHostedUpload';
 import { HostedNotConfiguredError } from '../../hosted/hostedService';
 
@@ -309,6 +311,72 @@ function ManagePanel({
     }
   };
 
+  // ── Live-readiness warnings (hosted-live stutter fix, 30 Nov
+  // 2026): the picked file is classified from two small slices —
+  // head + tail, never the whole file — for the two properties
+  // that decide whether a hosted live plays smoothly: a
+  // front-loaded MP4 index (faststart) and a sustainable bitrate
+  // (features/hosted/mp4Layout.ts). The warnings inform, they
+  // never block: the admin may have no better copy. A failed read
+  // yields no warning rather than a false one.
+  const [fileWarnings, setFileWarnings] = useState<string[]>([]);
+
+  const classifyWebFile = async (file: File, durationSeconds: number | null) => {
+    try {
+      const head = new Uint8Array(await file.slice(0, 128 * 1024).arrayBuffer());
+      const tailStart = Math.max(0, file.size - 512 * 1024);
+      const tail = new Uint8Array(await file.slice(tailStart).arrayBuffer());
+      const layout = parseMp4Layout(head, tail, tailStart);
+      setFileWarnings(
+        hostedFileWarnings({ layout: layout.kind, sizeBytes: file.size, durationSeconds }),
+      );
+    } catch {
+      setFileWarnings([]);
+    }
+  };
+
+  const classifyNativeFile = async (
+    uri: string,
+    sizeBytes: number,
+    durationSeconds: number | null,
+  ) => {
+    try {
+      const readSlice = async (position: number, length: number): Promise<Uint8Array> => {
+        const b64 = await FileSystem.readAsStringAsync(uri, {
+          position,
+          length,
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      };
+      const head = await readSlice(0, 128 * 1024);
+      const tailStart = Math.max(0, sizeBytes - 512 * 1024);
+      const tail = await readSlice(tailStart, 512 * 1024);
+      const layout = parseMp4Layout(head, tail, tailStart);
+      setFileWarnings(
+        hostedFileWarnings({ layout: layout.kind, sizeBytes, durationSeconds }),
+      );
+    } catch {
+      setFileWarnings([]);
+    }
+  };
+
+  // The persistent half of the guard: for an asset already in R2
+  // the bitrate half can always be recomputed from the row (the
+  // layout half needs the local file, so it only exists at pick
+  // time — fileWarnings above wins whenever it is present).
+  const assetWarnings = asset
+    ? hostedFileWarnings({
+        layout: 'unknown',
+        sizeBytes: asset.size_bytes,
+        durationSeconds: asset.duration_seconds ?? video.duration_seconds,
+      })
+    : [];
+  const shownWarnings = fileWarnings.length > 0 ? fileWarnings : assetWarnings;
+
   // ── Web upload: the Phase 5 resumable engine, driven through
   // useHostedUpload (state machine + banner in the render below).
   // The picked file's meta is stashed here because the completion
@@ -379,6 +447,9 @@ function ManagePanel({
     const objectUrl = URL.createObjectURL(file);
     const probed = await probeVideoDuration(objectUrl).catch(() => null);
     URL.revokeObjectURL(objectUrl);
+    // Classify the layout (faststart?) + bitrate from two small
+    // slices — the warnings render under the upload pane.
+    void classifyWebFile(file, probed);
     pendingUploadRef.current = {
       fileName: file.name,
       contentType: file.type || null,
@@ -409,6 +480,11 @@ function ManagePanel({
       // Probe the file's real duration on-device BEFORE the upload —
       // the session engine needs it and the server cannot measure it.
       const probed = await probeVideoDuration(picked.uri).catch(() => null);
+      // Same pick-time classification as web (faststart + bitrate),
+      // read from two small ranged slices of the cached file.
+      if (picked.size != null && picked.size > 0) {
+        void classifyNativeFile(picked.uri, picked.size, probed);
+      }
       await uploadOriginalToR2(
         {
           uri: picked.uri,
@@ -616,6 +692,11 @@ function ManagePanel({
       ) : (
         <Text style={styles.meta}>No file uploaded yet.</Text>
       )}
+      {shownWarnings.map((w) => (
+        <View key={w.slice(0, 32)} style={styles.fileWarning}>
+          <Text style={styles.fileWarningText}>⚠ {w}</Text>
+        </View>
+      ))}
       {Platform.OS === 'web' ? (
         <>
           {upload.state.kind === 'hashing' ? (
@@ -889,6 +970,14 @@ const createStyles = (colors: ThemeColors) =>
       backgroundColor: colors.background,
     },
     bannerTitle: { ...typography.cardTitle, color: colors.text },
+    fileWarning: {
+      borderWidth: 1,
+      borderColor: colors.danger,
+      borderRadius: radii.card,
+      padding: spacing.md,
+      backgroundColor: colors.dangerSurface,
+    },
+    fileWarningText: { ...typography.body, color: colors.danger },
     thumbPreview: { width: 160, aspectRatio: 16 / 9, borderRadius: radii.card },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, alignItems: 'center' },
     pickerOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },

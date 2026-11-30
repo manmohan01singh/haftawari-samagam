@@ -54,6 +54,11 @@ import {
   formatStreamedAgo,
 } from '../../features/sessions/format';
 import { updateSessionTitle } from '../../features/admin/adminService';
+import {
+  decideHostedDrift,
+  initialHostedDriftState,
+  type HostedDriftState,
+} from '../../features/sessions/hostedDriftPolicy';
 import { useServerClock } from '../../features/sessions/hooks/useServerClock';
 import { serverClock } from '../../features/sessions/serverClock';
 import {
@@ -92,12 +97,20 @@ type Props = NativeStackScreenProps<RootStackParamList, 'SessionWatch'>;
 /** Drift (seconds) tolerated before the player is re-seeked to the session position. */
 const DRIFT_TOLERANCE_SECONDS = 5;
 /**
- * Hosted (native) players seek precisely, so hosted sessions use the
- * tighter rule from the dual-source plan: check every 10 s, correct
- * at > 1.5 s. The YouTube embed keeps the looser rule above — its
- * seeks and time reports are not precise enough for 1.5 s.
+ * Hosted drift correction runs on the policy in
+ * features/sessions/hostedDriftPolicy.ts (checked every 2 s here).
+ * The old hosted rule — correct at > 1.5 s — seeked on NETWORK
+ * STALLS as if they were drift (a stalled player's position
+ * freezes while the derived target advances), and every seek
+ * discarded the buffer and restarted loading at the edge: the
+ * ruk-ruk "reloads again and again" failure of 30 Nov 2026. The
+ * policy never seeks a stalled or paused player, closes moderate
+ * gaps by playback rate instead of seeking, and seeks rarely,
+ * with a cooldown, landing a cushion behind the edge. The
+ * YouTube embed keeps the looser rule above — its seeks and time
+ * reports are not precise enough for fine correction, and its
+ * ABR ladder steps quality down instead of stalling.
  */
-const HOSTED_DRIFT_TOLERANCE_SECONDS = 1.5;
 const HOSTED_DRIFT_CHECK_MS = 2_000;
 /**
  * Live-edge lock for the YouTube embed (user finding, 28 Nov 2026:
@@ -738,6 +751,19 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   useEffect(() => {
     behindLiveRef.current = behindLive;
   }, [behindLive]);
+  // Hosted drift-policy wiring (features/sessions/
+  // hostedDriftPolicy.ts): the hosted player's own transport
+  // report (a network stall must never read as drift), the
+  // policy's state between checks, and the previous reported
+  // position the advancing test compares against. A manual seek
+  // (scrub / LIVE pill) re-baselines the policy — see onUserSeek
+  // in the render and the drift effect below.
+  const hostedPlayingRef = useRef(false);
+  const hostedDriftStateRef = useRef<HostedDriftState>({ ...initialHostedDriftState });
+  const hostedLastReportedRef = useRef<number | null>(null);
+  const handleHostedPlayingChange = useCallback((playing: boolean) => {
+    hostedPlayingRef.current = playing;
+  }, []);
   // The live edge (seconds of the Samagam played so far), ticking
   // every 1 s while NOW PLAYING — the hosted player's seek cap.
   // (The embed overlay derives its OWN edge inside PlaybackHost,
@@ -775,6 +801,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   const seekToSessionPosition = useCallback((force = false) => {
     if (status !== 'now_playing') return;
     if (behindLiveRef.current && !force) return;
+    // A deliberate sync seek (join, admin control, reconnect)
+    // re-baselines the hosted drift policy just like a manual
+    // scrub does — the policy resumes judging from the position
+    // this seek establishes, at 1.0×.
+    hostedDriftStateRef.current = { ...initialHostedDriftState };
+    hostedLastReportedRef.current = null;
+    if (isHosted) hostedRef.current?.setRate(1);
     const target = deriveOffsetSeconds({
       scheduledStartAt: session?.scheduled_start_at ?? '',
       durationSeconds,
@@ -933,12 +966,57 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     // toward it would fight the hold — the force-sync effect above
     // owns every transition into and out of the pause.
     if (status !== 'now_playing' || !playerReady || behindLive || sessionPaused) return;
-    const tolerance = isHosted ? HOSTED_DRIFT_TOLERANCE_SECONDS : DRIFT_TOLERANCE_SECONDS;
-    const checkMs = isHosted ? HOSTED_DRIFT_CHECK_MS : 5000;
+    if (isHosted) {
+      // Hosted: the drift POLICY decides (hostedDriftPolicy.ts,
+      // unit-verified). It reads the player's transport state and
+      // whether its position is actually advancing, so a network
+      // stall — position frozen while the derived target runs on —
+      // is never mistaken for drift and never answered with a
+      // buffer-discarding seek. Moderate gaps close by playback
+      // rate; seeks are rare, cooldown-limited, and land a cushion
+      // behind the edge.
+      const timer = setInterval(() => {
+        const reported = playerTimeRef.current;
+        const last = hostedLastReportedRef.current;
+        const advancing =
+          reported != null && last != null && reported > last + 0.02;
+        hostedLastReportedRef.current = reported;
+        const target = deriveOffsetSeconds({
+          scheduledStartAt: session?.scheduled_start_at ?? '',
+          durationSeconds,
+          nowMs: serverClock.nowMs(),
+          control,
+        });
+        const decision = decideHostedDrift({
+          targetSeconds: target,
+          reportedSeconds: reported,
+          advancing,
+          playerPlaying: hostedPlayingRef.current,
+          nowMs: Date.now(),
+          state: hostedDriftStateRef.current,
+        });
+        hostedDriftStateRef.current = decision.state;
+        if (decision.action === 'set-rate') {
+          hostedRef.current?.setRate(decision.rate);
+        } else if (decision.action === 'seek') {
+          activeSeekTo(decision.toSeconds);
+          // Every policy seek restores 1.0× alongside it, and the
+          // advancing baseline resets: the player re-buffers at
+          // the new position, and its frozen reports during that
+          // window must read as a stall, not as fresh drift. The
+          // position ref is deliberately NOT optimistically
+          // overwritten — the player's own next report is the
+          // truth about where it is.
+          hostedRef.current?.setRate(1);
+          hostedLastReportedRef.current = null;
+        }
+      }, HOSTED_DRIFT_CHECK_MS);
+      return () => clearInterval(timer);
+    }
     // Seek only on SUSTAINED drift (deep-research finding, 28 Nov
     // 2026): a seek costs 200-800 ms of disruption, and a single
     // noisy time report must not trigger one — two consecutive
-    // out-of-tolerance checks (2 s apart for hosted) confirm the
+    // out-of-tolerance checks (5 s apart for the embed) confirm the
     // drift is real before correcting.
     let strikes = 0;
     const timer = setInterval(() => {
@@ -950,7 +1028,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         nowMs: serverClock.nowMs(),
         control,
       });
-      if (Math.abs(target - reported) > tolerance) {
+      if (Math.abs(target - reported) > DRIFT_TOLERANCE_SECONDS) {
         strikes += 1;
         if (strikes >= 2) {
           strikes = 0;
@@ -960,7 +1038,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       } else {
         strikes = 0;
       }
-    }, checkMs);
+    }, 5000);
     return () => clearInterval(timer);
     // activeSeekTo dispatches on isHosted (in deps).
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1287,6 +1365,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
               sessionPaused={sessionPaused}
               onReady={handlePlayerReady}
               onTimeUpdate={handleTimeUpdate}
+              onPlayingChange={handleHostedPlayingChange}
               onDuration={(seconds) => void reportVideoDurationIfMissing(video.id, seconds)}
               onRefreshUri={async () => {
                 try {
@@ -1299,6 +1378,14 @@ export function SessionWatchScreen({ route, navigation }: Props) {
               liveEdgeSeconds={isPlaying ? liveEdge : null}
               lockRate={isPlaying}
               onUserSeek={(target) => {
+                // A manual seek re-baselines the drift policy: any
+                // catch-up nudge comes off and the strike/cooldown
+                // state starts fresh from the position the viewer
+                // chose — the policy must never "correct" on top of
+                // a deliberate scrub with stale state.
+                hostedDriftStateRef.current = { ...initialHostedDriftState };
+                hostedLastReportedRef.current = null;
+                hostedRef.current?.setRate(1);
                 if (!isPlaying) return;
                 const edge = deriveOffsetSeconds({
                   scheduledStartAt: session?.scheduled_start_at ?? '',
