@@ -107,6 +107,14 @@
          theme (white surface, #f2f2f2 skeleton, own brand mark). */
       .app-splash {
         position: absolute;
+        /* top/right/bottom/left alongside inset (SW v108): the
+           inset shorthand is Chrome 87+ — older TV Chromium drops
+           it, and the splash lost its full-screen anchoring there.
+           The longhands resolve on every engine. */
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
         inset: 0;
         background-color: #ffffff;
         font-family: -apple-system, Roboto, 'Segoe UI', sans-serif;
@@ -272,6 +280,6 @@
         </div>
       </div>
     </div>
-  <script src="/haftawari-samagam/_expo/static/js/web/index-74df67c00427c373beef6712c6eca7e2.js" defer></script>
+  <script src="/haftawari-samagam/_expo/static/js/web/index-68b36365d36b95e59405321948e3efd6.js" defer></script>
 </body>
 </html>
