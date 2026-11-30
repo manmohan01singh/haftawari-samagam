@@ -846,13 +846,26 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // derived from the height cap and the box centres. Portrait
   // phones never reach the cap (it exceeds their width), so the
   // phone layout is byte-identical.
+  //
+  // SW v106 (browser-sweep defect 2): on wide screens the 62%
+  // reserve was still too small — the stage measured ~1060 wide
+  // on a 1920×1080 TV while the chat sat below the player. Wide
+  // screens now get the YouTube-style layout (player left, live
+  // chat in a right-hand rail — see the render) and a taller
+  // reserve: the stage may use up to 80% of the window height,
+  // which at 1080p with the 380px rail yields a ~1290×726 stage
+  // instead of a ~1060×596 one floating in a black slab. The
+  // phone formula is untouched.
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const wideSession = windowWidth >= 1024;
   const [areaWidth, setAreaWidth] = useState(0);
   const onPlayerAreaLayout = useCallback((e: LayoutChangeEvent) => {
     const w = Math.round(e.nativeEvent.layout.width);
     setAreaWidth((prev) => (Math.abs(prev - w) > 1 ? w : prev));
   }, []);
-  const stageHeightCapW = Math.floor(((windowHeight * 0.62) * 16) / 9);
+  const stageHeightCapW = Math.floor(
+    ((windowHeight * (wideSession ? 0.8 : 0.62)) * 16) / 9,
+  );
   const stageBoxWidth = Math.max(
     0,
     Math.min(areaWidth > 0 ? areaWidth : Math.min(windowWidth, 1060), stageHeightCapW),
@@ -1472,6 +1485,21 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     return () => sub.remove();
   }, [chatOpen]);
 
+  // Wide screens (SW v106): YouTube's live layout keeps the chat
+  // beside the player, open — on a TV/desktop-width session the
+  // chat rail therefore opens itself the first time the session
+  // reads as NOW PLAYING. Seeded ONCE per screen mount: a viewer
+  // who closes the rail is never fought, and phone widths never
+  // seed (their panel still opens only from the chat card). The
+  // seed uses React's adjust-state-during-render pattern (the
+  // same one PlaybackHost's stage capture uses) — an effect
+  // would trip the set-state-in-effect lint rule.
+  const [wideChatSeeded, setWideChatSeeded] = useState(false);
+  if (wideSession && !wideChatSeeded && status === 'now_playing') {
+    setWideChatSeeded(true);
+    setChatOpen(true);
+  }
+
   // Leave the participants roster on unmount if still joined.
   const joinedRef = useRef(joined);
   const userRef = useRef(user);
@@ -1546,13 +1574,13 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     // Skeleton in the real watch geometry (player block + sheet lines),
     // not a lone spinner — the layout must not jump when data arrives.
     return (
-      <View style={styles.root}>
+      <View style={[styles.root, wideSession && styles.rootWide]}>
         {/* The skeleton mirrors the loaded layout (loading-state
             audit, 28 Nov 2026): the player block sits in the same
             black, centred, max-width playerArea as the real player
             — uncapped, its 16:9 block outgrew wide viewports and
             the label read as floating in a pale void. */}
-        <View style={[styles.playerArea, { marginTop: insets.top }]} onLayout={onPlayerAreaLayout}>
+        <View style={[styles.playerArea, wideSession && styles.playerAreaWide, { marginTop: insets.top }]} onLayout={onPlayerAreaLayout}>
           <View style={[styles.playerSkeleton, skeletonAspect.heightStyle, stageBoxStyle]} onLayout={skeletonAspect.onLayout}>
             <ActivityIndicator color="#FFFFFF" />
             <Text style={styles.playerSkeletonLabel}>Loading Samagam…</Text>
@@ -1614,7 +1642,16 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // null ref did. YouTube embeds mount from the video id directly.
   const canControlPlayer = isHosted ? video != null : video?.youtube_video_id != null;
   return (
-    <View style={styles.root}>
+    <View style={[styles.root, wideSession && styles.rootWide]}>
+      {/* Wide layout (SW v106): at ≥1024px the content sits in a
+          centred row — player + sheet in the main column, the
+          live-chat panel in a 380px right rail when open (the
+          YouTube live layout; the wide seed above opens it for
+          a live session). The two wrapper Views collapse to a
+          plain flex:1 column at phone widths, so the phone tree
+          lays out exactly as before. */}
+      <View style={wideSession ? styles.wideRow : styles.stackWrap}>
+        <View style={wideSession ? styles.wideMain : styles.stackWrap}>
       {/* Player area (pinned at top, per reference). The marginTop
           is the status-bar inset (APK v3 item 2, user screenshots
           30 Nov 2026): this screen has NO header above the player —
@@ -1622,7 +1659,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           the player frame sat flush against the status bar on
           native. Same pattern as WatchScreen's playerWrap. On web
           insets.top is 0 and the layout is unchanged. */}
-      <View style={[styles.playerArea, { marginTop: insets.top }]} onLayout={onPlayerAreaLayout}>
+      <View style={[styles.playerArea, wideSession && styles.playerAreaWide, { marginTop: insets.top }]} onLayout={onPlayerAreaLayout}>
         {/* Phase 9: NOTHING of ours overlays the player (same rule as
             Watch, round-3). The back control lives in the sheet's
             header zone below — previously it was a dark circle over
@@ -1700,8 +1737,12 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           video ends). No modal, no dim over the player, no card
           floating below other content: the panel's header is the
           first thing under the player and its composer is pinned
-          at the screen's bottom edge. Closing returns the sheet. */}
-      {chatOpen ? (
+          at the screen's bottom edge. Closing returns the sheet.
+          SW v106: on wide screens the panel instead docks into
+          the right rail (rendered after the sheet below) and the
+          sheet stays in the main column — this below-player swap
+          is therefore phone-width only. */}
+      {!wideSession && chatOpen ? (
         <View
           style={styles.chatPanelHost}
           ref={chatPanelRef}
@@ -2106,6 +2147,36 @@ export function SessionWatchScreen({ route, navigation }: Props) {
         ) : null}
       </ScrollView>
       )}
+        </View>
+        {wideSession && chatOpen ? (
+          // The wide chat rail (SW v106): the SAME panel instance
+          // contract as the phone's below-player host — same ref,
+          // same window-Y measurement for the keyboard offset —
+          // only its parent changes. It renders beside the player
+          // instead of replacing the sheet.
+          <View style={styles.wideRail}>
+            <View
+              style={styles.chatPanelHost}
+              ref={chatPanelRef}
+              onLayout={measureChatPanel}
+            >
+              <SessionChat
+                variant="panel"
+                sessionId={sessionId}
+                participantCount={presenceCount ?? undefined}
+                keyboardVerticalOffset={chatPanelTopY ?? 0}
+                hasJoined={joined}
+                onJoinPress={() => void onToggleJoin()}
+                onSignInPress={() => {
+                  setChatOpen(false);
+                  navigation.navigate('SignIn');
+                }}
+                onClose={() => setChatOpen(false)}
+              />
+            </View>
+          </View>
+        ) : null}
+      </View>
       <Toast message={toast} />
     </View>
   );
@@ -2113,6 +2184,26 @@ export function SessionWatchScreen({ route, navigation }: Props) {
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.playerBackground },
+  // Wide layout (SW v106): the root behind the stage stops being
+  // black edge-to-edge — with the stage shrink-wrapped in its
+  // column, a black root read as a full-width black slab with
+  // the picture centred in it (browser-sweep defect 2). The
+  // page background takes over; the stage box itself
+  // (slotBox / thumbnailWrap) keeps the player black.
+  rootWide: { backgroundColor: colors.background },
+  stackWrap: { flex: 1 },
+  wideRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 1720,
+    gap: spacing.lg,
+    paddingHorizontal: spacing.lg,
+  },
+  wideMain: { flex: 1, minWidth: 0 },
+  wideRail: { width: 380, flexShrink: 0 },
+  playerAreaWide: { maxWidth: 1600 },
   playerSkeleton: {
     width: '100%',
     aspectRatio: layout.thumbnailAspectRatio,
