@@ -167,7 +167,12 @@
       }
       .app-splash-thumb {
         width: 100%;
-        aspect-ratio: 16 / 9;
+        /* Padding-top sizing instead of aspect-ratio (SW v104): old
+           TV Chromium (pre-88) has no aspect-ratio, and the splash
+           thumbnail box collapsed there. Percentage padding resolves
+           against the container width on every engine. */
+        height: 0;
+        padding-top: 56.25%;
         background-color: #e5e5e5;
       }
       .app-splash-lines {
@@ -267,6 +272,6 @@
         </div>
       </div>
     </div>
-  <script src="/_expo/static/js/web/index-fa3f6360012340a82f18249ff534920a.js" defer></script>
+  <script src="/_expo/static/js/web/index-392e38d8ca6401fec8475139fb1735d1.js" defer></script>
 </body>
 </html>
