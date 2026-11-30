@@ -338,10 +338,15 @@ export function WatchScreen({ route, navigation }: Props) {
       youtubeVideoId: resolved.youtubeVideoId ?? null,
       videoRowId: resolved.row?.id ?? null,
       title: resolved.title,
-      channelLine: channel?.title ?? resolved.channelTitle,
+      // Admin presenter (presenter everywhere): the mini dock line
+      // names the presenter, not the recording's channel — same
+      // rule as the header row above.
+      channelLine: presenterAdmin
+        ? ADMIN_PRESENTER_TITLE
+        : (channel?.title ?? resolved.channelTitle),
       thumbnailUrl: resolved.thumbnailUrl ?? null,
     };
-  }, [resolved, playerKey, channel]);
+  }, [resolved, playerKey, channel, presenterAdmin]);
 
   // Hand the video to the host once this screen is focused and the
   // navigation transition has settled (same 60 ms lazy-mount delay
