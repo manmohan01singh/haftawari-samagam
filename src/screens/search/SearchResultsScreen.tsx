@@ -344,14 +344,36 @@ export function SearchResultsScreen({ route, navigation }: Props) {
   // 30 s cadence Subscriptions uses. The funnel's own 25 s live
   // TTL gates the real API cost; this never touches search.list.
   const funnelTick = useMetadataRepaint();
+  // SW v116 (Item 4): EFFECTIVE broadcast state. A leg can carry a
+  // result whose own state is stale 'none' (its enrichment raced
+  // the broadcast, or a cached page supplied it) while the shared
+  // funnel — seeded by this screen's own stats backfill seconds
+  // later — already knows the video is live. Counts, the Live
+  // filter and the cards must all read the funnel-resolved state,
+  // or the live result renders as a recording and the Live chip
+  // never appears (the v115 re-check's Sukhmani result: present,
+  // badgeless, "7.3K views · 30 Nov 2026"). Identity is preserved
+  // for results whose state does not change.
+  const effectiveItems = useMemo<VideoResult[]>(
+    () =>
+      allItems.map((v) => {
+        if (!v.youtubeVideoId) return v;
+        const fresh = freshCachedMetadata(v.youtubeVideoId);
+        if (!fresh || fresh.liveBroadcastContent === v.liveBroadcastContent) return v;
+        return { ...v, liveBroadcastContent: fresh.liveBroadcastContent };
+      }),
+    // funnelTick: repaint when the funnel learns a fresher state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allItems, funnelTick],
+  );
   const liveResultIdsKey = useMemo(
     () =>
-      allItems
+      effectiveItems
         .filter((v) => v.liveBroadcastContent === 'live' && v.youtubeVideoId)
         .map((v) => v.youtubeVideoId as string)
         .sort()
         .join(','),
-    [allItems],
+    [effectiveItems],
   );
   useEffect(() => {
     if (!liveResultIdsKey) return;
@@ -363,21 +385,21 @@ export function SearchResultsScreen({ route, navigation }: Props) {
   }, [liveResultIdsKey]);
   const counts = useMemo(
     () => ({
-      all: allItems.length,
-      local: allItems.filter((v) => v.source === 'local').length,
-      youtube: allItems.filter((v) => v.source === 'youtube').length,
-      live: allItems.filter((v) => v.liveBroadcastContent === 'live').length,
+      all: effectiveItems.length,
+      local: effectiveItems.filter((v) => v.source === 'local').length,
+      youtube: effectiveItems.filter((v) => v.source === 'youtube').length,
+      live: effectiveItems.filter((v) => v.liveBroadcastContent === 'live').length,
     }),
-    [allItems],
+    [effectiveItems],
   );
   const items = useMemo(
     () =>
       filter === 'all'
-        ? allItems
+        ? effectiveItems
         : filter === 'live'
-          ? allItems.filter((v) => v.liveBroadcastContent === 'live')
-          : allItems.filter((v) => v.source === filter),
-    [allItems, filter],
+          ? effectiveItems.filter((v) => v.liveBroadcastContent === 'live')
+          : effectiveItems.filter((v) => v.source === filter),
+    [effectiveItems, filter],
   );
   // Exact-match probe for the fuzzy-transparency note: does any
   // result's title contain EVERY word the user typed?
@@ -405,12 +427,23 @@ export function SearchResultsScreen({ route, navigation }: Props) {
         item.channelId && item.channelId === channelResult?.channelId
           ? channelResult.avatarUrl
           : (channel?.avatarUrl ?? null);
+      // SW v116 (Item 3): the HIGHER of the leg's own count and
+      // the funnel-backed backfill — a view count only grows, and
+      // the backfill figure is pin-floored in the funnel, so the
+      // max is the one figure every surface converges on. The old
+      // leg-first preference let a stale leg snapshot paint a
+      // lower figure than another surface showed for the same
+      // video (part of the reload alternation family).
+      const legCount = item.viewCount ?? null;
+      const backfillCount = item.youtubeVideoId
+        ? (statsMap.get(item.youtubeVideoId) ?? null)
+        : null;
       const cardData = searchResultCardData(
         item,
         avatar,
-        // The leg's own count first (N-9): present at first paint;
-        // the batched backfill only fills what no leg carried.
-        item.viewCount ?? (item.youtubeVideoId ? (statsMap.get(item.youtubeVideoId) ?? null) : null),
+        legCount != null && backfillCount != null
+          ? Math.max(legCount, backfillCount)
+          : (legCount ?? backfillCount),
       );
       const card = (
         <ShelfCard

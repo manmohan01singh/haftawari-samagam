@@ -28,6 +28,10 @@ interface YouTubePlayerProps {
    * reports the embed's true state via the IFrame API.
    */
   onPlayingChange?: (playing: boolean) => void;
+  /** Accepted for prop parity with the web player; not reported
+   *  on native (the WebView bridge carries no position channel
+   *  back — getCurrentTime is null here by design). */
+  onTimeUpdate?: (seconds: number) => void;
   /** Fill the parent completely instead of holding a 16:9 box (Shorts). */
   fill?: boolean;
   /** Loop the video when it ends (Shorts behaviour). */

@@ -56,6 +56,14 @@ interface YouTubePlayerProps {
    * never a guess.
    */
   onPlayingChange?: (playing: boolean) => void;
+  /**
+   * The embed's reported position, from the same infoDelivery
+   * messages that feed getCurrentTime (SW v116: PlaybackHost's
+   * event-driven history gate consumes these — player reports
+   * are message events, immune to the timer throttling that
+   * starves interval observers in backgrounded tabs).
+   */
+  onTimeUpdate?: (seconds: number) => void;
 }
 
 const Iframe = 'iframe' as unknown as React.ElementType;
@@ -80,7 +88,7 @@ const Iframe = 'iframe' as unknown as React.ElementType;
  * or its ads once playback is possible.
  */
 export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>(
-  function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, fill, loop, autoplay, muted, facadeDeadlineMs }, ref) {
+  function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, onTimeUpdate, fill, loop, autoplay, muted, facadeDeadlineMs }, ref) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
     // TV fix (SW v104): measured explicit height for the 16:9 wrap —
@@ -102,8 +110,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     const [stuckKey, setStuckKey] = useState<string | null>(null);
     const stuck = stuckKey === loadKey;
     const frameRef = useRef<{ contentWindow: Window | null } | null>(null);
-    const callbacks = useRef({ onReady, onPlayingChange });
-    callbacks.current = { onReady, onPlayingChange };
+    const callbacks = useRef({ onReady, onPlayingChange, onTimeUpdate });
+    callbacks.current = { onReady, onPlayingChange, onTimeUpdate };
     const videoIdRef = useRef(youtubeVideoId);
     videoIdRef.current = youtubeVideoId;
     // Command queue + ready gate (blueprint round 2, A3):
@@ -186,6 +194,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
         if (parsed.event === 'infoDelivery' && parsed.info) {
           if (typeof parsed.info.currentTime === 'number') {
             currentTimeRef.current = parsed.info.currentTime;
+            callbacks.current.onTimeUpdate?.(parsed.info.currentTime);
           }
           if (typeof parsed.info.playerState === 'number') {
             if (parsed.info.playerState === 1) {

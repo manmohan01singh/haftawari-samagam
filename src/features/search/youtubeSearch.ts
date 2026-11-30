@@ -633,7 +633,23 @@ export async function searchUploadsFallbackFor(
   if (ranked.length === 0) return [];
 
   const top = ranked.slice(0, 25);
-  const ids = top.map(({ item }) => item.videoId).join(',');
+  // SW v116 (Item 4): a channel's CURRENT broadcast can rank below
+  // the fuzzy top-25 — dozens of same-titled recordings outscore
+  // the one live stream (proven with the real leg: query "SGPC
+  // LIVE" returned 25 results, zero live, while the live SGPC
+  // Audio stream sat at position 2 of the uploads page). The scan
+  // is recency-ordered, so the newest uploads are where a live or
+  // upcoming broadcast lives: enrich a slice of them in the SAME
+  // videos.list call, and any that both fuzzy-matched the query
+  // (present in `ranked`) and enrich as live/upcoming are admitted
+  // past the cut below. Relevance is unchanged — a broadcast that
+  // does not match the query still never appears.
+  const topIds = new Set(top.map(({ item }) => item.videoId));
+  const rankedById = new Map(ranked.map((entry) => [entry.item.videoId, entry]));
+  const liveCandidates = uploads
+    .slice(0, 15)
+    .filter((u) => !topIds.has(u.videoId) && rankedById.has(u.videoId));
+  const ids = [...top.map(({ item }) => item.videoId), ...liveCandidates.map((u) => u.videoId)].join(',');
   // The enrichment call is NOT fatal (fix round 5, #37): the
   // uploads themselves ride the 6h cache, so under total quota
   // death the titles are already in hand — losing every result
@@ -678,6 +694,31 @@ export async function searchUploadsFallbackFor(
         detail?.statistics?.viewCount != null ? Number(detail.statistics.viewCount) : null,
       score,
       matchKind: kind,
+    });
+  }
+  // SW v116 (Item 4): admit the live candidates the fuzzy cut
+  // dropped — same result shape, their own ranked score.
+  for (const candidate of liveCandidates) {
+    const detail = byId.get(candidate.videoId);
+    const broadcast = detail?.snippet.liveBroadcastContent ?? 'none';
+    if (broadcast === 'none') continue;
+    const entry = rankedById.get(candidate.videoId);
+    if (!entry) continue;
+    const durationSeconds = detail ? parseIso8601Duration(detail.contentDetails.duration) : null;
+    results.push({
+      kind: 'video',
+      source: 'youtube',
+      videoRowId: null,
+      youtubeVideoId: candidate.videoId,
+      title: candidate.title,
+      thumbnailUrl: candidate.thumbnailUrl,
+      durationSeconds: broadcast === 'live' ? null : durationSeconds,
+      publishedAt: candidate.publishedAt,
+      liveBroadcastContent: broadcast,
+      viewCount:
+        detail?.statistics?.viewCount != null ? Number(detail.statistics.viewCount) : null,
+      score: entry.score,
+      matchKind: entry.kind,
     });
   }
   return results;

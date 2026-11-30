@@ -158,7 +158,25 @@ export function supabaseCardData(
   // rows carry no live state, so this comes ONLY from a real YouTube
   // API live lookup for the same video id (fetchChannelLiveAndUpcoming)
   // passed in by the caller — never inferred or invented.
-  const isLive = liveMeta?.liveBroadcastContent === 'live' && liveMeta.youtubeVideoId === video.youtube_video_id;
+  // SW v116 (Item 2): the metadata funnel is a second real source —
+  // when it holds a fresh copy calling this id live (seeded by any
+  // surface's live check or uploads fetch), the card is live even
+  // if this caller's own live map has not landed yet, and the
+  // count resolves caller-map → funnel, both real lookups.
+  const funnelLive =
+    video.youtube_video_id != null
+      ? freshCachedMetadata(video.youtube_video_id)
+      : null;
+  const funnelSaysLive =
+    funnelLive?.liveBroadcastContent === 'live' &&
+    funnelLive.youtubeVideoId === video.youtube_video_id;
+  const isLive =
+    (liveMeta?.liveBroadcastContent === 'live' &&
+      liveMeta.youtubeVideoId === video.youtube_video_id) ||
+    funnelSaysLive;
+  const liveViewers = isLive
+    ? (liveMeta?.concurrentViewers ?? funnelLive?.concurrentViewers ?? null)
+    : null;
   return {
     key: `sb-${video.id}`,
     title: video.title,
@@ -179,8 +197,8 @@ export function supabaseCardData(
     // recording's date — never an invented count. A genuinely live
     // item instead shows its real concurrent-viewer count.
     metaLine: isLive
-      ? liveMeta.concurrentViewers != null
-        ? `${formatCount(liveMeta.concurrentViewers)} watching`
+      ? liveViewers != null
+        ? `${formatCount(liveViewers)} watching`
         : 'Live now'
       : (() => {
           // Fault 5: catalogue rows used to show ONLY a date while
@@ -209,8 +227,25 @@ export function apiCardData(
   channelAvatarUrl: string | null,
   overrides?: { viewCount?: number | null; liveMeta?: YouTubeVideoMetadata | null },
 ): CardVideoData {
+  // SW v116 (Item 2): the item's OWN broadcast state can be a
+  // stale uploads-page snapshot — a stream that started after the
+  // page was cached still says 'none' here, so the card rendered
+  // VOD-style ("views · time ago") and was never even treated as
+  // live (v115 re-check: Sukhmani, DSGMC, Nanded and SGPC live
+  // cards on Subs/Home with no number, not even "Live now"). The
+  // funnel's freshest copy inside its TTL is the authority for
+  // STATE — the same copy the count below already trusts — with
+  // the item's own state as the fallback when the funnel holds
+  // nothing fresh. (An override that positively says 'live' for
+  // this id also wins: a caller's live map is a discovery result.)
+  const funnelFresh = freshCachedMetadata(meta.youtubeVideoId);
+  const effectiveState: YouTubeVideoMetadata['liveBroadcastContent'] =
+    overrides?.liveMeta?.liveBroadcastContent === 'live' &&
+    overrides.liveMeta.youtubeVideoId === meta.youtubeVideoId
+      ? 'live'
+      : (funnelFresh?.liveBroadcastContent ?? meta.liveBroadcastContent);
   let metaLine: string;
-  if (meta.liveBroadcastContent === 'live') {
+  if (effectiveState === 'live') {
     // One live count everywhere (fix round 5, #5): the screen's
     // refreshed live map wins over the count frozen into the feed
     // item when it was gathered — the card and the Watch page read
@@ -254,7 +289,7 @@ export function apiCardData(
       overrides?.liveMeta?.concurrentViewers ??
       null;
     metaLine = viewers != null ? `${formatCount(viewers)} watching` : 'Live now';
-  } else if (meta.liveBroadcastContent === 'upcoming') {
+  } else if (effectiveState === 'upcoming') {
     metaLine = `Upcoming · ${formatDateLine(meta.publishedAt)}`;
   } else {
     const parts: string[] = [];
@@ -280,8 +315,8 @@ export function apiCardData(
     key: `yt-${meta.youtubeVideoId}`,
     title: meta.title,
     thumbnailUrl: listThumbnailUrl(meta.youtubeVideoId, meta.thumbnailUrl),
-    durationSeconds: meta.liveBroadcastContent === 'live' ? null : meta.durationSeconds,
-    broadcastState: meta.liveBroadcastContent,
+    durationSeconds: effectiveState === 'live' ? null : meta.durationSeconds,
+    broadcastState: effectiveState,
     channelLine: meta.channelTitle,
     metaLine,
     channelAvatarUrl,

@@ -338,6 +338,22 @@ export function SubscriptionsScreen({ navigation }: Props) {
         }
       }
     }
+    // SW v116 (Item 2): for the 'all'/'videos' views the live
+    // check's copies must OVERLAY the uploads copies of the same
+    // id. An uploads page cached before a stream started carries
+    // that stream as state 'none' with VOD statistics — left in
+    // place, the grid item itself was a recording (the v115
+    // re-check: live cards rendering "views · time ago"), the
+    // 'videos' filter kept it, and the 'live' filter excluded it.
+    // The live check is the fresher, purpose-built source for
+    // exactly these ids, so its copy replaces the uploads copy.
+    if (filter !== 'live') {
+      for (const c of scopeChannels) {
+        for (const v of liveByChannel.get(c.youtubeChannelId) ?? []) {
+          if (byVideoId.has(v.youtubeVideoId)) byVideoId.set(v.youtubeVideoId, v);
+        }
+      }
+    }
     // Content dedupe (N9): the same programme re-uploaded under
     // different ids (identical title + duration) shows once.
     const clean = dedupeByContent(
@@ -442,7 +458,12 @@ export function SubscriptionsScreen({ navigation }: Props) {
       const base = apiCardData(
         item,
         owner ? avatarFor(owner) : null,
-        item.liveBroadcastContent === 'live'
+        // SW v116 (Item 2): the override is passed whenever the
+        // live check KNOWS this id — not only when the grid item
+        // already calls itself live. A stale uploads item saying
+        // 'none' used to suppress the override entirely, so the
+        // screen's own discovery never reached its card.
+        liveMetaById.has(item.youtubeVideoId)
           ? { liveMeta: liveMetaById.get(item.youtubeVideoId) ?? null }
           : undefined,
       );

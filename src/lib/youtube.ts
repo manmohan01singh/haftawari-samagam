@@ -451,12 +451,18 @@ export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: n
   loadViewCountPins();
   const updated: string[] = [];
   for (const meta of metas) {
-    // Never let an older seed displace a fresher funnel entry.
-    const existing = metadataCache.get(meta.youtubeVideoId);
-    if (existing && existing.fetchedAt >= fetchedAt) continue;
-    // SW v115 (#7): the DURABLE pin joins the v114 funnel pin —
-    // the highest figure ever served for this video, in this
-    // process or any previous one (persisted), is the floor.
+    // SW v116 (#7 remainder): learn the durable pin from EVERY
+    // snapshot the app sees, BEFORE the displacement rule below
+    // can drop the seed. The v115 order consulted the pin only
+    // for seeds that DISPLACED the funnel entry — an older-fetched
+    // snapshot carrying a HIGHER figure (a disk page written
+    // before the API's statistics pipeline lagged) was skipped by
+    // the age rule before the pin ever learned its figure, so
+    // whether a load ended on the higher or lower figure depended
+    // on which cache served first: the re-check's reload
+    // alternation (78.9K ↔ 79K) exactly. A figure the API once
+    // reported is a figure the app may floor at forever — counts
+    // only grow — regardless of the seed's fetch stamp.
     if (meta.viewCount != null) {
       const pin = viewCountPins.get(meta.youtubeVideoId) ?? 0;
       if (meta.viewCount > pin) {
@@ -464,6 +470,30 @@ export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: n
         persistViewCountPins();
       }
     }
+    // Never let an older seed displace a fresher funnel entry.
+    const existing = metadataCache.get(meta.youtubeVideoId);
+    if (existing && existing.fetchedAt >= fetchedAt) {
+      // The seed is dropped, but the pin it raised (or an earlier
+      // one) may sit above the held copy's figure — raise the
+      // held copy in place so the dropped seed still converges
+      // every surface on the highest figure ever seen.
+      const pin = viewCountPins.get(meta.youtubeVideoId) ?? null;
+      if (
+        pin != null &&
+        existing.meta.viewCount != null &&
+        existing.meta.viewCount < pin
+      ) {
+        metadataCache.set(meta.youtubeVideoId, {
+          meta: { ...existing.meta, viewCount: pin },
+          fetchedAt: existing.fetchedAt,
+        });
+        updated.push(meta.youtubeVideoId);
+      }
+      continue;
+    }
+    // SW v115 (#7): the DURABLE pin joins the v114 funnel pin —
+    // the highest figure ever served for this video, in this
+    // process or any previous one (persisted), is the floor.
     const durablePin = viewCountPins.get(meta.youtubeVideoId) ?? null;
     const pinRaised =
       durablePin != null && meta.viewCount != null && meta.viewCount < durablePin
@@ -877,10 +907,36 @@ export async function fetchChannelLiveAndUpcoming(
   channelId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<YouTubeVideoMetadata[]> {
-  const [liveIds, upcomingIds] = await Promise.all([
-    searchVideoIds(`channelId=${encodeURIComponent(channelId)}&eventType=live`, fetchImpl),
-    searchVideoIds(`channelId=${encodeURIComponent(channelId)}&eventType=upcoming`, fetchImpl),
-  ]);
+  // SW v116 (Item 2): live discovery runs TWO legs in parallel.
+  // The search.list leg (below) is precise, but search.list has
+  // its OWN 100-queries/day bucket PER PROJECT, shared by every
+  // user of the shipped keys — measured live on 2026-11-30 ~23:00
+  // IST: all four pool projects returned HTTP 429, so the search
+  // leg rejected wholesale and live discovery produced NOTHING
+  // for any channel whose stream was not already sitting in an
+  // uploads page as state 'live' (only the 24/7 SGPC Audio stream
+  // qualified — the one card that ever showed a number). The new
+  // UPLOADS leg costs only general-bucket units (playlistItems +
+  // videos.list): a channel's live/upcoming streams are its most
+  // recent uploads, and the first uploads page enriched through
+  // the funnel carries their true state AND concurrentViewers.
+  // When search is exhausted the uploads leg alone answers; when
+  // both run, their results union.
+  const uploadsLeg = fetchChannelUploads(`UU${channelId.slice(2)}`, undefined, fetchImpl)
+    .then((page) => page.videos.filter((v) => v.liveBroadcastContent !== 'none'))
+    .catch(() => [] as YouTubeVideoMetadata[]);
+  let liveIds: string[];
+  let upcomingIds: string[];
+  try {
+    [liveIds, upcomingIds] = await Promise.all([
+      searchVideoIds(`channelId=${encodeURIComponent(channelId)}&eventType=live`, fetchImpl),
+      searchVideoIds(`channelId=${encodeURIComponent(channelId)}&eventType=upcoming`, fetchImpl),
+    ]);
+  } catch (searchError) {
+    const uploadsMetas = await uploadsLeg;
+    if (uploadsMetas.length > 0) return uploadsMetas;
+    throw searchError;
+  }
   const ids = [...liveIds, ...upcomingIds.filter((id) => !liveIds.includes(id))];
   const metas = await fetchVideosMetadata(ids, fetchImpl);
   // SW v115 (#41/45 — the Subscriptions split): search.list
@@ -912,15 +968,43 @@ export async function fetchChannelLiveAndUpcoming(
     }
     return false;
   });
-  if (contradicted.length === 0) return metas;
-  const refetched = await fetchVideosMetadata(contradicted, fetchImpl, {
-    bypassCache: true,
-  }).catch(() => [] as YouTubeVideoMetadata[]);
-  if (refetched.length === 0) return metas;
-  const freshById = new Map(refetched.map((m) => [m.youtubeVideoId, m]));
-  return ids
-    .map((id) => freshById.get(id) ?? byId.get(id))
-    .filter((v): v is YouTubeVideoMetadata => Boolean(v));
+  let resolved: YouTubeVideoMetadata[];
+  if (contradicted.length === 0) {
+    resolved = metas;
+  } else {
+    const refetched = await fetchVideosMetadata(contradicted, fetchImpl, {
+      bypassCache: true,
+    }).catch(() => [] as YouTubeVideoMetadata[]);
+    if (refetched.length === 0) {
+      resolved = metas;
+    } else {
+      const freshById = new Map(refetched.map((m) => [m.youtubeVideoId, m]));
+      resolved = ids
+        .map((id) => freshById.get(id) ?? byId.get(id))
+        .filter((v): v is YouTubeVideoMetadata => Boolean(v));
+    }
+  }
+  // SW v116 (Item 2): union the uploads leg in. Its copies come
+  // from a just-fetched uploads page, so for a stream the search
+  // enrichment served stale ('none', or live without a count) the
+  // uploads copy is the fresher truth and wins; a search copy
+  // that already carries the live state and count is kept.
+  const uploadsMetas = await uploadsLeg;
+  if (uploadsMetas.length === 0) return resolved;
+  const merged = new Map(resolved.map((m) => [m.youtubeVideoId, m]));
+  for (const m of uploadsMetas) {
+    const cur = merged.get(m.youtubeVideoId);
+    if (
+      !cur ||
+      (cur.liveBroadcastContent === 'none' && m.liveBroadcastContent !== 'none') ||
+      (m.liveBroadcastContent === 'live' &&
+        m.concurrentViewers != null &&
+        cur.concurrentViewers == null)
+    ) {
+      merged.set(m.youtubeVideoId, m);
+    }
+  }
+  return [...merged.values()];
 }
 
 /**

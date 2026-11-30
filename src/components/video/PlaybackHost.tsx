@@ -51,6 +51,10 @@ import {
   historyGateTick,
   type HistoryGateState,
 } from '../../features/playback/historyGate';
+import {
+  recordHistoryForItem,
+  writeHistoryProgressForItem,
+} from '../../features/playback/historyWrite';
 import { formatClock } from '../../features/library/format';
 import {
   liveLineNextFloor,
@@ -79,17 +83,10 @@ import { serverClock } from '../../features/sessions/serverClock';
 import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { useAuth } from '../../features/auth';
-import {
-  ensureLocalWatch,
-  recordLocalWatch,
-  updateLocalWatchProgress,
-} from '../../features/library/localHistory';
-import {
-  ensureWatchHistory,
-  fetchVideoByRowId,
-  recordWatchHistory,
-  updateWatchHistoryPosition,
-} from '../../lib/videos';
+// SW v116 (Item 1): all history writes go through
+// features/playback/historyWrite — the direct store imports
+// that used to live here moved there with them.
+import { fetchVideoByRowId } from '../../lib/videos';
 import { joinSession, leaveSession } from '../../features/sessions/sessionService';
 import {
   isResumableSessionPosition,
@@ -1764,8 +1761,33 @@ export function PlaybackHost({
         );
       }
     }
+    // SW v116 (Item 1): the close ALSO lands the watch in
+    // history for EVERY item kind, from the same mirrors. Until
+    // now a plain/hosted X-close relied on the item-transition
+    // flush effect running afterwards with a usable observed
+    // position — one more link in the chain that failed the
+    // v115 re-check's hosted watch (57 s + docked + more, X-close,
+    // no record anywhere). The shared writer ensures the record
+    // at ≥5 s and stays update-only below it; live sessions are
+    // excluded inside it.
+    if (it && !it.sessionLive) {
+      const seconds =
+        it.kind === 'hosted'
+          ? hostedTimeRef.current
+          : it.sessionId != null
+            ? sessionTimeRef.current
+            : (ytRef.current?.getCurrentTime() ?? null);
+      if (seconds != null && seconds > 1) {
+        void writeHistoryProgressForItem(
+          it,
+          Math.floor(seconds),
+          historyUserId,
+          it.sessionDurationSeconds ?? null,
+        );
+      }
+    }
     storeClose();
-  }, [storeClose]);
+  }, [storeClose, historyUserId]);
 
   // Transport dispatch for the CURRENT item's ONE player instance
   // (seamless-player fix): a session YouTube item's instance is
@@ -2596,9 +2618,11 @@ export function PlaybackHost({
   // stored position. Until now nothing ever wrote a position:
   // the account row kept the 0 that recordWatchHistory seeds and
   // the device-local entry had no position field at all, so the
-  // (working) resume had nothing to SHOW. Both writers are
-  // update-only — the 5 s history gate above owns row creation,
-  // and neither touches watched_at. Session items are excluded:
+  // (working) resume had nothing to SHOW. SW v116 (Item 1): the
+  // writers now ensure-create through the shared history writer
+  // (they were update-only through v115, which is why a
+  // first-time watch whose gate write failed never appeared
+  // anywhere); neither touches watched_at. Session items are excluded:
   // a session's position is an offset into the broadcast window,
   // not a place in the viewer's history of the recording. The
   // duration rides along once per item (the local entry is
@@ -2617,7 +2641,6 @@ export function PlaybackHost({
     // publishes rescuePosition when it unmounts/blurs).
     if (suppressed) return;
     const ytId = item.youtubeVideoId;
-    const rowId = item.videoRowId;
     const progress: { duration: number | null } = { duration: null };
     void fetchVideosMetadata([ytId])
       .then((metas) => {
@@ -2632,12 +2655,12 @@ export function PlaybackHost({
     // bar and no "Left at" despite the writer existing.
     let lastWhole = 0;
     const writePosition = (whole: number) => {
-      void updateLocalWatchProgress(ytId, whole, progress.duration).catch(() => undefined);
-      if (historyPositionUserId && rowId) {
-        void updateWatchHistoryPosition(historyPositionUserId, rowId, whole).catch(
-          () => undefined,
-        );
-      }
+      // SW v116 (Item 1): the writer ENSURE-creates via the
+      // shared history writer — it was update-only, so a
+      // first-time watch (no gate-created record) ticked
+      // no-ops forever. At ≥5 s the record now exists from the
+      // writer's own ticks; below, the write stays update-only.
+      void writeHistoryProgressForItem(item, whole, historyPositionUserId, progress.duration);
       // SW v114 (Exp B(c)): publish the position on the item
       // itself for the Continue Watching rail's docked merge.
       const st = usePlaybackStore.getState();
@@ -2665,7 +2688,7 @@ export function PlaybackHost({
   // no history entry at all for guests. This writer mirrors the
   // YouTube history writer for hosted items — device-local entry
   // (keyed `hosted:<rowId>`, matching the record gate) plus the
-  // account row when signed in, both update-only — and, for a
+  // account row when signed in (ensure-create since SW v116) — and, for a
   // COMPLETED hosted session, the session resume store as well
   // (the dock-phase twin of SessionWatch's surface writer).
   // Live hosted sessions are excluded: a live offset is the
@@ -2677,7 +2700,6 @@ export function PlaybackHost({
     if (!item || item.kind !== 'hosted' || !item.videoRowId) return;
     if (item.sessionId != null && item.sessionLive) return;
     const rowId = item.videoRowId;
-    const localKey = `hosted:${rowId}`;
     const sessionId = item.sessionId ?? null;
     const progress: { duration: number | null } = {
       duration: item.sessionDurationSeconds ?? null,
@@ -2691,14 +2713,11 @@ export function PlaybackHost({
     }
     let lastWhole = 0;
     const writePosition = (whole: number) => {
-      void updateLocalWatchProgress(localKey, whole, progress.duration).catch(
-        () => undefined,
-      );
-      if (hostedPositionUserId) {
-        void updateWatchHistoryPosition(hostedPositionUserId, rowId, whole).catch(
-          () => undefined,
-        );
-      }
+      // SW v116 (Item 1): ensure-create via the shared history
+      // writer (was update-only — see the plain writer's note).
+      // For a completed hosted SESSION the helper also lands
+      // the history mirror; the session resume write stays here.
+      void writeHistoryProgressForItem(item, whole, hostedPositionUserId, progress.duration);
       if (sessionId) {
         void writeSessionProgress(sessionId, whole).catch(() => undefined);
       }
@@ -2780,23 +2799,21 @@ export function PlaybackHost({
       void writeSessionProgress(sessionProgressId, whole).catch(() => undefined);
       // SW v113 (#53b): a COMPLETED session's position is a place
       // in the recording, so it also lands in the history stores
-      // (update-only — the history gate above owns row creation)
       // and the session's History/Library entries show the same
       // progress bar + "Left at" a plain recording's do. Live
       // sessions never reach this writer (sessionProgressId is
       // null for them): a live offset is not a history position.
-      if (item.youtubeVideoId) {
-        void updateLocalWatchProgress(
-          item.youtubeVideoId,
-          whole,
-          item.sessionDurationSeconds ?? null,
-        ).catch(() => undefined);
-      }
-      if (historyPositionUserId && item.videoRowId) {
-        void updateWatchHistoryPosition(historyPositionUserId, item.videoRowId, whole).catch(
-          () => undefined,
-        );
-      }
+      // SW v116 (Item 1): via the shared writer, so the mirror
+      // ENSURE-creates — the v115 re-check's completed-Diwan
+      // watch (2m15s) updated nothing because its only history
+      // entry was a pre-existing one the gate had made earlier;
+      // a session watched without that luck created nothing.
+      void writeHistoryProgressForItem(
+        item,
+        whole,
+        historyPositionUserId,
+        item.sessionDurationSeconds ?? null,
+      );
       // SW v114 (Exp B(c)): publish the position on the item
       // itself for the Continue Watching rail's docked merge.
       const st = usePlaybackStore.getState();
@@ -2834,55 +2851,32 @@ export function PlaybackHost({
   // registration effect below on purpose: on the commit where a
   // new session item registers (and resets sessionTimeRef), this
   // effect still reads the PREVIOUS session's last position.
-  const prevSessionItemRef = useRef<{
-    sessionId: string;
-    kind: 'youtube' | 'hosted';
-    youtubeVideoId: string | null;
-    videoRowId: string | null;
-  } | null>(null);
+  // SW v116 (Item 1): the ref holds the FULL previous item so
+  // the transition flush can ensure-create through the shared
+  // history writer (a title-less snapshot would poison the
+  // entry it created).
+  const prevSessionItemRef = useRef<PlaybackItem | null>(null);
   React.useEffect(() => {
     const prev = prevSessionItemRef.current;
     const cur =
-      item?.sessionId != null && !item.sessionLive
-        ? {
-            sessionId: item.sessionId,
-            kind: item.kind,
-            youtubeVideoId: item.youtubeVideoId,
-            videoRowId: item.videoRowId,
-          }
-        : null;
-    if (prev && (!cur || cur.sessionId !== prev.sessionId)) {
+      item?.sessionId != null && !item.sessionLive ? item : null;
+    if (prev?.sessionId != null && (!cur || cur.sessionId !== prev.sessionId)) {
       const seconds =
         prev.kind === 'hosted' ? hostedTimeRef.current : sessionTimeRef.current;
       if (seconds != null && seconds > 1) {
         const whole = Math.floor(seconds);
         void writeSessionProgress(prev.sessionId, whole).catch(() => undefined);
         // SW v114 (#53b): the same position also lands in the
-        // history mirrors, keyed exactly as the record gate keyed
-        // the entry — a transition that bypassed the writers must
-        // not leave the History card without its bar.
-        const uid = historyUserId;
-        if (prev.kind === 'hosted') {
-          if (prev.videoRowId) {
-            void updateLocalWatchProgress(`hosted:${prev.videoRowId}`, whole, null).catch(
-              () => undefined,
-            );
-            if (uid) {
-              void updateWatchHistoryPosition(uid, prev.videoRowId, whole).catch(
-                () => undefined,
-              );
-            }
-          }
-        } else if (prev.youtubeVideoId) {
-          void updateLocalWatchProgress(prev.youtubeVideoId, whole, null).catch(
-            () => undefined,
-          );
-          if (uid && prev.videoRowId) {
-            void updateWatchHistoryPosition(uid, prev.videoRowId, whole).catch(
-              () => undefined,
-            );
-          }
-        }
+        // history mirrors — a transition that bypassed the
+        // writers must not leave the History card without its
+        // bar. SW v116: through the shared writer, so the flush
+        // ensure-creates like every other path.
+        void writeHistoryProgressForItem(
+          prev,
+          whole,
+          historyUserId,
+          prev.sessionDurationSeconds ?? null,
+        );
       }
     }
     prevSessionItemRef.current = cur;
@@ -3028,20 +3022,22 @@ export function PlaybackHost({
     if (item.kind === 'youtube' && item.youtubeVideoId && !item.sessionId && rp.seconds > 1) {
       const ytId = item.youtubeVideoId;
       const whole = Math.floor(rp.seconds);
-      void updateLocalWatchProgress(ytId, whole).catch(() => undefined);
+      // SW v116 (Item 1): ensure-create through the shared
+      // writer — a watch that played ENTIRELY in the rescue
+      // (the host writer stood down the whole time) previously
+      // landed only an update against a record that might not
+      // exist; the hand-back is now a create path too. The
+      // duration backfill re-writes through the same helper
+      // when the funnel answers.
+      void writeHistoryProgressForItem(item, whole, historyPositionUserId, null);
       void fetchVideosMetadata([ytId])
         .then((metas) => {
           const d = metas[0]?.durationSeconds ?? null;
           if (d != null) {
-            void updateLocalWatchProgress(ytId, whole, d).catch(() => undefined);
+            void writeHistoryProgressForItem(item, whole, historyPositionUserId, d);
           }
         })
         .catch(() => undefined);
-      if (historyPositionUserId && item.videoRowId) {
-        void updateWatchHistoryPosition(historyPositionUserId, item.videoRowId, whole).catch(
-          () => undefined,
-        );
-      }
     }
     st.setRescuePosition(null);
     if (st.playing) playActivePlayer();
@@ -3257,33 +3253,48 @@ export function PlaybackHost({
         Date.now(),
       );
       if (!record || !it) return;
-      const ytId = it.youtubeVideoId;
-      const rowId = it.videoRowId;
-      // HOSTED items have no YouTube id (SW v113, #53c): the local
-      // store keys hosted entries by the same `hosted:<rowId>`
-      // sentinel the engagement keys use; the entry's videoRowId
-      // is the real catalogue row, so every consumer can open it
-      // as a hosted Watch. The account write keys on rowId alone.
-      const localKey =
-        ytId ?? (it.kind === 'hosted' && rowId ? `hosted:${rowId}` : null);
-      if (localKey) {
-        void recordLocalWatch({
-          youtubeVideoId: localKey,
-          videoRowId: rowId,
-          channelTitle: it.channelLine || null,
-          title: it.title,
-          thumbnailUrl: it.thumbnailUrl,
-          durationSeconds: null,
-        }).catch(() => undefined);
-      }
-      if (rowId && historyUserId) {
-        void recordWatchHistory(historyUserId, rowId, it.channelLine || null).catch(
-          () => undefined,
-        );
-      }
+      // The write itself lives in historyWrite (SW v116): the
+      // gate, the event-driven feed below and the writers all
+      // create through the same entry points.
+      void recordHistoryForItem(it, historyUserId);
     }, 500);
     return () => clearInterval(iv);
   }, [observedItemSeconds, historyUserId]);
+
+  // EVENT-DRIVEN GATE FEED (SW v116, Item 1): the players' own
+  // time reports drive the SAME gate accumulator the interval
+  // above polls. The interval is a timer, and timers are exactly
+  // what a backgrounded/occluded web tab throttles — the v115
+  // re-check environment (an automation-driven tab) starved
+  // every interval-fed create path while event-driven writes
+  // (flushes, hand-backs) landed fine. Player time reports are
+  // message events, not timers: each report whose position
+  // advanced marks the item active for the wall-clock delta
+  // since the last tick, whichever driver delivered it. Both
+  // drivers share the gate state and the observed-position ref,
+  // so they can never double-count a viewing.
+  const noteHistoryTime = useCallback(
+    (it: PlaybackItem, seconds: number) => {
+      if (historyGateRef.current === null) {
+        historyGateRef.current = createHistoryGateState();
+      }
+      const gate = historyGateRef.current;
+      const prev = historyObservedRef.current;
+      const advanced =
+        prev != null && prev.key === it.key && seconds > prev.seconds + 0.25;
+      historyObservedRef.current = { key: it.key, seconds };
+      const { record } = historyGateTick(
+        gate,
+        {
+          key: it.key,
+          active: advanced || usePlaybackStore.getState().playing,
+        },
+        Date.now(),
+      );
+      if (record) void recordHistoryForItem(it, historyUserId);
+    },
+    [historyUserId],
+  );
 
   // POSITION FLUSH (SW v114, #31 + #53b): one helper that lands an
   // item's current position in EVERY store that tracks it — the
@@ -3305,69 +3316,20 @@ export function PlaybackHost({
       }
       // A LIVE session's offset is not a history position.
       if (it.sessionId && it.sessionLive) return;
-      const uid = historyUserId;
-      // SW v115 (history convergence): at or past the history
-      // gate's own 5 s threshold, the flush ENSURES the record
-      // exists in both stores instead of only updating it. The
-      // v114 re-check's split — a hosted watch and a completed
-      // session present in Continue Watching (via the rail's
-      // docked-item synthesis) but absent from the shelf and
-      // /history — was an update-only flush no-oping against a
-      // record the gate's single write never landed. Below the
-      // threshold the flush stays update-only: a sub-5 s look
-      // earns no history entry, exactly as the gate rules.
-      const ensure = whole >= 5;
-      if (it.kind === 'hosted') {
-        if (it.videoRowId) {
-          if (ensure) {
-            void ensureLocalWatch({
-              youtubeVideoId: `hosted:${it.videoRowId}`,
-              videoRowId: it.videoRowId,
-              channelTitle: it.channelLine || null,
-              title: it.title,
-              thumbnailUrl: it.thumbnailUrl,
-              durationSeconds: it.sessionDurationSeconds ?? null,
-              lastPositionSeconds: whole,
-            }).catch(() => undefined);
-            if (uid) {
-              void ensureWatchHistory(uid, it.videoRowId, it.channelLine || null, whole).catch(
-                () => undefined,
-              );
-            }
-          } else {
-            void updateLocalWatchProgress(
-              `hosted:${it.videoRowId}`,
-              whole,
-              it.sessionDurationSeconds ?? null,
-            ).catch(() => undefined);
-            if (uid) {
-              void updateWatchHistoryPosition(uid, it.videoRowId, whole).catch(() => undefined);
-            }
-          }
-        }
-      } else if (it.youtubeVideoId) {
-        if (ensure) {
-          void ensureLocalWatch({
-            youtubeVideoId: it.youtubeVideoId,
-            videoRowId: it.videoRowId,
-            channelTitle: it.channelLine || null,
-            title: it.title,
-            thumbnailUrl: it.thumbnailUrl,
-            durationSeconds: it.sessionDurationSeconds ?? null,
-            lastPositionSeconds: whole,
-          }).catch(() => undefined);
-          if (uid && it.videoRowId) {
-            void ensureWatchHistory(uid, it.videoRowId, it.channelLine || null, whole).catch(
-              () => undefined,
-            );
-          }
-        } else {
-          void updateLocalWatchProgress(it.youtubeVideoId, whole, null).catch(() => undefined);
-          if (uid && it.videoRowId) {
-            void updateWatchHistoryPosition(uid, it.videoRowId, whole).catch(() => undefined);
-          }
-        }
-      }
+      // SW v116 (Item 1): the history half delegates to the
+      // shared writer (features/playback/historyWrite) — the
+      // same ensure-create the position writers and the gate
+      // use. The v115 inline version already ensured at ≥5 s;
+      // what it could not do is fire at all when the exits it
+      // serves were the only writes a starved environment let
+      // through AND the record's create had been entrusted to
+      // the gate alone. Now every path creates.
+      void writeHistoryProgressForItem(
+        it,
+        whole,
+        historyUserId,
+        it.sessionDurationSeconds ?? null,
+      );
     },
     [historyUserId],
   );
@@ -3403,7 +3365,13 @@ export function PlaybackHost({
           ? hostedTimeRef.current
           : prev.sessionId != null
             ? sessionTimeRef.current
-            : null;
+            : // SW v116 (Item 1): plain items fell back to NULL
+              // here — when the gate observer had never ticked
+              // for the outgoing item (a starved-timer tab), its
+              // close/replace flush read nothing and the watch
+              // left no record. The player's own time mirror is
+              // the same source the observer reads.
+              (ytRef.current?.getCurrentTime() ?? null);
     if (seconds != null) flushPositionsForItem(prev, seconds);
   }, [item, flushPositionsForItem]);
   // Pause edge: the moment playback stops — deliberate pause,
@@ -3875,6 +3843,10 @@ export function PlaybackHost({
               onTimeUpdate={(seconds) => {
                 sessionTimeRef.current = seconds;
                 emitSessionPlayerTime(item.key, seconds);
+                // SW v116 (Item 1): feed the history gate from
+                // the player's own reports (event-driven — see
+                // noteHistoryTime).
+                noteHistoryTime(item, seconds);
               }}
               onReady={() => {
                 emitSessionPlayerReady(item.key);
@@ -3961,6 +3933,11 @@ export function PlaybackHost({
                 rescuePosition && rescuePosition.key === item.key ? playing : autoplayEnabled
               }
               onPlayingChange={setPlaying}
+              onTimeUpdate={(seconds) => {
+                // SW v116 (Item 1): event-driven history gate feed
+                // (web reports positions; native never calls this).
+                noteHistoryTime(item, seconds);
+              }}
               onReady={() => {
                 const st = usePlaybackStore.getState();
                 // Fresh-open play intent (viewer fix, 30 Nov
@@ -4181,6 +4158,8 @@ export function PlaybackHost({
               onTimeUpdate={(seconds) => {
                 hostedTimeRef.current = seconds;
                 emitHostedPlayerTime(item.key, seconds);
+                // SW v116 (Item 1): event-driven history gate feed.
+                noteHistoryTime(item, seconds);
               }}
               onUserSeek={(seconds) => emitHostedUserSeek(item.key, seconds)}
               onPlayingChange={(p) => {

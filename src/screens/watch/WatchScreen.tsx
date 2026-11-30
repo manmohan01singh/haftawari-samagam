@@ -73,6 +73,7 @@ import {
   fetchVideoMetadata,
   freshCachedMetadata,
   isShortVideo,
+  peekCachedMetadata,
   type YouTubeChannelInfo,
   type YouTubeVideoMetadata,
 } from '../../lib/youtube';
@@ -283,6 +284,38 @@ export function WatchScreen({ route, navigation }: Props) {
       playbackItemMatchesVideo(docked, videoRowId ?? null, youtubeVideoId ?? null)
     ) {
       return { key: watchKey, resolved: provisionalResolvedFromItem(docked), error: null };
+    }
+    // SW v116 (Item 5): a cold open by YouTube id seeds a
+    // provisional from the metadata funnel's newest copy (any
+    // age — the card the viewer tapped just painted from this
+    // data), or from the bare id when the funnel holds nothing:
+    // the embed needs ONLY the id, so the player mounts and
+    // starts loading on the first frame instead of waiting out
+    // the catalogue-row round-trip behind ~10 s of skeleton
+    // (the v115 re-check's cold Watch). The resolve effect
+    // merges the authoritative row/metadata over the
+    // provisional — same playerKey, so the host item updates
+    // in place and the player never restarts.
+    if (youtubeVideoId && !sessionId) {
+      const peek = peekCachedMetadata(youtubeVideoId)?.meta ?? null;
+      return {
+        key: watchKey,
+        resolved: {
+          youtubeVideoId,
+          source: 'youtube',
+          title: peek?.title ?? '',
+          description: '',
+          channelId: null,
+          channelTitle: peek?.channelTitle ?? '',
+          metaLine: '',
+          thumbnailUrl: peek?.thumbnailUrl ?? null,
+          durationSeconds: peek?.durationSeconds ?? null,
+          row: null,
+          isLive: peek?.liveBroadcastContent === 'live',
+          provisional: true,
+        },
+        error: null,
+      };
     }
     return { key: '', resolved: null, error: null };
   });
