@@ -22,6 +22,7 @@ import { listThumbnailUrl } from '../../components/video/cardData';
 import { SwipeableRow } from '../../features/library/components/SwipeableRow';
 import { VideoListRow } from '../../features/library/components/VideoListRow';
 import { ROW_LIST_PERF } from '../../lib/listPerf';
+import { openVideoWithDockAwareness } from '../../features/playback/openVideo';
 
 type Props = NativeStackScreenProps<LibraryRootStackParamList, 'Playlist'>;
 
@@ -93,7 +94,12 @@ export function PlaylistScreen({ navigation, route }: Props) {
           // carry no channel data — the official channel's name
           // here was wrong for every non-BGSJ video.
           metaLine={`#${item.item.position + 1}`}
-          onPress={(video) => navigation.navigate('Watch', { videoRowId: video.id })}
+          onPress={(video) =>
+            openVideoWithDockAwareness(
+              navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
+              { videoRowId: video.id, youtubeVideoId: video.youtube_video_id },
+            )
+          }
           actionIcon={isOwner ? 'close' : undefined}
           actionLabel="Remove from playlist"
           onAction={isOwner ? () => removeItem(item) : undefined}
@@ -157,7 +163,15 @@ export function PlaylistScreen({ navigation, route }: Props) {
       {detail.items.length > 0 ? (
         <Pressable
           style={styles.playAllButton}
-          onPress={() => navigation.navigate('Watch', { videoRowId: detail.items[0].video.id })}
+          onPress={() =>
+            openVideoWithDockAwareness(
+              navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
+              {
+                videoRowId: detail.items[0].video.id,
+                youtubeVideoId: detail.items[0].video.youtube_video_id,
+              },
+            )
+          }
           accessibilityRole="button"
           accessibilityLabel="Play the first recording in this playlist"
         >

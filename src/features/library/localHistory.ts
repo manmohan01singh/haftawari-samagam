@@ -15,6 +15,7 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useState } from 'react';
+import { fetchVideosMetadata } from '../../lib/youtube';
 
 const STORAGE_KEY = 'hs.localHistory.v1';
 const MAX_ENTRIES = 50;
@@ -150,6 +151,36 @@ export async function clearLocalHistory(): Promise<boolean> {
   return writeAll([]);
 }
 
+/**
+ * Fill missing durations from the metadata funnel (SW v112,
+ * catalogue #53 remainder) for entries that carry a position —
+ * without a duration their progress bar can never render, which
+ * is exactly what the TV Test re-check found on the guest shelf
+ * and rail. The fill is PERSISTED (writeAll) so it is asked for
+ * at most once per entry; failures keep the entries untouched.
+ */
+async function fillLocalDurations(
+  entries: LocalHistoryEntry[],
+): Promise<LocalHistoryEntry[]> {
+  const missing = entries
+    .filter((e) => e.durationSeconds == null && (e.lastPositionSeconds ?? 0) > 0)
+    .map((e) => e.youtubeVideoId);
+  if (missing.length === 0) return entries;
+  const metas = await fetchVideosMetadata(missing).catch(() => []);
+  const durations = new Map(
+    metas
+      .filter((m) => m.durationSeconds != null)
+      .map((m) => [m.youtubeVideoId, m.durationSeconds as number] as const),
+  );
+  if (durations.size === 0) return entries;
+  const filled = entries.map((e) => {
+    const d = durations.get(e.youtubeVideoId);
+    return d != null && e.durationSeconds == null ? { ...e, durationSeconds: d } : e;
+  });
+  await writeAll(filled).catch(() => undefined);
+  return filled;
+}
+
 /** Hook form for screens: reload() refetches from storage (call on focus). */
 export function useLocalHistory(): {
   entries: LocalHistoryEntry[];
@@ -165,6 +196,7 @@ export function useLocalHistory(): {
 
   const reload = useCallback(() => {
     void readAll()
+      .then(fillLocalDurations)
       .then(setEntries)
       .finally(() => setLoading(false));
   }, []);
@@ -172,6 +204,7 @@ export function useLocalHistory(): {
   const refresh = useCallback(() => {
     setRefreshing(true);
     void readAll()
+      .then(fillLocalDurations)
       .then(setEntries)
       .finally(() => {
         setLoading(false);

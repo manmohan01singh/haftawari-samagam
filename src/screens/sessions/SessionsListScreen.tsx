@@ -28,6 +28,7 @@ import {
 import { deriveStatus, isJustEnded, sessionControlOf } from '../../features/sessions/stateMachine';
 import { useAuth } from '../../features/auth';
 import { isSupabaseConfigured } from '../../lib/supabase';
+import { fetchVideosMetadata } from '../../lib/youtube';
 import { useDockInset } from '../../features/playback/useDockInset';
 import type { RootStackParamList } from '../../navigation/types';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -332,6 +333,51 @@ export function SessionsListScreen({ navigation, route }: Props) {
     };
   }, [completedIdsKey, user, isAdmin]);
 
+  // Steer #26 (SW v112): the recordings' own YouTube view counts
+  // for the completed set — one batched videos.list call per
+  // completed-set change, keyed by session id for the card prop.
+  // Hosted sessions (no YouTube id) and unavailable counts simply
+  // never enter the map; their cards show no views line.
+  const [recordingViews, setRecordingViews] = useState<Map<string, number>>(new Map());
+  useEffect(() => {
+    const pairs: { sessionId: string; ytId: string }[] = [];
+    for (const item of items) {
+      const ytId = item.video?.youtube_video_id ?? null;
+      if (!ytId) continue;
+      const effective = deriveStatus({
+        storedStatus: item.session.status,
+        scheduledStartAt: item.session.scheduled_start_at,
+        scheduledEndAt: item.session.scheduled_end_at,
+        durationSeconds: item.video?.duration_seconds ?? null,
+        nowMs,
+      });
+      if (effective === 'completed') pairs.push({ sessionId: item.session.id, ytId });
+    }
+    if (pairs.length === 0) return;
+    let cancelled = false;
+    void fetchVideosMetadata([...new Set(pairs.map((p) => p.ytId))])
+      .then((metas) => {
+        if (cancelled) return;
+        const byYt = new Map(
+          metas
+            .filter((m) => m.viewCount != null)
+            .map((m) => [m.youtubeVideoId, m.viewCount as number] as const),
+        );
+        setRecordingViews(() => {
+          const next = new Map<string, number>();
+          for (const p of pairs) {
+            const v = byYt.get(p.ytId);
+            if (v != null) next.set(p.sessionId, v);
+          }
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [items, nowMs]);
+
   // Wide screens (audit sweep fix, 28 Nov 2026): SectionList has
   // no multi-column mode in this RN version, so the single-column
   // list instead sits in a centred, width-capped column — session
@@ -444,6 +490,11 @@ export function SessionsListScreen({ navigation, route }: Props) {
             ? (joinTotals.get(item.session.id) ?? null)
             : undefined
         }
+        recordingViews={
+          status === 'completed' || status === 'just_ended'
+            ? (recordingViews.get(item.session.id) ?? null)
+            : undefined
+        }
       />
     ),
     [
@@ -454,6 +505,7 @@ export function SessionsListScreen({ navigation, route }: Props) {
       myJoinedIds,
       joinTotals,
       totalsVerified,
+      recordingViews,
     ],
   );
   const renderItem = useCallback(

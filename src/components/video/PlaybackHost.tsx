@@ -75,7 +75,11 @@ import { useAuth } from '../../features/auth';
 import { recordLocalWatch, updateLocalWatchProgress } from '../../features/library/localHistory';
 import { recordWatchHistory, updateWatchHistoryPosition } from '../../lib/videos';
 import { joinSession, leaveSession } from '../../features/sessions/sessionService';
-import { writeSessionProgress } from '../../features/sessions/sessionProgress';
+import {
+  isResumableSessionPosition,
+  readSessionProgress,
+  writeSessionProgress,
+} from '../../features/sessions/sessionProgress';
 import {
   isSessionRosterJoined,
   markSessionRosterLeft,
@@ -2597,32 +2601,45 @@ export function PlaybackHost({
     };
   }, [item, playing, historyPositionUserId, activePlayerTime, suppressed]);
 
-  // SESSION PROGRESS WRITER (SW v111, catalogue #31): the
-  // SessionWatch surface writes a completed session's position to
-  // sessionProgress while IT is mounted — but time played solely
-  // in the DOCK after leaving the surface had no writer, so a
-  // fresh open resumed from the last surface moment instead of
-  // where a long mini stretch actually ended. While the surface
-  // is NOT the active one and a completed (non-live) YouTube
-  // session item plays here, write the same store from the same
-  // player's reported time. Live items are excluded (a live
-  // session is joined at its offset, never resumed); hosted items
-  // report no time through activePlayerTime, so their dock time
-  // remains surface-written only.
+  // SESSION PROGRESS WRITER (SW v111, catalogue #31 → SW v112):
+  // v111 split the writing: SessionWatch wrote while its surface
+  // was up (from the bridge-fed playerTimeRef), this host wrote
+  // only while the surface was NOT the active one, and neither
+  // flushed on the way out. The TV Test re-check's exact flow —
+  // play ~45 s on the surface, leave, CLOSE the mini, reopen —
+  // still restarted at 0:00: whichever link in that chain dropped
+  // the position (the bridge feed into the surface writer, or a
+  // close inside the host writer's first 5 s tick with no flush),
+  // no record survived. This writer is now the SINGLE writer for
+  // a completed (non-live) YouTube session item, surface AND
+  // dock: it ticks from the host's OWN reported time
+  // (activePlayerTime reads sessionTimeRef, which this host's
+  // onTimeUpdate sets directly — no bridge dependency), and its
+  // cleanup flushes the last ticked position, the same pattern
+  // the history position writer above uses. SessionWatch's own
+  // writer remains as a harmless second source writing the same
+  // store. Live items are excluded (a live session is joined at
+  // its offset, never resumed); hosted items report no time
+  // through activePlayerTime, so their time remains
+  // surface-written only.
   const sessionProgressId =
     item?.sessionId != null && !item.sessionLive ? item.sessionId : null;
   React.useEffect(() => {
     if (!sessionProgressId || !item || item.kind !== 'youtube' || !playing) return;
-    if (activeSessionId === sessionProgressId) return;
+    let lastWhole = 0;
     const t = setInterval(() => {
       const seconds = activePlayerTime();
       if (seconds == null || seconds <= 1) return;
-      void writeSessionProgress(sessionProgressId, Math.floor(seconds)).catch(
-        () => undefined,
-      );
+      lastWhole = Math.floor(seconds);
+      void writeSessionProgress(sessionProgressId, lastWhole).catch(() => undefined);
     }, 5000);
-    return () => clearInterval(t);
-  }, [item, playing, sessionProgressId, activeSessionId, activePlayerTime]);
+    return () => {
+      clearInterval(t);
+      if (lastWhole > 1) {
+        void writeSessionProgress(sessionProgressId, lastWhole).catch(() => undefined);
+      }
+    };
+  }, [item, playing, sessionProgressId, activePlayerTime]);
 
   // Live-edge discipline for a DOCKED session (session docking,
   // 29 Nov 2026): a session that was NOW PLAYING when it docked
@@ -3412,6 +3429,41 @@ export function PlaybackHost({
                 } else if (rp && rp.key === item.key && rp.seconds > 1) {
                   sessionEmbedRef.current?.seekTo(rp.seconds);
                   st.setRescuePosition(null);
+                } else if (
+                  item.sessionId &&
+                  !item.sessionLive &&
+                  (item.startSeconds ?? 0) <= 1
+                ) {
+                  // SW v112 (#31): host-side resume enforcement.
+                  // SessionWatch's fresh open normally carries
+                  // the stored position in the mount-frozen
+                  // startSeconds (then this branch is skipped —
+                  // startSeconds > 1). When an open nevertheless
+                  // arrives at 0 despite a stored record — the
+                  // v111 chain's read/open link failing is what
+                  // the TV Test re-check proved — the host seeks
+                  // to the stored place itself at ready, so the
+                  // resume no longer depends on that chain. The
+                  // gate is the store's own: only a position
+                  // meaningfully inside the recording resumes.
+                  // "Watch again from the start" is a seek on the
+                  // already-mounted player, never a remount, so
+                  // this ready-time seek can never undo it. Live
+                  // sessions never reach here (handled above).
+                  const sid = item.sessionId;
+                  void readSessionProgress(sid)
+                    .then((stored) => {
+                      if (
+                        stored &&
+                        isResumableSessionPosition(
+                          stored.seconds,
+                          item.sessionDurationSeconds ?? null,
+                        )
+                      ) {
+                        sessionEmbedRef.current?.seekTo(stored.seconds);
+                      }
+                    })
+                    .catch(() => undefined);
                 }
               }}
             />

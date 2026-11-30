@@ -2,6 +2,7 @@ import {
   OFFICIAL_CHANNEL_HANDLE,
   OFFICIAL_CHANNEL_ID,
   freshCachedMetadata,
+  peekCachedMetadata,
   type YouTubeVideoMetadata,
 } from '../../lib/youtube';
 import {
@@ -21,6 +22,15 @@ export interface CardVideoData {
   /** Stable list key. */
   key: string;
   title: string;
+  /**
+   * Optional SECOND meta line under metaLine (SW v112, steer
+   * #26): used by completed-session cards for the recording's own
+   * YouTube view count, clearly labelled as the recording's views
+   * ("▷ N views on YouTube") and kept apart from the session's
+   * own "N joined" figure, which stays in metaLine. Renderers
+   * show it only when set.
+   */
+  subMetaLine?: string | null;
   /** List-sized thumbnail (never a full-res original in lists). */
   thumbnailUrl: string | null;
   durationSeconds: number | null;
@@ -131,6 +141,19 @@ export function supabaseCardData(
   liveMeta?: YouTubeVideoMetadata | null,
   viewCount?: number | null,
 ): CardVideoData {
+  // One number everywhere (SW v112, TV-test re-check #12): when
+  // the shared funnel holds a view count for this recording it
+  // wins over the caller-passed figure — every fetch in the app
+  // seeds the funnel, so the funnel copy is the freshest copy any
+  // surface has seen, and two surfaces can no longer paint two
+  // vintages of the same count in the same minute. The caller's
+  // figure remains the fallback for ids the funnel has never
+  // held. (Live counts keep their stricter rule below: only a
+  // funnel copy inside its 25 s TTL may paint.)
+  const funnelViewCount = video.youtube_video_id
+    ? (peekCachedMetadata(video.youtube_video_id)?.meta.viewCount ?? null)
+    : null;
+  const effectiveViewCount = funnelViewCount ?? viewCount ?? null;
   // QA issue 49: LIVE badge + "watching" count on Home cards. Archive
   // rows carry no live state, so this comes ONLY from a real YouTube
   // API live lookup for the same video id (fetchChannelLiveAndUpcoming)
@@ -167,8 +190,8 @@ export function supabaseCardData(
           // the line is "▷ views · date", when genuinely unknown it
           // stays date-only — never an invented count.
           const date = formatDateLine(video.published_at ?? video.created_at);
-          if (viewCount != null) {
-            const views = `${formatCount(viewCount)} views`;
+          if (effectiveViewCount != null) {
+            const views = `${formatCount(effectiveViewCount)} views`;
             return date ? `▷ ${views} · ${date}` : `▷ ${views}`;
           }
           return date ? `▷ ${date}` : '';
@@ -216,16 +239,34 @@ export function apiCardData(
     // never the 6 h SWR snapshot v110 banned. Outside the TTL the
     // funnel reads null and the card honestly stays "Live now"
     // until the surface's next live check lands.
+    // SW v112 (#12): the funnel's FRESH copy now outranks the
+    // caller's override. Every fetch that could have produced
+    // the override (fetchVideosMetadata, the getLiveCached disk
+    // seed) already passed through the funnel, so a funnel copy
+    // inside its live TTL is never older than the override — it
+    // is the same fetch, or a later one another surface made.
+    // Preferring it makes Home's liveMap vintage and the funnel
+    // vintage converge on ONE figure: whichever surface fetched
+    // last wins everywhere, instead of Home/Subs painting the
+    // discovery pair and Watch/Channel the funnel pair.
     const viewers =
-      overrides?.liveMeta?.concurrentViewers ??
       freshCachedMetadata(meta.youtubeVideoId)?.concurrentViewers ??
+      overrides?.liveMeta?.concurrentViewers ??
       null;
     metaLine = viewers != null ? `${formatCount(viewers)} watching` : 'Live now';
   } else if (meta.liveBroadcastContent === 'upcoming') {
     metaLine = `Upcoming · ${formatDateLine(meta.publishedAt)}`;
   } else {
     const parts: string[] = [];
-    const views = overrides?.viewCount ?? meta.viewCount;
+    // SW v112 (#12): recorded counts read the funnel's newest
+    // copy first (peekCachedMetadata — any age; view counts only
+    // grow, and every fetch seeds the funnel, so the peeked copy
+    // is the freshest any surface has). The override and the
+    // item's own snapshot remain fallbacks in that order.
+    const views =
+      peekCachedMetadata(meta.youtubeVideoId)?.meta.viewCount ??
+      overrides?.viewCount ??
+      meta.viewCount;
     // SW v109 (#3): the word "views" belongs to the count everywhere —
     // supabaseCardData, Watch and Search already say "▷ N views"; this
     // builder used to drop the word, so the same video read "▷ 67.8K"

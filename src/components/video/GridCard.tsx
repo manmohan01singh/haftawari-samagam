@@ -80,6 +80,12 @@ export const GridCard = memo(function GridCard({ data, onPress, menuActions }: G
             {data.metaLine}
           </Text>
         ) : null}
+        {/* Second meta line (SW v112, steer #26) — see FeedCard. */}
+        {data.subMetaLine ? (
+          <Text style={styles.meta} numberOfLines={1}>
+            {data.subMetaLine}
+          </Text>
+        ) : null}
       </Pressable>
       {menuActions && menuActions.length > 0 ? (
         <CardActionSheet visible={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />

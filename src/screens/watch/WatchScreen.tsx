@@ -665,6 +665,17 @@ export function WatchScreen({ route, navigation }: Props) {
         // by YouTube id (our own database — no API quota involved),
         // then the YouTube API, then a bare-id resolution: the
         // embed needs ONLY the id, metadata is decoration.
+        // SW v112 (#6 cold load): when the open carries the
+        // YouTube id up front, the metadata fetch starts NOW, in
+        // parallel with the catalogue row lookup below — the two
+        // used to run strictly serially (row, THEN metadata), so
+        // a cold Watch paid both round-trips end to end before
+        // its meta line could paint. The promise is consumed
+        // where `meta` is assigned; a row that resolves to a
+        // DIFFERENT id discards it and fetches for that id.
+        const metaPromise = youtubeVideoId
+          ? fetchVideoMetadata(youtubeVideoId).catch(() => null)
+          : null;
         if (videoRowId && isSupabaseConfigured) {
           row = await fetchVideoByRowId(videoRowId).catch(() => null);
         }
@@ -705,7 +716,10 @@ export function WatchScreen({ route, navigation }: Props) {
         // bare-id opens either (fix round 4: quota exhaustion made
         // shared-link watches unplayable — a static poster with no
         // controls and no error that helped anyone).
-        meta = await fetchVideoMetadata(ytId).catch(() => null);
+        meta =
+          metaPromise && ytId === youtubeVideoId
+            ? await metaPromise
+            : await fetchVideoMetadata(ytId).catch(() => null);
         if (!row && !meta) {
           if (!active) return;
           setWatchState({

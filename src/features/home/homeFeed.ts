@@ -484,11 +484,20 @@ export function createHomeFeedPager({ channels, filter }: HomeFeedPagerOptions):
     catalogueLoaded = true;
     if (!includeCatalogue || !isSupabaseConfigured) return;
     try {
-      for (let page = 0; page < MAX_CATALOGUE_PAGES; page++) {
-        const rows = await fetchPublishedVideos(
-          CATALOGUE_PAGE_SIZE,
-          page * CATALOGUE_PAGE_SIZE,
-        );
+      // SW v112 (#6 cold load): the pages are independent range
+      // queries — fetch them in PARALLEL instead of serially
+      // awaiting each page before asking for the next (up to 10
+      // round-trips stood between a cold Home and its first
+      // catalogue twin-check). Semantics preserved: pages are
+      // concatenated in page order and everything past the first
+      // short page is dropped, exactly where the serial loop
+      // used to stop.
+      const pages = await Promise.all(
+        Array.from({ length: MAX_CATALOGUE_PAGES }, (_, page) =>
+          fetchPublishedVideos(CATALOGUE_PAGE_SIZE, page * CATALOGUE_PAGE_SIZE),
+        ),
+      );
+      for (const rows of pages) {
         for (const row of rows) {
           if (filter.kind === 'topic' && !matchesTopic(row.title, filter.keywords)) continue;
           catalogueRows.push(row);

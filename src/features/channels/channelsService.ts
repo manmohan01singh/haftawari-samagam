@@ -255,8 +255,24 @@ export async function fetchActiveChannels(): Promise<AppChannel[]> {
 export function useActiveChannels(): { channels: AppChannel[]; loading: boolean } {
   // Seed from the module cache when present (fetchActiveChannels
   // revalidates against its TTL in the effect below).
-  const [channels, setChannels] = useState<AppChannel[]>(cached?.channels ?? []);
-  const [loading, setLoading] = useState(cached === null);
+  //
+  // SW v112 (#6 cold load): on a cold module the seed is the
+  // STATIC registry itself. Every registry entry now carries its
+  // baked youtubeChannelId (Sakhiyan's was resolved and baked on
+  // 2026-11-27), so resolveRegistryChannels makes no network
+  // calls and the registry IS the list fetchActiveChannels
+  // returns whenever the DB is empty or unreachable — the pager
+  // only ever needed the ids + uploads playlists, which are all
+  // static. Home's feed previously waited on the Supabase
+  // channels round-trip AND the avatar batch before its first
+  // page could even start; now it starts on the seed immediately
+  // and the effect below refines the list (DB union, avatars)
+  // when it lands — the same rebuild the screens already
+  // tolerate when the fetch lands after an empty start.
+  const [channels, setChannels] = useState<AppChannel[]>(
+    cached?.channels ?? APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId),
+  );
+  const [loading, setLoading] = useState(false);
   useEffect(() => {
     let active = true;
     void fetchActiveChannels().then((result) => {

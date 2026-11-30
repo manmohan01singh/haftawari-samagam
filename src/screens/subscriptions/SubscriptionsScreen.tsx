@@ -29,6 +29,7 @@ import {
   type AppChannel,
 } from '../../features/channels';
 import { isShortVideo, type YouTubeVideoMetadata } from '../../lib/youtube';
+import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
 import { FEED_LIST_PERF } from '../../lib/listPerf';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import type { MainTabParamList, RootStackParamList } from '../../navigation/types';
@@ -90,6 +91,8 @@ export function SubscriptionsScreen({ navigation }: Props) {
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { user, profile } = useAuth();
+  // Funnel repaint tick (SW v112, #12/#41) — see renderItem.
+  const funnelTick = useMetadataRepaint();
   const listRef = useRef<FlatList<YouTubeVideoMetadata>>(null);
   useScrollToTop(listRef);
   const { channels, loading: channelsLoading } = useActiveChannels();
@@ -376,6 +379,10 @@ export function SubscriptionsScreen({ navigation }: Props) {
         />
       );
     },
+    // SW v112 (#12/#41): see ChannelScreen — card data resolves
+    // live/recorded counts from the shared funnel at render
+    // time; the list's extraData carries the funnel tick and
+    // repaints the cells when a fresher funnel figure lands.
     [channelById, avatarFor, navigation, shareVideo],
   );
 
@@ -610,6 +617,7 @@ export function SubscriptionsScreen({ navigation }: Props) {
           ref={listRef}
           key={`cols-${columns}`}
           data={visible}
+          extraData={funnelTick}
           numColumns={columns}
           keyExtractor={keyExtractor}
           renderItem={renderItem}

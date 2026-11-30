@@ -41,10 +41,14 @@ import {
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import {
   OFFICIAL_CHANNEL_ID,
+  ensureMetadataFresh,
   fetchVideosMetadata,
   isYouTubeConfigured,
   type YouTubeVideoMetadata,
 } from '../../lib/youtube';
+import { formatCount } from '../../lib/format';
+import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
+import { openVideoWithDockAwareness } from '../../features/playback/openVideo';
 import { getLiveCached, getLiveFresh, invalidateUploadsFirstPages } from '../../features/channels/channelCache';
 import { useDockInset } from '../../features/playback/useDockInset';
 import { fetchSavedVideoIds, setVideoSaved } from '../../lib/videos';
@@ -378,7 +382,26 @@ export function HomeScreen({ navigation }: Props) {
       for (const list of lists) {
         for (const m of list) merged.set(m.youtubeVideoId, m);
       }
-      if (merged.size > 0 || force) setLiveMap(merged);
+      if (merged.size > 0 || force) {
+        // SW v112 (#41/45b): a rediscovery copy that carries NO
+        // count must not erase a count the map already holds —
+        // discovery snapshots can lag the count refresh, and
+        // replacing the map wholesale was one way a card fell
+        // back to bare "Live now". The known count carries over
+        // until a fresher counted copy replaces it.
+        setLiveMap((prev) => {
+          const next = new Map(merged);
+          for (const [id, m] of next) {
+            if (m.concurrentViewers == null) {
+              const old = prev.get(id);
+              if (old?.concurrentViewers != null) {
+                next.set(id, { ...m, concurrentViewers: old.concurrentViewers });
+              }
+            }
+          }
+          return next;
+        });
+      }
     } catch {
       // A failed live check leaves the last known map in place.
     }
@@ -428,9 +451,14 @@ export function HomeScreen({ navigation }: Props) {
         const old = next.get(m.youtubeVideoId) ?? feedMetaById.get(m.youtubeVideoId);
         if (old) {
           const viewCount = m.viewCount ?? old.viewCount;
-          if (old.concurrentViewers !== m.concurrentViewers || old.viewCount !== viewCount) {
+          // SW v112 (#41/45b): a count refresh that returns no
+          // concurrentViewers (a transient API shape) must never
+          // patch a known count DOWN to null — the card would
+          // drop to "Live now" until the next successful tick.
+          const concurrentViewers = m.concurrentViewers ?? old.concurrentViewers;
+          if (old.concurrentViewers !== concurrentViewers || old.viewCount !== viewCount) {
             changed = true;
-            next.set(m.youtubeVideoId, { ...old, concurrentViewers: m.concurrentViewers, viewCount });
+            next.set(m.youtubeVideoId, { ...old, concurrentViewers, viewCount });
           }
         }
       }
@@ -571,6 +599,50 @@ export function HomeScreen({ navigation }: Props) {
             createdBy: stored.createdBy ?? null,
           });
         }
+      } catch {
+        // Storage is a paint accelerator, never a dependency.
+      }
+    })();
+    // SW v112 (#1): seed the NOW PLAYING hero from the persisted
+    // live projection (written by check() above), exactly as the
+    // upcoming card is seeded — an entry paints only while its
+    // stored window still covers now (startAtMs <= now <
+    // endAtMs), and only into still-empty state, so a check()
+    // that already landed is never overwritten by the seed.
+    void (async () => {
+      try {
+        const raw = await AsyncStorage.getItem('haftawari.homeLiveSessions.v1');
+        if (!raw || !active) return;
+        const stored = JSON.parse(raw) as HomeSessionEntry[];
+        if (!Array.isArray(stored)) return;
+        const now = Date.now();
+        const live = stored.filter(
+          (e) => e && e.startAtMs <= now && now < e.endAtMs,
+        );
+        if (live.length === 0) return;
+        setLiveSessions((prev) =>
+          prev.length > 0
+            ? prev
+            : live.map((e) => ({
+                id: e.id,
+                title: e.title,
+                thumbnailUrl: e.thumbnailUrl,
+                channelTitle: e.channelTitle,
+                channelId: e.channelId,
+                createdBy: e.createdBy,
+                startAtMs: e.startAtMs,
+              })),
+        );
+        setLiveSession((prev) =>
+          prev ?? {
+            id: live[0].id,
+            title: live[0].title,
+            thumbnailUrl: live[0].thumbnailUrl,
+          },
+        );
+        setAllSessions((prev) =>
+          prev.live.length > 0 ? prev : { ...prev, live },
+        );
       } catch {
         // Storage is a paint accelerator, never a dependency.
       }
@@ -745,6 +817,24 @@ export function HomeScreen({ navigation }: Props) {
           upcoming: upcomingEntries,
           completed: completedEntries,
         });
+        // SW v112 (#1): persist the LIVE projection the same way
+        // the upcoming card is persisted above. The NOW PLAYING
+        // hero had NO paint source of its own — on a Back-return
+        // the re-mounted screen painted the strip (which always
+        // renders) while the hero waited on this network check,
+        // and the TV Test re-check found it simply absent. The
+        // stored entries carry their effective end, so the mount
+        // seed below can paint only while the window still covers
+        // now; this check remains the truth that replaces or
+        // clears the seed.
+        if (liveEntries.length > 0) {
+          AsyncStorage.setItem(
+            'haftawari.homeLiveSessions.v1',
+            JSON.stringify(liveEntries),
+          ).catch(() => undefined);
+        } else {
+          AsyncStorage.removeItem('haftawari.homeLiveSessions.v1').catch(() => undefined);
+        }
       } catch {
         // Sessions presence on Home is an entry-point nicety; a failed
         // check must never break the feed — the row just stays plain.
@@ -791,10 +881,20 @@ export function HomeScreen({ navigation }: Props) {
   // fix, 29 Nov 2026): a backgrounded PWA throttles the 30s sweep
   // and can drop the realtime socket, so without a focus check a
   // fresh Go LIVE could stay invisible long after it started.
+  // SW v112 (#41/45a): the LIVE COUNTS now refresh on focus too —
+  // they previously refreshed only on cold mount and the 30 s
+  // tick, so a Back-return (exactly the TV Test flow) could sit
+  // on stale or dropped counts indefinitely; the re-check watched
+  // a cached Home return drop BOTH live cards to bare "Live now".
+  // The counts pass runs immediately (the map's known ids), then
+  // discovery re-runs and a second counts pass lands on its fresh
+  // ids — the same chain the mount path runs.
   useFocusEffect(
     useCallback(() => {
       void sessionsCheckRef.current?.();
-    }, []),
+      void refreshLiveCounts();
+      void refreshLive(false).then(() => refreshLiveCounts());
+    }, [refreshLiveCounts, refreshLive]),
   );
 
   // (Re)build the pager for the current chip + channel set and load
@@ -1126,6 +1226,8 @@ export function HomeScreen({ navigation }: Props) {
   // which is one batched call, not a leak.
   const statsAskedRef = useRef(new Set<string>());
   const STATS_ASKED_CAP = 2000;
+  // Funnel repaint tick (SW v112, #12) — see cardDataByKey below.
+  const funnelTick = useMetadataRepaint();
   const cardDataByKey = useMemo(() => {
     const map = new Map<string, CardVideoData>();
     for (const item of feedItems) {
@@ -1145,7 +1247,66 @@ export function HomeScreen({ navigation }: Props) {
       );
     }
     return map;
-  }, [feedItems, avatarUrl, avatarByChannelId, liveMap, statsMap]);
+    // funnelTick (SW v112, #12): the card builders read the shared
+    // metadata funnel at build time — when a fresher funnel figure
+    // lands (this screen's own refresh or another surface's), the
+    // tick bumps and every card repaints with the funnel's newest
+    // figure, so no surface keeps painting its own vintage.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feedItems, avatarUrl, avatarByChannelId, liveMap, statsMap, funnelTick]);
+
+  // SW v112 (#12): keep the funnel fresh for the ids on screen —
+  // a card whose funnel copy is past its TTL triggers the shared
+  // deduped refresh here; the repaint lands via funnelTick above.
+  // TTL-gated inside ensureMetadataFresh, so this costs nothing
+  // while everything is fresh.
+  useEffect(() => {
+    const ids = new Set<string>();
+    for (const item of feedItems) {
+      const id =
+        item.kind === 'catalogue' ? item.video.youtube_video_id : item.meta.youtubeVideoId;
+      if (id) ids.add(id);
+    }
+    if (ids.size > 0) ensureMetadataFresh([...ids]);
+  }, [feedItems]);
+
+  // SW v112 (steer #26): the recordings' own YouTube view counts
+  // for COMPLETED session cards — fetched once per recording id
+  // (asked-set, like the stats backfill above) and rendered as
+  // the card's own labelled second line, never merged with the
+  // session's "N joined".
+  const [sessionRecordingViews, setSessionRecordingViews] = useState<Map<string, number>>(
+    new Map(),
+  );
+  const sessionViewsAskedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!isYouTubeConfigured) return;
+    const missing: string[] = [];
+    for (const e of allSessions.completed) {
+      const id = e.youtubeVideoId;
+      if (id && !sessionViewsAskedRef.current.has(id)) {
+        sessionViewsAskedRef.current.add(id);
+        missing.push(id);
+      }
+    }
+    if (missing.length === 0) return;
+    let active = true;
+    fetchVideosMetadata(missing)
+      .then((metas) => {
+        if (!active || metas.length === 0) return;
+        setSessionRecordingViews((prev) => {
+          const next = new Map(prev);
+          for (const m of metas) {
+            if (m.viewCount != null) next.set(m.youtubeVideoId, m.viewCount);
+          }
+          return next;
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [allSessions.completed]);
 
   useEffect(() => {
     if (!isYouTubeConfigured) return;
@@ -1492,6 +1653,12 @@ export function HomeScreen({ navigation }: Props) {
       // "Just ended" — the Home Sessions strip must not read as a
       // plain streamed count minutes after the session was live.
       const completedLine = e.justEnded ? `Just ended · ${streamed}` : streamed;
+      // Steer #26 (SW v112): the recording's own YouTube views as
+      // a separate labelled line — alongside "N joined", never
+      // merged into it; absent when the count is unavailable.
+      const recordingViews = e.youtubeVideoId
+        ? (sessionRecordingViews.get(e.youtubeVideoId) ?? null)
+        : null;
       return {
         key: `session-completed-${e.id}`,
         title: e.title,
@@ -1500,6 +1667,8 @@ export function HomeScreen({ navigation }: Props) {
         broadcastState: 'none',
         channelLine: presenterLine,
         metaLine: joined != null ? `${completedLine} · ${joined} joined` : completedLine,
+        subMetaLine:
+          recordingViews != null ? `▷ ${formatCount(recordingViews)} views on YouTube` : null,
         channelAvatarUrl: presenterAvatar,
         channelAvatarBuiltInId: presenterBuiltInId,
         youtubeVideoId: null,
@@ -1541,6 +1710,7 @@ export function HomeScreen({ navigation }: Props) {
     sessionTotalsVerified,
     myJoinedSessionIds,
     isAdmin,
+    sessionRecordingViews,
   ]);
 
   const sessionsEmpty =
@@ -1665,12 +1835,16 @@ export function HomeScreen({ navigation }: Props) {
       // Catalogue rows open via their row id (history/saves need it);
       // uploads that matched a catalogue row never reach the feed as
       // uploads (the pager dedupes them), so an upload here opens via
-      // the same API-video watch path Channel/Search use.
-      if (item.kind === 'catalogue') {
-        navigation.navigate('Watch', { videoRowId: item.video.id });
-      } else {
-        navigation.navigate('Watch', { youtubeVideoId: item.meta.youtubeVideoId });
-      }
+      // the same API-video watch path Channel/Search use. Both go
+      // through the dock-aware helper (Experiment B, SW v112): when
+      // the tapped card IS the video docked in the mini, the tap
+      // expands the mini instead of opening a second player.
+      openVideoWithDockAwareness(
+        navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
+        item.kind === 'catalogue'
+          ? { videoRowId: item.video.id, youtubeVideoId: item.video.youtube_video_id }
+          : { youtubeVideoId: item.meta.youtubeVideoId },
+      );
     },
     [navigation],
   );

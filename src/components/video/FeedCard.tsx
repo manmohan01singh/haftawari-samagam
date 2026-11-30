@@ -298,6 +298,15 @@ export const FeedCard = memo(function FeedCard({
                 {data.metaLine}
               </Text>
             ) : null}
+            {/* Second meta line (SW v112, steer #26): a
+                completed-session card's recording views, labelled
+                as the recording's own YouTube views and kept apart
+                from the session's "N joined" in metaLine. */}
+            {data.subMetaLine ? (
+              <Text style={styles.meta} numberOfLines={1} ellipsizeMode="tail">
+                {data.subMetaLine}
+              </Text>
+            ) : null}
           </View>
           {/* Engagement row (QA 48/69, Phase 9 W2): right-aligned,
               inside the card body, 24px icons with even spacing, no

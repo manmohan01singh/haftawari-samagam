@@ -19,6 +19,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
+  ensureMetadataFresh,
   fetchChannelById,
   fetchChannelLiveAndUpcoming,
   fetchChannelUploads,
@@ -332,6 +333,19 @@ export async function getLiveCached(channelId: string): Promise<YouTubeVideoMeta
     // one honestly reads as no count yet.
     const items = overlayFreshestMetadata(entry.value);
     noteVideosMetadataAt(items, Date.now() - entry.ageMs);
+    // SW v112 (#41/45): the seeded copy sits at its TRUE age —
+    // usually past the funnel's 25 s live TTL — so card builders
+    // reading the funnel (cardData) saw NO count and painted
+    // "Live now" on exactly the surfaces that had only ever
+    // served this disk copy, while a surface whose own fresh
+    // fetch had seeded the funnel showed numbers. Kick the
+    // shared deduped refresh for the live ids in the served
+    // copy: the funnel gains a current copy moments later and
+    // every subscribed surface repaints with the same number.
+    const liveIds = items
+      .filter((m) => m.liveBroadcastContent === 'live')
+      .map((m) => m.youtubeVideoId);
+    if (liveIds.length > 0) ensureMetadataFresh(liveIds);
     return items;
   }
   return dedupe(key, async () => {

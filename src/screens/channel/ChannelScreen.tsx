@@ -36,6 +36,7 @@ import {
   type YouTubeVideoMetadata,
 } from '../../lib/youtube';
 import { dedupeByTitleHard } from '../../lib/contentDedupe';
+import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
 import { getLiveCached, getLiveFresh, getUploadsPageCached, invalidateUploadsFirstPages } from '../../features/channels/channelCache';
 import { apiCardData as baseApiCardData, formatDateLine } from '../../components/video/cardData';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -126,6 +127,8 @@ export function ChannelScreen({ route, navigation }: Props) {
   const [uploads, setUploads] = useState<YouTubeVideoMetadata[]>([]);
   const [nextPage, setNextPage] = useState<string | null>(null);
   const [liveItems, setLiveItems] = useState<YouTubeVideoMetadata[]>([]);
+  // Funnel repaint tick (SW v112, #12/#41) — see renderVideo.
+  const funnelTick = useMetadataRepaint();
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -320,6 +323,11 @@ export function ChannelScreen({ route, navigation }: Props) {
         </View>
       );
     },
+    // SW v112 (#12/#41): card data is built here at render time
+    // from the shared funnel — the list's extraData carries the
+    // funnel tick, so when a fresher funnel figure lands the
+    // cells re-render through this same callback and repaint
+    // with the figure every other surface shows.
     [channel, navigation, columns, shareVideo, styles],
   );
 
@@ -622,6 +630,7 @@ export function ChannelScreen({ route, navigation }: Props) {
         onRefresh={onRefresh}
         key={`cols-${columns}`}
         data={data}
+        extraData={funnelTick}
         numColumns={columns}
         columnWrapperStyle={columns > 1 ? styles.columnWrapper : undefined}
         renderItem={renderVideo}

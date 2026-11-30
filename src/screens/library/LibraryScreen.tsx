@@ -57,6 +57,7 @@ import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { UserAvatar } from '../../components/common/UserAvatar';
 import { removeLocalHistoryEntry, useLocalHistory } from '../../features/library/localHistory';
 import { useDockInset } from '../../features/playback/useDockInset';
+import { openVideoWithDockAwareness } from '../../features/playback/openVideo';
 import { PlaylistRow } from '../../features/library/components/PlaylistRow';
 import { H_LIST_PERF } from '../../lib/listPerf';
 
@@ -203,8 +204,18 @@ export function LibraryScreen({ navigation }: Props) {
   // while native keeps the real control.
   const ptr = useWebPullToRefresh({ onRefresh, refreshing });
 
+  // Every video open on this screen goes through the dock-aware
+  // helper (Experiment B, SW v112): a tap on the card of the video
+  // currently docked in the mini must EXPAND it — this screen's
+  // plain row-id navigation was the exact live flow the TV Test
+  // re-check proved still broken after v111 fixed HistoryScreen
+  // alone. See features/playback/openVideo.ts.
   const openVideo = useCallback(
-    (videoId: string) => navigation.navigate('Watch', { videoRowId: videoId }),
+    (videoId: string, youtubeVideoId?: string | null) =>
+      openVideoWithDockAwareness(
+        navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
+        { videoRowId: videoId, youtubeVideoId: youtubeVideoId ?? null },
+      ),
     [navigation],
   );
 
@@ -239,7 +250,7 @@ export function LibraryScreen({ navigation }: Props) {
       return (
         <View style={styles.historyCard}>
           <Pressable
-            onPress={() => openVideo(item.video.id)}
+            onPress={() => openVideo(item.video.id, item.video.youtube_video_id)}
             accessibilityRole="button"
             accessibilityLabel={item.video.title}
           >
@@ -279,6 +290,16 @@ export function LibraryScreen({ navigation }: Props) {
           {item.entry.channel_title ? (
             <Text style={styles.historyChannel} numberOfLines={1}>
               {item.entry.channel_title}
+            </Text>
+          ) : null}
+          {/* "Left at m:ss" on the shelf cards too (SW v112,
+              catalogue #53 remainder): the re-check found the
+              rail's text present but the History shelf cards
+              showing neither it nor (without a duration) the bar.
+              Same stored position, same wording as HistoryScreen. */}
+          {item.entry.last_position_seconds > 0 ? (
+            <Text style={styles.historyChannel} numberOfLines={1}>
+              Left at {formatClock(item.entry.last_position_seconds)}
             </Text>
           ) : null}
         </View>
@@ -575,11 +596,9 @@ export function LibraryScreen({ navigation }: Props) {
                   <View style={styles.historyCard}>
                     <Pressable
                       onPress={() =>
-                        navigation.navigate(
-                          'Watch',
-                          item.videoRowId
-                            ? { videoRowId: item.videoRowId }
-                            : { youtubeVideoId: item.youtubeVideoId ?? undefined },
+                        openVideoWithDockAwareness(
+                          navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
+                          { videoRowId: item.videoRowId, youtubeVideoId: item.youtubeVideoId },
                         )
                       }
                       accessibilityRole="button"
@@ -707,11 +726,9 @@ export function LibraryScreen({ navigation }: Props) {
                 <View style={styles.historyCard}>
                   <Pressable
                     onPress={() =>
-                      navigation.navigate(
-                        'Watch',
-                        item.videoRowId
-                          ? { videoRowId: item.videoRowId }
-                          : { youtubeVideoId: item.youtubeVideoId },
+                      openVideoWithDockAwareness(
+                        navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
+                        { videoRowId: item.videoRowId, youtubeVideoId: item.youtubeVideoId },
                       )
                     }
                     accessibilityRole="button"
@@ -768,6 +785,14 @@ export function LibraryScreen({ navigation }: Props) {
                       {item.channelTitle}
                     </Text>
                   ) : null}
+                  {/* "Left at m:ss" for device-local rows too
+                      (SW v112, #53 remainder) — the guest shelf
+                      carried the bar but not the text. */}
+                  {(item.lastPositionSeconds ?? 0) > 0 ? (
+                    <Text style={styles.historyChannel} numberOfLines={1}>
+                      Left at {formatClock(item.lastPositionSeconds ?? 0)}
+                    </Text>
+                  ) : null}
                 </View>
               )}
             />
@@ -802,11 +827,9 @@ export function LibraryScreen({ navigation }: Props) {
                 <View style={styles.historyCard}>
                   <Pressable
                     onPress={() =>
-                      navigation.navigate(
-                        'Watch',
-                        item.videoRowId
-                          ? { videoRowId: item.videoRowId }
-                          : { youtubeVideoId: item.youtubeVideoId ?? undefined },
+                      openVideoWithDockAwareness(
+                        navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
+                        { videoRowId: item.videoRowId, youtubeVideoId: item.youtubeVideoId },
                       )
                     }
                     accessibilityRole="button"

@@ -18,6 +18,7 @@ import { StackTabBar } from '../../components/layout/StackTabBar';
 import { SwipeableRow } from '../../features/library/components/SwipeableRow';
 import { VideoListRow } from '../../features/library/components/VideoListRow';
 import { ROW_LIST_PERF } from '../../lib/listPerf';
+import { openVideoWithDockAwareness } from '../../features/playback/openVideo';
 
 type Props = NativeStackScreenProps<LibraryRootStackParamList, 'Saved'>;
 
@@ -75,7 +76,12 @@ export function SavedScreen({ navigation }: Props) {
           // with the official channel's name — wrong for 8 of the
           // 9 registry channels. The Library rows omit it too.
           metaLine={`Saved ${formatDateLine(item.entry.saved_at)}`}
-          onPress={(video) => navigation.navigate('Watch', { videoRowId: video.id })}
+          onPress={(video) =>
+            openVideoWithDockAwareness(
+              navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
+              { videoRowId: video.id, youtubeVideoId: video.youtube_video_id },
+            )
+          }
           actionIcon="bookmark"
           actionLabel="Remove from saved"
           onAction={() => unsave(item)}

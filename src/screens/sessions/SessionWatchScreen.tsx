@@ -35,7 +35,12 @@ import {
 } from '../../features/sessions/sessionRoster';
 import { useOfficialChannel } from '../../features/channel';
 import { getChannelInfoCached } from '../../features/channels/channelCache';
-import { OFFICIAL_CHANNEL_ID, type YouTubeChannelInfo } from '../../lib/youtube';
+import {
+  OFFICIAL_CHANNEL_ID,
+  fetchVideoMetadata,
+  type YouTubeChannelInfo,
+} from '../../lib/youtube';
+import { StackTabBar } from '../../components/layout/StackTabBar';
 import {
   ADMIN_PRESENTER_TITLE,
   fetchPresenterProfile,
@@ -204,6 +209,14 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // guests/non-participants get no number rather than a false one.
   const [totalJoined, setTotalJoined] = useState<number | null>(null);
   const [amParticipant, setAmParticipant] = useState(false);
+  // Steer #26 (SW v112): the recording's OWN YouTube view count
+  // for a COMPLETED session — shown as its own labelled chip
+  // beside "N joined", never merged with it and never presented
+  // as session views. Null (chip hidden) when the session is not
+  // completed, the video is hosted, or the count is unavailable.
+  // (The fetch effect sits after the surface-open effect below,
+  // where `video` and `status` are in scope.)
+  const [recordingViews, setRecordingViews] = useState<number | null>(null);
   // Chat-panel keyboard offset (APK v3 item 4): the panel sits BELOW
   // the player, and KeyboardAvoidingView's padding math assumes its
   // frame fills the window — without the host's window-Y as the
@@ -826,6 +839,26 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       hostedSessionPaused: live ? sessionPaused : false,
     });
   }, [session, video, itemKey, isHosted, status, joinReady, sessionId, officialChannel, presenterIsAdmin, durationSeconds, sessionPaused, resumeState]);
+
+  // Steer #26 (SW v112): fetch the recording's own view count
+  // once the session is known completed (see recordingViews).
+  // State is set only inside the async callback (the
+  // set-state-in-effect rule): the not-completed case clears
+  // through the same path.
+  useEffect(() => {
+    let active = true;
+    const ytId = video?.youtube_video_id ?? null;
+    void (async () => {
+      const next =
+        status === 'completed' && ytId
+          ? ((await fetchVideoMetadata(ytId).catch(() => null))?.viewCount ?? null)
+          : null;
+      if (active) setRecordingViews(next);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [status, video?.youtube_video_id]);
 
   // Live → completed while watching: the presentation flips with
   // the Samagam (chromeless live → replay with controls, from 0).
@@ -1950,6 +1983,30 @@ export function SessionWatchScreen({ route, navigation }: Props) {
                 isCompleted ? totalJoined : joinedCount
               } joined`}</Text>
             </View>
+            {/* Steer #26 (SW v112): the recording's own YouTube
+                views as a SEPARATE chip in the same row — labelled
+                as the recording's views, alongside "N joined",
+                never merged with it. Hidden when unavailable. */}
+            {isCompleted && recordingViews != null ? (
+              <View style={styles.countChip}>
+                <MaterialIcons name="play-arrow" size={15} color={colors.textSecondary} />
+                <Text style={styles.countChipText}>
+                  {`▷ ${formatCount(recordingViews)} views on YouTube`}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : isCompleted && recordingViews != null ? (
+          // The views chip must not depend on the joined chip's
+          // visibility gate: a guest who may not see a joined
+          // total still sees the recording's public views.
+          <View style={styles.countsRow}>
+            <View style={styles.countChip}>
+              <MaterialIcons name="play-arrow" size={15} color={colors.textSecondary} />
+              <Text style={styles.countChipText}>
+                {`▷ ${formatCount(recordingViews)} views on YouTube`}
+              </Text>
+            </View>
           </View>
         ) : null}
 
@@ -2253,6 +2310,20 @@ export function SessionWatchScreen({ route, navigation }: Props) {
           </View>
         ) : null}
       </View>
+      {/* Steer #30 (SW v112, direct user order "All fixed krr"):
+          the standard bottom bar, like every other stack screen
+          (History, Sessions list, Channel… render StackTabBar) —
+          SessionWatch was the odd one out, a dead end whose only
+          exits were Back or the dock. In-flow at the root's foot:
+          it takes layout space, so it cannot overlap the player,
+          the sheet or the chat panel (the panel's composer now
+          pins above the bar instead of the screen edge). The
+          mini dock needs no adjustment — PlaybackHost already
+          reserves a full bottom-bar height above EVERY route,
+          so a docked other item floats above this bar exactly as
+          it does over the tab bar. No tab is highlighted: this
+          screen belongs to no tab. */}
+      <StackTabBar navigation={navigation} />
       <Toast message={toast} />
     </View>
   );

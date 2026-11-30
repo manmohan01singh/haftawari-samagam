@@ -23,11 +23,7 @@ import {
 } from '../../features/library/localHistory';
 import type { HistoryItem } from '../../features/library/types';
 import type { LibraryRootStackParamList } from '../../features/library/screenTypes';
-import {
-  playbackItemMatchesVideo,
-  usePlaybackStore,
-  watchRouteParamsForItem,
-} from '../../features/playback/playbackStore';
+import { openVideoWithDockAwareness } from '../../features/playback/openVideo';
 import { goBackOrTab } from '../../navigation/safeBack';
 import { StackHeader } from '../../components/layout/StackHeader';
 import { StackTabBar } from '../../components/layout/StackTabBar';
@@ -234,50 +230,23 @@ export function HistoryScreen({ navigation }: Props) {
     }, [user, history.loading, mergeLocalIntoAccount]),
   );
 
-  // ── Open a history row (Experiment B, SW v111) ─────────────────
-  // Tapping the row for the video that is CURRENTLY DOCKED used to
-  // kill the mini and do a fresh Watch load. The divergence: this
-  // screen's rows navigate by videoRowId alone, so WatchScreen
-  // froze its playerKey as `row:<id>` — while the docked item may
-  // have been opened by youtubeVideoId (Home / Search / the dock's
-  // own expand) and carry that as its key. playbackStore.open()
-  // already treats a same-key open out of mini as an expand, but
-  // the keys never matched, so it saw a new item and the host
-  // remounted. When the tapped video IS the live store item
-  // (matched on either real id — playbackItemMatchesVideo), this
-  // is an expand, not an open: expand() the dock and navigate with
-  // ONLY the param form that produced the docked item's key
-  // (watchRouteParamsForItem), so WatchScreen re-derives exactly
-  // that key and its focus hand-off lands as the same-item expand
-  // the store already implements. A docked SESSION item returns
-  // to its SessionWatch surface, exactly as the dock's own expand
-  // does. Anything else keeps the plain fresh-open navigation.
+  // ── Open a history row (Experiment B, SW v111 → v112) ─────────
+  // Tapping the row for the video that is CURRENTLY DOCKED must
+  // EXPAND the mini, not kill it with a fresh Watch load. SW v111
+  // implemented that here, in this screen only — and the TV Test
+  // re-check proved the live flow never reaches this screen's
+  // logic: the testers tapped the card in the LIBRARY History
+  // shelf / Continue Watching rail, which navigated plainly. The
+  // logic now lives in ONE shared helper
+  // (features/playback/openVideo.ts) used by every library-style
+  // surface, this screen included; see its header for the full
+  // root-cause note and the harness repro.
   const openHistoryVideo = useCallback(
     (target: { videoRowId?: string | null; youtubeVideoId?: string | null }) => {
-      const st = usePlaybackStore.getState();
-      const docked = st.item;
-      if (
-        docked &&
-        st.mode !== 'closed' &&
-        playbackItemMatchesVideo(
-          docked,
-          target.videoRowId ?? null,
-          target.youtubeVideoId ?? null,
-        )
-      ) {
-        st.expand();
-        if (docked.sessionId) {
-          navigation.navigate('SessionWatch', { sessionId: docked.sessionId });
-        } else {
-          navigation.navigate('Watch', watchRouteParamsForItem(docked));
-        }
-        return;
-      }
-      if (target.videoRowId) {
-        navigation.navigate('Watch', { videoRowId: target.videoRowId });
-      } else if (target.youtubeVideoId) {
-        navigation.navigate('Watch', { youtubeVideoId: target.youtubeVideoId });
-      }
+      openVideoWithDockAwareness(
+        navigation.navigate as unknown as (route: string, params?: Record<string, unknown>) => void,
+        target,
+      );
     },
     [navigation],
   );

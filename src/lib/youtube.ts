@@ -245,6 +245,89 @@ export function freshCachedMetadata(youtubeVideoId: string): YouTubeVideoMetadat
 }
 
 /**
+ * The funnel's newest copy of a video, WHATEVER its age (SW v112,
+ * TV-test re-check #12). freshCachedMetadata above is the
+ * paint-gate for LIVE counts (a stale "watching" figure must never
+ * paint — the v110 rule). Recorded view counts are different: they
+ * only ever grow, and the re-check showed two surfaces painting
+ * two different funnel-vintage figures in the same minute because
+ * each card fell back to its own fetch-moment snapshot whenever
+ * the funnel copy had crossed the 5-minute TTL. The unification
+ * rule is now: a card paints the funnel's NEWEST figure (this
+ * peek) whenever the funnel holds one — every fetch in the app
+ * seeds the funnel, so the funnel copy is never older than the
+ * snapshot a surface fetched for itself — and the surface
+ * triggers a refresh (ensureMetadataFresh below) whenever the
+ * peeked copy is older than its TTL, repainting when it lands
+ * via subscribeToMetadataUpdates. The age is returned so callers
+ * can make exactly that judgement.
+ */
+export function peekCachedMetadata(
+  youtubeVideoId: string,
+): { meta: YouTubeVideoMetadata; fetchedAt: number } | null {
+  return metadataCache.get(youtubeVideoId) ?? null;
+}
+
+/** True when the funnel holds no copy of this video inside its TTL. */
+function metadataNeedsRefresh(youtubeVideoId: string): boolean {
+  return freshCachedMetadata(youtubeVideoId) == null;
+}
+
+const metadataListeners = new Set<(ids: string[]) => void>();
+
+/**
+ * Hear about funnel updates (SW v112): fired from
+ * noteVideosMetadataAt with the ids whose funnel copy actually
+ * changed. Screens subscribe (useMetadataRepaint) so a card whose
+ * figure was stale repaints the moment the refresh it triggered
+ * lands — the second half of the one-number rule (the first half
+ * is painting the funnel's newest figure in the first place).
+ */
+export function subscribeToMetadataUpdates(
+  listener: (ids: string[]) => void,
+): () => void {
+  metadataListeners.add(listener);
+  return () => {
+    metadataListeners.delete(listener);
+  };
+}
+
+function notifyMetadataUpdated(ids: string[]): void {
+  if (ids.length === 0) return;
+  for (const listener of metadataListeners) {
+    try {
+      listener(ids);
+    } catch {
+      // A broken listener must never break a fetch path.
+    }
+  }
+}
+
+const metadataRefreshInflight = new Map<string, Promise<unknown>>();
+
+/**
+ * Trigger a background funnel refresh for the ids whose funnel
+ * copy is missing or past its TTL (SW v112). Deduped by id set —
+ * every card on a screen asking at once costs one batched
+ * videos.list call, and ids the funnel still trusts are skipped
+ * by fetchVideosMetadata itself, so this is free when everything
+ * is fresh. Fire-and-forget: failures keep the last figure, and
+ * the next trigger retries.
+ */
+export function ensureMetadataFresh(youtubeVideoIds: string[]): void {
+  const stale = youtubeVideoIds.filter((id) => id && metadataNeedsRefresh(id));
+  if (stale.length === 0) return;
+  const key = stale.slice().sort().join(',');
+  if (metadataRefreshInflight.has(key)) return;
+  const promise = fetchVideosMetadata(stale)
+    .catch(() => undefined)
+    .finally(() => {
+      metadataRefreshInflight.delete(key);
+    });
+  metadataRefreshInflight.set(key, promise);
+}
+
+/**
  * Overlay the funnel's freshest copy onto metadata obtained
  * elsewhere (SW v111, TV-test re-check #12). The disk caches
  * (channelCache uploads/live pages) embed the statistics snapshot
@@ -292,6 +375,7 @@ export function noteVideosMetadata(metas: YouTubeVideoMetadata[]): void {
  */
 export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: number): void {
   if (metas.length === 0) return;
+  const updated: string[] = [];
   for (const meta of metas) {
     // Never let an older seed displace a fresher funnel entry.
     const existing = metadataCache.get(meta.youtubeVideoId);
@@ -300,12 +384,14 @@ export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: n
     // so the eviction below really drops the OLDEST entry.
     metadataCache.delete(meta.youtubeVideoId);
     metadataCache.set(meta.youtubeVideoId, { meta, fetchedAt });
+    updated.push(meta.youtubeVideoId);
   }
   while (metadataCache.size > META_CACHE_MAX_ENTRIES) {
     const oldest = metadataCache.keys().next().value;
     if (oldest === undefined) break;
     metadataCache.delete(oldest);
   }
+  notifyMetadataUpdated(updated);
 }
 
 /**

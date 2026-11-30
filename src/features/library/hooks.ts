@@ -21,6 +21,7 @@ import {
   fetchSavedItems,
 } from './libraryService';
 import type { HistoryItem, LikedItem, PlaylistDetail, PlaylistSummary, SavedItem } from './types';
+import { fetchVideosMetadata } from '../../lib/youtube';
 
 /** The signed-in Supabase user (or null), kept in sync with auth state. */
 export function useCurrentUser(): { user: User | null; loading: boolean } {
@@ -128,9 +129,46 @@ function useListResource<T>(fetcher: (() => Promise<T[]>) | null, depsKey: strin
   return { data, loading, refreshing, error, reload, refresh, setData: update };
 }
 
+/**
+ * Fill missing recording durations from the metadata funnel
+ * (SW v112, catalogue #53 remainder). The progress bar and the
+ * Continue Watching qualification both need duration_seconds,
+ * but catalogue rows frequently carry NULL there — the TV Test
+ * re-check's rail card showed its stored position ("Left at
+ * 0:54") with NO bar for exactly that reason. One batched
+ * videos.list call per load fills the gaps IN MEMORY only (the
+ * DB row is not ours to rewrite from a read path); failures keep
+ * the rows as they were.
+ */
+async function fillHistoryDurations(items: HistoryItem[]): Promise<HistoryItem[]> {
+  const missing = [
+    ...new Set(
+      items
+        .filter((i) => i.video.duration_seconds == null && i.video.youtube_video_id)
+        .map((i) => i.video.youtube_video_id as string),
+    ),
+  ];
+  if (missing.length === 0) return items;
+  const metas = await fetchVideosMetadata(missing).catch(() => []);
+  const durations = new Map(
+    metas
+      .filter((m) => m.durationSeconds != null)
+      .map((m) => [m.youtubeVideoId, m.durationSeconds as number] as const),
+  );
+  if (durations.size === 0) return items;
+  return items.map((i) => {
+    const d = i.video.youtube_video_id ? durations.get(i.video.youtube_video_id) : undefined;
+    return d != null && i.video.duration_seconds == null
+      ? { ...i, video: { ...i.video, duration_seconds: d } }
+      : i;
+  });
+}
+
 export function useHistory(userId: string | null): ListResource<HistoryItem> {
   return useListResource(
-    userId && isSupabaseConfigured ? () => fetchHistory(userId) : null,
+    userId && isSupabaseConfigured
+      ? async () => fillHistoryDurations(await fetchHistory(userId))
+      : null,
     `history:${userId ?? 'none'}`,
   );
 }

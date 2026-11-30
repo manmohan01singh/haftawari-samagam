@@ -8,6 +8,7 @@ import { useAspectHeight } from '../../../lib/useAspectHeight';
 import type { SessionStatus } from '../../../types/database';
 import { useWatchingCount } from '../../presence/useWatchingCount';
 import { formatCountdown, formatEndedAgo, formatSessionDateTime, formatStartedAgo, formatStreamedAgo } from '../format';
+import { formatCount } from '../../../lib/format';
 import { deriveEffectiveEndMs, isJustEnded, sessionControlOf } from '../stateMachine';
 import type { SessionWithVideo } from '../sessionService';
 import { SessionStatusBadge } from './SessionStatusBadge';
@@ -33,6 +34,14 @@ interface SessionCardProps {
    * viewer; the card then shows no joined figure at all.
    */
   totalJoined?: number | null;
+  /**
+   * The recording's OWN YouTube view count (steer #26, SW v112),
+   * supplied by the list screen for COMPLETED sessions only.
+   * Rendered as its own line, labelled as the recording's views
+   * — alongside the "N joined" in the schedule line, never
+   * merged with it. Undefined/null = unavailable; no line.
+   */
+  recordingViews?: number | null;
 }
 
 /**
@@ -40,7 +49,7 @@ interface SessionCardProps {
  * (radius 12), status badge bottom-right, 2-line title, one grey
  * schedule line. All text comes from the real session + video rows.
  */
-export const SessionCard = memo(function SessionCard({ item, effectiveStatus, nowMs, onPress, presenceKeyHint, totalJoined }: SessionCardProps) {
+export const SessionCard = memo(function SessionCard({ item, effectiveStatus, nowMs, onPress, presenceKeyHint, totalJoined, recordingViews }: SessionCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   // TV fix (SW v104): measured explicit height for the thumbnail box.
@@ -152,6 +161,14 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
         <Text style={styles.schedule} numberOfLines={1}>
           {scheduleLine}
         </Text>
+        {effectiveStatus === 'completed' && recordingViews != null ? (
+          // Steer #26 (SW v112): the recording's own YouTube views
+          // on their own line — the schedule line above keeps the
+          // session's "N joined"; the two numbers are never merged.
+          <Text style={styles.videoTitle} numberOfLines={1}>
+            {`▷ ${formatCount(recordingViews)} views on YouTube`}
+          </Text>
+        ) : null}
         {video?.published_at && effectiveStatus !== 'completed' ? (
           // The recording's own date (fix round 6, R5-13): a title
           // carrying "(03/12/20)" beside a "Sun, 29 Nov" schedule
