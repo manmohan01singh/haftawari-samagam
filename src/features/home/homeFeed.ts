@@ -81,6 +81,14 @@ export function feedItemYoutubeId(item: HomeFeedItem): string | null {
 export const HOME_CHIPS = [
   'All',
   'Live',
+  // 'Sessions' is NOT a feed filter: it switches Home to the
+  // sessions view (live / upcoming / completed Samagam sessions,
+  // built from the sessions table in HomeScreen). It sits beside
+  // 'Live' in the row (user order, 30 Nov 2026: a sessions tab on
+  // Home so the sangat can see which sessions exist, which are
+  // coming, and which already played). resolveChipFilter is never
+  // called with it — HomeScreen's startFeed short-circuits first.
+  'Sessions',
   'Simran',
   'Katha',
   'Kirtan',
