@@ -1,12 +1,12 @@
-import { useFocusEffect } from '@react-navigation/native';
-import * as ImagePicker from 'expo-image-picker';
+import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navigation/native';
 import React, { useCallback, useMemo, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { useServerClock } from '../../sessions/hooks/useServerClock';
 import { deriveStatus, sessionControlOf } from '../../sessions/stateMachine';
 import { spacing, typography, useTheme, type ThemeColors } from '../../../theme';
+import type { AdminStackParamList } from '../../../navigation/types';
 import type { SessionStatus, Video } from '../../../types/database';
 import {
   cancelSession,
@@ -21,14 +21,9 @@ import {
   endSessionNow,
   listSessionTemplates,
   listTemplateSessions,
-  resolveVideoForQuickCreate,
   setSessionTemplateActive,
   setVideoChannel,
-  setVideoDescription,
-  setVideoPublishState,
-  setVideoThumbnail,
   updateSessionTitle,
-  updateVideoTitle,
   type SessionTemplateWithVideo,
   type SessionWithVideo,
 } from '../adminService';
@@ -39,11 +34,6 @@ import {
   ADMIN_PRESENTER_CHANNEL_ID,
   ADMIN_PRESENTER_TITLE,
 } from '../../channel/presenter';
-import {
-  ThumbnailCropSheet,
-  resolveCropSource,
-  type CropSource,
-} from '../components/ThumbnailCropSheet';
 import { AdminGate, type AdminContext } from '../components/AdminGate';
 import {
   AdminButton,
@@ -56,7 +46,6 @@ import {
   SectionTitle,
   createAdminStyles,
   formatDateTime,
-  formatDuration,
   sessionStatusTone,
   friendlyError,
 } from '../components/AdminUi';
@@ -174,43 +163,11 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   // minute — kept in state so validation stays a pure function of it.
   const [nowTs, setNowTs] = useState(0);
 
-  // Quick-create state (user order, 29 Nov 2026): the SIMPLE path —
-  // paste a link, see the video, pick a date/time, one button. The
-  // full scheduling form below stays for the cases that need it.
-  const [quickUrl, setQuickUrl] = useState('');
-  const [quickVideo, setQuickVideo] = useState<Video | null>(null);
-  const [quickTitle, setQuickTitle] = useState('');
-  // Simple-flow completion (user spec, 29 Nov 2026): description is
-  // edited in this same flow, and the END date/time is auto-filled
-  // (start + the recording's length) but hand-editable — once the
-  // admin touches the end fields, auto-fill leaves them alone.
-  const [quickDesc, setQuickDesc] = useState('');
-  const [quickEndDate, setQuickEndDate] = useState(todayLocalDate());
-  const [quickEndTime, setQuickEndTime] = useState('16:00');
-  const [quickEndTouched, setQuickEndTouched] = useState(false);
-  // Channel pick (user, 29 Nov 2026): 'original' = the channel the
-  // recording came from (the default); otherwise a registry
-  // channel's YouTube id. The session is presented under the pick.
-  // 'admin' (presenter everywhere, user 30 Nov 2026) presents it by
-  // the admin — "Uploaded by Admin" + their DP, as in Hosted.
-  const [quickChannelPick, setQuickChannelPick] = useState<string>('original');
-  const pickedQuickChannel = (video: Video) =>
-    quickChannelPick === ADMIN_PRESENTER_CHANNEL_ID
-      ? { channelId: ADMIN_PRESENTER_CHANNEL_ID, channelTitle: ADMIN_PRESENTER_TITLE }
-      : quickChannelPick === 'original'
-        ? { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null }
-        : (() => {
-            const found = APP_REGISTRY_CHANNELS.find((c) => c.youtubeChannelId === quickChannelPick);
-            return found
-              ? { channelId: found.youtubeChannelId, channelTitle: found.title }
-              : { channelId: video.channel_id ?? null, channelTitle: video.channel_title ?? null };
-          })();
-  const [quickDate, setQuickDate] = useState(todayLocalDate());
-  const [quickTime, setQuickTime] = useState('16:00');
-  // Admin presenter (presenter everywhere): mirror the Hosted flow —
-  // when the pick is 'admin', the sentinel is ALSO written,
-  // best-effort, to the video row, so the Watch page and cards
-  // present the admin too, not only the session surfaces.
+  // Admin presenter helper (presenter everywhere, user 30 Nov
+  // 2026): when a channel pick is 'admin', mirror the Hosted flow —
+  // the sentinel is ALSO written, best-effort, to the video row, so
+  // the Watch page and cards present the admin too, not only the
+  // session surfaces.
   const applyAdminPresenterToVideo = async (video: Video, pick: string) => {
     if (pick !== ADMIN_PRESENTER_CHANNEL_ID) return;
     try {
@@ -219,13 +176,7 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
       // Session is what matters; the video row write is a bonus.
     }
   };
-  // A picked custom thumbnail (compressed JPEG data URI), saved onto
-  // the video when the session is created — same pipeline as the
-  // Videos / Hosted screens.
-  const [quickThumb, setQuickThumb] = useState<string | null>(null);
-  const [quickBusy, setQuickBusy] = useState<'fetch' | 'create' | 'live' | 'save' | null>(null);
-  const [quickError, setQuickError] = useState<string | null>(null);
-  const [quickNotice, setQuickNotice] = useState<string | null>(null);
+  const navigation = useNavigation<NavigationProp<AdminStackParamList>>();
 
   useFocusEffect(
     useCallback(() => {
@@ -425,297 +376,6 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
       setFormError(friendlyError(err));
     } finally {
       setCreating(false);
-    }
-  };
-
-  // ── Quick create ─────────────────────────────────────────────────
-  // Editing the link after a fetch discards the resolved video: the
-  // preview on screen must always be the video the link points to.
-  const onQuickUrlChange = (value: string) => {
-    setQuickUrl(value);
-    setQuickNotice(null);
-    if (quickVideo) {
-      setQuickVideo(null);
-      setQuickThumb(null);
-    }
-  };
-
-  // Auto end = start + the recording's length, split back into
-  // local date/time parts for the (editable) end fields.
-  const autoEndParts = (dateStr: string, timeStr: string, durationSeconds: number | null) => {
-    const startIso = toIso(dateStr.trim(), timeStr.trim());
-    if (!startIso || !durationSeconds) return null;
-    const end = new Date(Date.parse(startIso) + durationSeconds * 1000);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return {
-      date: `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())}`,
-      time: `${pad(end.getHours())}:${pad(end.getMinutes())}`,
-    };
-  };
-  const syncQuickEnd = (
-    dateStr: string,
-    timeStr: string,
-    durationSeconds: number | null,
-    touched: boolean,
-  ) => {
-    if (touched) return;
-    const parts = autoEndParts(dateStr, timeStr, durationSeconds);
-    if (parts) {
-      setQuickEndDate(parts.date);
-      setQuickEndTime(parts.time);
-    }
-  };
-  const onQuickDateChange = (v: string) => {
-    const d = maskDate(v);
-    setQuickDate(d);
-    syncQuickEnd(d, quickTime, quickVideo?.duration_seconds ?? null, quickEndTouched);
-  };
-  const onQuickTimeChange = (v: string) => {
-    const t = maskTime(v);
-    setQuickTime(t);
-    syncQuickEnd(quickDate, t, quickVideo?.duration_seconds ?? null, quickEndTouched);
-  };
-
-  const onQuickFetch = async () => {
-    if (quickBusy) return;
-    const input = quickUrl.trim();
-    setQuickError(null);
-    setQuickNotice(null);
-    if (!input) {
-      setQuickError('Paste a YouTube link first.');
-      return;
-    }
-    setQuickBusy('fetch');
-    try {
-      const { video, reused } = await resolveVideoForQuickCreate(input, ctx.userId);
-      setQuickVideo(video);
-      setQuickTitle(video.title);
-      setQuickDesc(video.description ?? '');
-      setQuickThumb(null);
-      setQuickEndTouched(false);
-      setQuickChannelPick('original');
-      syncQuickEnd(quickDate, quickTime, video.duration_seconds, false);
-      setQuickNotice(
-        reused
-          ? 'That video is already in the library — using the existing copy below.'
-          : 'Video added to the library. Check it below, then create the session.',
-      );
-    } catch (err) {
-      setQuickVideo(null);
-      setQuickError(friendlyError(err));
-    } finally {
-      setQuickBusy(null);
-    }
-  };
-
-  // Pick → CROP sheet (APK v3 item 9) → data URI held in quickThumb;
-  // the photo is only SAVED (setVideoThumbnail) when the session is
-  // created (applyQuickEdits). Same flow as AdminVideosScreen /
-  // AdminHostedScreen.
-  const [quickCropSource, setQuickCropSource] = useState<CropSource | null>(null);
-  const onQuickPickThumb = async () => {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      setQuickError('Photo access is needed to choose a thumbnail.');
-      return;
-    }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      quality: 1,
-    });
-    if (result.canceled || !result.assets?.[0]) return;
-    try {
-      setQuickCropSource(await resolveCropSource(result.assets[0]));
-    } catch (err) {
-      setQuickError(friendlyError(err));
-    }
-  };
-
-  // Everything the admin changed in this one flow — recording title,
-  // description, custom thumbnail — written to the video row itself,
-  // so it shows the same everywhere (user spec, 29 Nov 2026).
-  const applyQuickEdits = async (video: Video): Promise<Video> => {
-    let v = video;
-    const nextTitle = quickTitle.trim();
-    if (nextTitle && nextTitle !== v.title) {
-      v = await updateVideoTitle(v, nextTitle, ctx.userId);
-    }
-    if (quickDesc !== (v.description ?? '')) {
-      v = await setVideoDescription(v, quickDesc, ctx.userId);
-    }
-    if (quickThumb) {
-      await setVideoThumbnail(v.id, quickThumb, ctx.userId);
-      v = { ...v, thumbnail_url: quickThumb };
-    }
-    return v;
-  };
-
-  const onQuickCreate = async () => {
-    // Same-frame double-tap guard, same as the full form's onCreate.
-    if (quickBusy || !quickVideo) return;
-    setQuickError(null);
-    setQuickNotice(null);
-    const startIso = toIso(quickDate.trim(), quickTime.trim());
-    if (!startIso) {
-      setQuickError('Enter the date as YYYY-MM-DD and the time as HH:MM (24-hour).');
-      return;
-    }
-    if (new Date(startIso).getTime() <= Date.now()) {
-      setQuickError('Start must be in the future — pick a later date or time.');
-      return;
-    }
-    // End: the admin's fields win (auto-filled from the recording's
-    // length, hand-editable). Fall back to the auto value if the
-    // fields were somehow cleared.
-    const endIso =
-      toIso(quickEndDate.trim(), quickEndTime.trim()) ??
-      (quickVideo.duration_seconds
-        ? new Date(Date.parse(startIso) + quickVideo.duration_seconds * 1000).toISOString()
-        : null);
-    if (endIso && Date.parse(endIso) <= Date.parse(startIso)) {
-      setQuickError('The end must be after the start — check the end date/time.');
-      return;
-    }
-    setQuickBusy('create');
-    try {
-      let video = quickVideo;
-      // Sessions only show for published videos, so publishing is
-      // part of this one tap — not a separate trip to the Videos
-      // screen.
-      if (video.publish_state !== 'published') {
-        video = await setVideoPublishState(video, 'published', ctx.userId);
-      }
-      video = await applyQuickEdits(video);
-      await applyAdminPresenterToVideo(video, quickChannelPick);
-      const session = await createSession(
-        {
-          videoId: video.id,
-          title: null,
-          scheduledStartAt: startIso,
-          scheduledEndAt: endIso,
-          ...pickedQuickChannel(video),
-        },
-        ctx.userId,
-      );
-      const videoRef = {
-        id: video.id,
-        title: video.title,
-        youtube_video_id: video.youtube_video_id,
-        thumbnail_url: video.thumbnail_url,
-        duration_seconds: video.duration_seconds,
-        source: video.source ?? 'youtube',
-      };
-      setSessions((prev) => [{ ...session, video: videoRef }, ...(prev ?? [])]);
-      setPublishedVideos((prev) =>
-        prev.some((v) => v.id === video.id)
-          ? prev.map((v) => (v.id === video.id ? video : v))
-          : [video, ...prev],
-      );
-      // Success line lives in the quick panel itself (the shared
-      // notice renders below the full form — too far from the tap).
-      setQuickNotice(
-        `Session created — UPCOMING, starts ${formatDateTime(startIso)}${endIso ? `, ends ${formatDateTime(endIso)}` : ''}.`,
-      );
-      // Reset the panel clean, ready for the next link.
-      setQuickUrl('');
-      setQuickVideo(null);
-      setQuickTitle('');
-      setQuickDesc('');
-      setQuickThumb(null);
-      setQuickEndTouched(false);
-      setQuickDate(todayLocalDate());
-      setQuickTime('16:00');
-    } catch (err) {
-      setQuickError(friendlyError(err));
-    } finally {
-      setQuickBusy(null);
-    }
-  };
-
-  // GO LIVE from Quick Create (user, 29 Nov 2026): same one-tap path
-  // as onQuickCreate — publish + thumbnail — but the session starts
-  // THIS moment; no date/time to fill. The scheduled Create session
-  // button stays for sessions planned ahead.
-  const onQuickGoLive = async () => {
-    if (quickBusy || !quickVideo) return;
-    setQuickError(null);
-    setQuickNotice(null);
-    setQuickBusy('live');
-    try {
-      let video = quickVideo;
-      if (video.publish_state !== 'published') {
-        video = await setVideoPublishState(video, 'published', ctx.userId);
-      }
-      video = await applyQuickEdits(video);
-      await applyAdminPresenterToVideo(video, quickChannelPick);
-      const startIso = new Date().toISOString();
-      const endIso = video.duration_seconds
-        ? new Date(Date.parse(startIso) + video.duration_seconds * 1000).toISOString()
-        : null;
-      const session = await createSession(
-        {
-          videoId: video.id,
-          title: null,
-          scheduledStartAt: startIso,
-          scheduledEndAt: endIso,
-          ...pickedQuickChannel(video),
-        },
-        ctx.userId,
-      );
-      const videoRef = {
-        id: video.id,
-        title: video.title,
-        youtube_video_id: video.youtube_video_id,
-        thumbnail_url: video.thumbnail_url,
-        duration_seconds: video.duration_seconds,
-        source: video.source ?? 'youtube',
-      };
-      setSessions((prev) => [{ ...session, video: videoRef }, ...(prev ?? [])]);
-      setPublishedVideos((prev) =>
-        prev.some((v) => v.id === video.id)
-          ? prev.map((v) => (v.id === video.id ? video : v))
-          : [video, ...prev],
-      );
-      setQuickNotice(`LIVE now: "${video.title}" — playing as a session from this moment.`);
-      setQuickUrl('');
-      setQuickVideo(null);
-      setQuickTitle('');
-      setQuickDesc('');
-      setQuickThumb(null);
-      setQuickEndTouched(false);
-    } catch (err) {
-      setQuickError(friendlyError(err));
-    } finally {
-      setQuickBusy(null);
-    }
-  };
-
-  // SAVE (draft) — the flow's other ending (user spec, 29 Nov 2026):
-  // the recording + every edit is saved to the library as a draft;
-  // no session is created. Publish / schedule / Go LIVE can all
-  // happen later from Admin → Videos.
-  const onQuickSaveDraft = async () => {
-    if (quickBusy || !quickVideo) return;
-    setQuickError(null);
-    setQuickNotice(null);
-    setQuickBusy('save');
-    try {
-      const video = await applyQuickEdits(quickVideo);
-      setQuickNotice(
-        video.publish_state === 'published'
-          ? `Saved: "${video.title}" — it was already public; your edits are saved.`
-          : `Saved as draft: "${video.title}" — publish, schedule or Go LIVE any time from Admin → Videos.`,
-      );
-      setQuickUrl('');
-      setQuickVideo(null);
-      setQuickTitle('');
-      setQuickDesc('');
-      setQuickThumb(null);
-      setQuickEndTouched(false);
-    } catch (err) {
-      setQuickError(friendlyError(err));
-    } finally {
-      setQuickBusy(null);
     }
   };
 
@@ -955,236 +615,17 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   return (
     <AdminScroll>
       <View style={styles.form}>
-        <SectionTitle>Quick create — paste a link</SectionTitle>
+        <SectionTitle>Add a recording</SectionTitle>
         <Text style={styles.help}>
-          The one simple flow: paste a link → Fetch brings the title, length and thumbnail →
-          fix the title, description or thumbnail right here → pick the start (the end is
-          filled automatically from the length — change it only if you want) → finish with
-          Publish, Go LIVE now, or Save as draft. No other screen, nothing else to fill.
+          New recordings — a YouTube link or an uploaded file — are added with the one
+          step-by-step flow. It ends with publish, Go LIVE now, schedule, or save as draft, so
+          most new samagams never need the form below at all.
         </Text>
-
-        <Text style={adminStyles.fieldLabel}>YouTube link</Text>
-        <TextInput
-          style={adminStyles.input}
-          value={quickUrl}
-          onChangeText={onQuickUrlChange}
-          placeholder="https://youtu.be/…"
-          placeholderTextColor={colors.textSecondary}
-          autoCapitalize="none"
-          autoCorrect={false}
-          accessibilityLabel="YouTube link"
-        />
         <AdminButton
-          title={quickBusy === 'fetch' ? 'Fetching…' : 'Fetch video'}
+          title="Add video — step by step"
           variant="primary"
-          disabled={quickBusy != null || !quickUrl.trim()}
-          onPress={() => void onQuickFetch()}
+          onPress={() => navigation.navigate('AdminAddVideo')}
         />
-
-        {quickError ? <ErrorBanner message={quickError} /> : null}
-        {quickNotice ? <Text style={styles.notice}>{quickNotice}</Text> : null}
-
-        {quickVideo ? (
-          <>
-            <View style={styles.quickPreview}>
-              {(quickThumb ?? quickVideo.thumbnail_url) ? (
-                <Image
-                  source={{ uri: (quickThumb ?? quickVideo.thumbnail_url) as string }}
-                  style={styles.quickThumb}
-                />
-              ) : (
-                <View style={[styles.quickThumb, styles.quickThumbEmpty]} />
-              )}
-              <View style={styles.quickMeta}>
-                <Text style={styles.cardTitle} numberOfLines={2}>
-                  {quickTitle.trim() ? quickTitle : quickVideo.title}
-                </Text>
-                <Text style={styles.meta}>
-                  Length {formatDuration(quickVideo.duration_seconds)}
-                  {quickVideo.publish_state !== 'published'
-                    ? ' · will be published when you create the session'
-                    : ''}
-                </Text>
-                {quickThumb ? (
-                  <Text style={styles.meta}>Custom thumbnail chosen — saved on create.</Text>
-                ) : null}
-              </View>
-            </View>
-
-            <View style={styles.actions}>
-              <AdminButton
-                title={quickThumb ? 'Change thumbnail photo' : 'Change thumbnail (optional)'}
-                disabled={quickBusy != null}
-                onPress={() => void onQuickPickThumb()}
-              />
-              {quickThumb ? (
-                <AdminButton
-                  title="Remove custom thumbnail"
-                  disabled={quickBusy != null}
-                  onPress={() => setQuickThumb(null)}
-                />
-              ) : null}
-            </View>
-
-            <Text style={adminStyles.fieldLabel}>Recording title</Text>
-            <TextInput
-              style={adminStyles.input}
-              value={quickTitle}
-              onChangeText={setQuickTitle}
-              placeholder={quickVideo.title}
-              placeholderTextColor={colors.textSecondary}
-              accessibilityLabel="Recording title"
-            />
-
-            <Text style={adminStyles.fieldLabel}>Description (shown under the video)</Text>
-            <TextInput
-              style={[adminStyles.input, styles.descInput]}
-              value={quickDesc}
-              onChangeText={setQuickDesc}
-              placeholder="Write the description the sangat will read…"
-              placeholderTextColor={colors.textSecondary}
-              multiline
-              numberOfLines={4}
-              accessibilityLabel="Description (shown under the video)"
-            />
-
-            <Text style={adminStyles.fieldLabel}>Session channel</Text>
-            <Text style={styles.help}>
-              The session shows under this channel. Default: the channel this recording
-              originally came from
-              {quickVideo.channel_title ? ` — ${quickVideo.channel_title}` : ''}. Pick another
-              only if the samagam is being presented by a different channel. “Uploaded by
-              Admin” shows your profile photo with that label instead of a channel.
-            </Text>
-            <Pressable
-              style={[styles.channelOption, quickChannelPick === 'admin' && styles.channelOptionOn]}
-              onPress={() => setQuickChannelPick('admin')}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: quickChannelPick === 'admin' }}
-            >
-              <Text style={styles.channelOptionText}>Uploaded by Admin</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.channelOption, quickChannelPick === 'original' && styles.channelOptionOn]}
-              onPress={() => setQuickChannelPick('original')}
-              accessibilityRole="radio"
-              accessibilityState={{ selected: quickChannelPick === 'original' }}
-            >
-              <Text style={styles.channelOptionText}>
-                Original channel{quickVideo.channel_title ? ` — ${quickVideo.channel_title}` : ''}
-              </Text>
-            </Pressable>
-            {APP_REGISTRY_CHANNELS.filter((c) => c.youtubeChannelId).map((c) => (
-              <Pressable
-                key={c.youtubeChannelId}
-                style={[
-                  styles.channelOption,
-                  quickChannelPick === c.youtubeChannelId && styles.channelOptionOn,
-                ]}
-                onPress={() => setQuickChannelPick(c.youtubeChannelId)}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: quickChannelPick === c.youtubeChannelId }}
-              >
-                <Text style={styles.channelOptionText}>{c.title}</Text>
-              </Pressable>
-            ))}
-
-            <View style={styles.dateRow}>
-              <View style={styles.dateField}>
-                <Text style={adminStyles.fieldLabel}>Start date</Text>
-                <TextInput
-                  style={adminStyles.input}
-                  value={quickDate}
-                  onChangeText={onQuickDateChange}
-                  maxLength={10}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor={colors.textSecondary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="numbers-and-punctuation"
-                />
-              </View>
-              <View style={styles.dateField}>
-                <Text style={adminStyles.fieldLabel}>Start time</Text>
-                <TextInput
-                  style={adminStyles.input}
-                  value={quickTime}
-                  onChangeText={onQuickTimeChange}
-                  maxLength={5}
-                  placeholder="16:00"
-                  placeholderTextColor={colors.textSecondary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="numbers-and-punctuation"
-                />
-              </View>
-            </View>
-            <View style={styles.dateRow}>
-              <View style={styles.dateField}>
-                <Text style={adminStyles.fieldLabel}>End date (auto)</Text>
-                <TextInput
-                  style={adminStyles.input}
-                  value={quickEndDate}
-                  onChangeText={(v) => {
-                    setQuickEndTouched(true);
-                    setQuickEndDate(maskDate(v));
-                  }}
-                  maxLength={10}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor={colors.textSecondary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="numbers-and-punctuation"
-                />
-              </View>
-              <View style={styles.dateField}>
-                <Text style={adminStyles.fieldLabel}>End time (auto)</Text>
-                <TextInput
-                  style={adminStyles.input}
-                  value={quickEndTime}
-                  onChangeText={(v) => {
-                    setQuickEndTouched(true);
-                    setQuickEndTime(maskTime(v));
-                  }}
-                  maxLength={5}
-                  placeholder="18:00"
-                  placeholderTextColor={colors.textSecondary}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="numbers-and-punctuation"
-                />
-              </View>
-            </View>
-            <Text style={styles.help}>
-              Dates are YYYY-MM-DD and times 24-hour HH:MM in your device&rsquo;s local time.
-              The end is filled automatically — start + the recording&rsquo;s length — and
-              follows the start until you change it yourself.
-              {quickEndTouched ? ' You changed the end by hand; it will stay as you set it.' : ''}
-            </Text>
-
-            <AdminButton
-              title={quickBusy === 'create' ? 'Publishing…' : 'Publish — create session'}
-              variant="primary"
-              disabled={quickBusy != null}
-              onPress={() => void onQuickCreate()}
-            />
-            <AdminButton
-              title={quickBusy === 'live' ? 'Going LIVE…' : 'Go LIVE now — no date/time'}
-              disabled={quickBusy != null}
-              onPress={() => void onQuickGoLive()}
-            />
-            <AdminButton
-              title={quickBusy === 'save' ? 'Saving…' : 'Save as draft'}
-              disabled={quickBusy != null}
-              onPress={() => void onQuickSaveDraft()}
-            />
-            <Text style={styles.help}>
-              Publish makes the session at the start time above. “Go LIVE now” starts it this
-              very moment. “Save as draft” only saves the recording + your edits to the
-              library — no session yet.
-            </Text>
-          </>
-        ) : null}
       </View>
 
       <View style={styles.form}>
@@ -1741,15 +1182,6 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
           );
         })
       )}
-      <ThumbnailCropSheet
-        source={quickCropSource}
-        onCancel={() => setQuickCropSource(null)}
-        onDone={(dataUri) => {
-          setQuickCropSource(null);
-          setQuickThumb(dataUri);
-          setQuickError(null);
-        }}
-      />
     </AdminScroll>
   );
 }
@@ -1761,12 +1193,7 @@ export function AdminSessionsScreen() {
 
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   form: { gap: spacing.md },
-  quickPreview: { flexDirection: 'row', gap: spacing.md, alignItems: 'center' },
-  quickThumb: { width: 120, height: 68, borderRadius: 8, backgroundColor: colors.surfaceVariant },
-  quickThumbEmpty: { borderWidth: 1, borderColor: colors.border },
-  quickMeta: { flex: 1, gap: spacing.xs },
   help: { ...typography.body, color: colors.textSecondary },
-  descInput: { minHeight: 96, textAlignVertical: 'top' },
   channelOption: {
     borderWidth: 1,
     borderColor: colors.border,

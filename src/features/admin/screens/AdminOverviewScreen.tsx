@@ -3,7 +3,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import React, { useCallback, useState, useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
-import { spacing, typography, useTheme, type ThemeColors } from '../../../theme';
+import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import type { AdminStackParamList } from '../../../navigation/types';
 import { fetchOverviewCounts, type OverviewCounts } from '../adminService';
 import { AdminGate } from '../components/AdminGate';
@@ -20,8 +20,8 @@ import {
 type Props = NativeStackScreenProps<AdminStackParamList, 'AdminOverview'>;
 
 const LINKS: { route: keyof AdminStackParamList; label: string; hint: string }[] = [
-  { route: 'AdminVideos', label: 'Videos', hint: 'Add samagams from YouTube, publish or unpublish' },
-  { route: 'AdminHosted', label: 'Hosted videos', hint: 'Original files from the rights holder, authorization-gated publishing' },
+  { route: 'AdminVideos', label: 'Videos', hint: 'Publish or unpublish, thumbnails, Go LIVE' },
+  { route: 'AdminHosted', label: 'Hosted videos', hint: 'Manage uploaded originals from the rights holder' },
   { route: 'AdminChannels', label: 'Channels', hint: 'Choose which YouTube channels appear in the app' },
   { route: 'AdminSessions', label: 'Sessions', hint: 'Schedule synchronized Samagam sessions' },
   { route: 'AdminCategories', label: 'Categories', hint: 'Organise the archive shelves' },
@@ -62,6 +62,26 @@ function OverviewContent({ navigation }: { navigation: Props['navigation'] }) {
 
   return (
     <AdminScroll>
+      {/* The ONE way to add a recording (user order, 30 Nov 2026):
+          the step-by-step Add video flow — link or upload, then
+          details, thumbnail, presenter, when, deploy. */}
+      <Pressable
+        style={({ pressed }) => [styles.addVideoButton, pressed && styles.linkRowPressed]}
+        onPress={() => navigation.navigate('AdminAddVideo')}
+        accessibilityRole="button"
+        accessibilityLabel="Add video: step by step — YouTube link or upload a file, then publish, go live or schedule"
+      >
+        <MaterialIcons name="add-circle" size={30} color={colors.subscribeText} />
+        <View style={styles.linkText}>
+          <Text style={styles.addVideoLabel}>Add video</Text>
+          <Text style={styles.addVideoHint}>
+            Step by step: link or upload → details → thumbnail → presenter → publish, go LIVE or
+            schedule
+          </Text>
+        </View>
+        <MaterialIcons name="chevron-right" size={22} color={colors.subscribeText} />
+      </Pressable>
+
       <View>
         <SectionTitle>Library</SectionTitle>
         <View style={styles.statGrid}>
@@ -147,4 +167,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   linkText: { flex: 1 },
   linkLabel: { ...typography.cardTitle, color: colors.text },
   linkHint: { ...typography.metadata, color: colors.textSecondary },
+  addVideoButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    minHeight: 72,
+    padding: spacing.md,
+    borderRadius: radii.card,
+    backgroundColor: colors.subscribeBackground,
+  },
+  addVideoLabel: { ...typography.cardTitle, color: colors.subscribeText },
+  addVideoHint: { ...typography.metadata, color: colors.subscribeText },
 });

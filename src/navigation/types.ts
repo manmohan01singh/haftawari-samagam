@@ -15,6 +15,7 @@ export type MainTabParamList = {
 /** Admin stack routes (reachable only by admin-role users; RLS enforces data access). */
 export type AdminStackParamList = {
   AdminOverview: undefined;
+  AdminAddVideo: undefined;
   AdminVideos: undefined;
   AdminHosted: undefined;
   AdminChannels: undefined;

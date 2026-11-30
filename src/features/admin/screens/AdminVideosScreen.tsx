@@ -1,14 +1,13 @@
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useState, useMemo } from 'react';
 import { FlatList, Image, StyleSheet, Text, TextInput, View } from 'react-native';
 import { EmptyState } from '../../../components/common/EmptyState';
 import { isCustomThumbnail } from '../../../components/video/cardData';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
+import type { AdminStackParamList } from '../../../navigation/types';
 import type { Category, SamagamSession, Video } from '../../../types/database';
-import { isYouTubeConfigured } from '../../../lib/youtube';
 import {
-  addVideoFromYouTube,
   deleteVideo,
   listAllVideos,
   listCategories,
@@ -50,12 +49,11 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const adminStyles = useMemo(() => createAdminStyles(colors), [colors]);
+  const navigation = useNavigation<NavigationProp<AdminStackParamList>>();
   const [videos, setVideos] = useState<Video[] | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [urlInput, setUrlInput] = useState('');
-  const [adding, setAdding] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [categoryPickerFor, setCategoryPickerFor] = useState<string | null>(null);
   // Go-LIVE channel pick (APK v3 item 8, user 30 Nov 2026): the
@@ -208,24 +206,6 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
       setError(friendlyError(err));
     } finally {
       setBusyId(null);
-    }
-  };
-
-  const onAdd = async () => {
-    const input = urlInput.trim();
-    if (!input || adding) return;
-    setAdding(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const video = await addVideoFromYouTube(input, ctx.userId);
-      setVideos((prev) => [video, ...(prev ?? [])]);
-      setUrlInput('');
-      setNotice(`Added as draft: "${video.title}". Publish it when ready.`);
-    } catch (err) {
-      setError(friendlyError(err));
-    } finally {
-      setAdding(false);
     }
   };
 
@@ -516,34 +496,18 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
     <View style={styles.addBox}>
       <SectionTitle>Add a samagam recording</SectionTitle>
       <Text style={styles.help}>
-        Paste a YouTube link or video ID. The title, thumbnail and duration are fetched from
-        the official YouTube Data API — the recording itself always plays in the official
-        embedded player.
+        One step-by-step flow for every new recording: paste a YouTube link or upload a file,
+        then details, thumbnail, presenter — and publish, Go LIVE or schedule at the end.
       </Text>
-      {!isYouTubeConfigured ? (
-        <ErrorBanner message="YouTube Data API is not configured (no API key set), so metadata cannot be fetched." />
-      ) : null}
-      <Text style={adminStyles.fieldLabel}>YouTube link or video ID</Text>
-      <TextInput
-        style={adminStyles.input}
-        value={urlInput}
-        onChangeText={setUrlInput}
-        placeholder="https://www.youtube.com/watch?v=…"
-        placeholderTextColor={colors.textSecondary}
-        autoCapitalize="none"
-        autoCorrect={false}
-        accessibilityLabel="https://www.youtube.com/watch?v=…"
-      />
       <AdminButton
-        title={adding ? 'Fetching from YouTube…' : 'Fetch & add as draft'}
+        title="Add video — step by step"
         variant="primary"
-        disabled={adding || !urlInput.trim() || !isYouTubeConfigured}
-        onPress={onAdd}
+        onPress={() => navigation.navigate('AdminAddVideo')}
       />
       <Text style={styles.notice}>
-        Note: adding + Publish only lists a video on Home as a normal video. To play a video LIVE
-        as a Samagam session (NOW PLAYING), tap “Go LIVE” on the video below — or schedule one
-        in Admin → Sessions.
+        Note: publishing only lists a video on Home as a normal video. To play a video LIVE as
+        a Samagam session (NOW PLAYING), tap “Go LIVE” on the video below — or schedule one in
+        Admin → Sessions.
       </Text>
     </View>
 
@@ -562,7 +526,7 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
         ) : (
           <EmptyState
             title="No recordings yet"
-            message="Add the first samagam above. Drafts stay hidden from the public feed until you publish them."
+            message="Add the first samagam with the Add video button above. Drafts stay hidden from the public feed until you publish them."
           />
         )
       }

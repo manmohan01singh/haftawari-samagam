@@ -138,6 +138,7 @@ function createWebLinking(): LinkingOptions<RootStackParamList> {
           path: 'admin',
           screens: {
             AdminOverview: '',
+            AdminAddVideo: 'add-video',
             AdminVideos: 'videos',
             AdminChannels: 'channels',
             AdminSessions: 'sessions',
