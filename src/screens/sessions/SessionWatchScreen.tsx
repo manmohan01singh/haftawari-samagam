@@ -563,8 +563,19 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     // of restarting at 0:01. Live sessions never write — they
     // rejoin at the derived live offset, never at a stored place.
     if (done) {
-      const seconds = playerTimeRef.current;
-      if (seconds != null) void writeSessionProgress(sessionId, seconds);
+      // SW v113 (#31): take the MAX of the bridge-fed ref and a
+      // direct pull from the player handle. playerTimeRef is fed
+      // by the bridge's time subscription — if that one link is
+      // late or dropped for a mount, the ref sits at null (or an
+      // early value) while the instance itself holds the real
+      // position, and the dock wrote nothing. The handle's
+      // getCurrentTime reads the host's own time mirror directly,
+      // so the dock-time write no longer depends on the bridge.
+      const direct = isHosted
+        ? getHostedPlayer(itemKeyRef.current ?? '')?.getCurrentTime()
+        : getSessionPlayer(itemKeyRef.current ?? '')?.getCurrentTime();
+      const seconds = Math.max(playerTimeRef.current ?? 0, direct ?? 0);
+      if (seconds > 0) void writeSessionProgress(sessionId, seconds);
     }
     // Watching is never gated on sign-in (standing rule, user
     // 30 Nov 2026): a hosted session docks as a HOSTED item for
@@ -1623,6 +1634,50 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     });
     return unsub;
   }, [navigation, dockSession]);
+
+  // Dock on BLUR too (SW v113, TV-test re-check #30): removal is
+  // not the only way to leave this screen. The bottom bar this
+  // screen grew in v112 (StackTabBar) NAVIGATES to MainTabs —
+  // this screen stays in the stack, blurred, never removed, so
+  // beforeRemove never fired and the session stayed in 'full'
+  // mode on a hidden screen: PlaybackHost's park-pause paused it
+  // in a hidden iframe, no mini appeared on the destination tab,
+  // and there was no resume/expand/close from there — the exact
+  // strand the re-check found. Blur is the universal leave
+  // signal (tab bar, a pushed screen, a navigate away): docking
+  // on blur makes every leave behave like Back. dockSession is
+  // idempotent for an already-held item (it re-writes the same
+  // progress value and minimize() is a mode flip), so the
+  // beforeRemove that follows a Back costs nothing extra.
+  // Presence does not regress: the host owns the join and a
+  // docked item keeps it (the v111 live-verified behaviour).
+  const dockSessionRef = useRef(dockSession);
+  useEffect(() => {
+    dockSessionRef.current = dockSession;
+  }, [dockSession]);
+  const wasFocusedRef = useRef(false);
+  useEffect(() => {
+    if (isFocused) {
+      wasFocusedRef.current = true;
+      return;
+    }
+    if (!wasFocusedRef.current) return;
+    wasFocusedRef.current = false;
+    dockSessionRef.current();
+  }, [isFocused]);
+
+  // Re-expand on focus return (SW v113, #30 twin): if the store
+  // still holds THIS session's item in the dock (the viewer went
+  // to a pushed screen — Channel, SignIn — and came back), the
+  // surface takes it back full-size instead of leaving a mini
+  // floating over the session page. The surface-open effect's
+  // already-held branch does this when its deps change; focus is
+  // the moment it must happen regardless of deps.
+  useEffect(() => {
+    if (!isFocused) return;
+    const st = usePlaybackStore.getState();
+    if (st.item?.sessionId === sessionId && st.mode === 'mini') st.expand();
+  }, [isFocused, sessionId]);
 
   // Web tab close / navigation away: React unmount cleanup does not
   // reliably run when the page itself is being torn down, so without

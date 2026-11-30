@@ -46,16 +46,23 @@ export function openVideoWithDockAwareness(
   navigate: NavigateFn,
   target: OpenVideoTarget,
 ): void {
+  // SW v113 (#53c): device-local history entries for HOSTED
+  // videos key on the `hosted:<rowId>` sentinel in their
+  // youtubeVideoId field. That sentinel is a storage key, never
+  // a YouTube id — strip it here, the one choke point every
+  // library-style open passes through, so it can never reach
+  // Watch (or a dock match) as a video id. The rowId carries
+  // the hosted video's identity on its own.
+  const ytId =
+    target.youtubeVideoId && !target.youtubeVideoId.startsWith('hosted:')
+      ? target.youtubeVideoId
+      : null;
   const st = usePlaybackStore.getState();
   const docked = st.item;
   if (
     docked &&
     st.mode !== 'closed' &&
-    playbackItemMatchesVideo(
-      docked,
-      target.videoRowId ?? null,
-      target.youtubeVideoId ?? null,
-    )
+    playbackItemMatchesVideo(docked, target.videoRowId ?? null, ytId)
   ) {
     st.expand();
     if (docked.sessionId) {
@@ -67,7 +74,7 @@ export function openVideoWithDockAwareness(
   }
   if (target.videoRowId) {
     navigate('Watch', { videoRowId: target.videoRowId });
-  } else if (target.youtubeVideoId) {
-    navigate('Watch', { youtubeVideoId: target.youtubeVideoId });
+  } else if (ytId) {
+    navigate('Watch', { youtubeVideoId: ytId });
   }
 }

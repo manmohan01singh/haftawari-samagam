@@ -28,7 +28,7 @@ import {
   useActiveChannels,
   type AppChannel,
 } from '../../features/channels';
-import { isShortVideo, type YouTubeVideoMetadata } from '../../lib/youtube';
+import { fetchVideosMetadata, isShortVideo, type YouTubeVideoMetadata } from '../../lib/youtube';
 import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
 import { FEED_LIST_PERF } from '../../lib/listPerf';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -355,10 +355,58 @@ export function SubscriptionsScreen({ navigation }: Props) {
 
   const columns = width >= 1024 ? 4 : width >= 640 ? 3 : 2;
 
+  // SW v113 (#41/#45): this screen's OWN live-check results, by
+  // video id. renderItem passes the matching entry to apiCardData
+  // as the liveMeta override — the pattern Home's liveMap always
+  // used. Until now Subs passed NO override, so its live cards
+  // could only read the shared funnel inside its 25 s live TTL;
+  // the staggered sequential live-check loop (9 channels × 2
+  // search calls) takes far longer than 25 s end to end, so by
+  // the time the cards painted, the funnel copies had aged out
+  // and every live card read bare "Live now" while Home/Channel
+  // showed numbers. The override is this screen's own live-check
+  // result — never the item's stale uploads snapshot, so the
+  // v110 anti-flash rule holds; a funnel copy inside its TTL
+  // still outranks it (the v112 rule), so all surfaces converge
+  // on the freshest figure.
+  const liveMetaById = useMemo(() => {
+    const map = new Map<string, YouTubeVideoMetadata>();
+    for (const items of liveByChannel.values()) {
+      for (const v of items) {
+        if (v.liveBroadcastContent === 'live') map.set(v.youtubeVideoId, v);
+      }
+    }
+    return map;
+  }, [liveByChannel]);
+
+  // SW v113 (#41/#45): keep the funnel's live copies inside
+  // their TTL while this screen is focused — one batched
+  // videos.list call (cheap, NOT search.list) every 30 s for the
+  // currently-known live ids, mirroring Home's refreshLiveCounts.
+  // Each landing re-seeds the funnel and repaints via funnelTick.
+  const liveIdsKey = useMemo(
+    () => [...liveMetaById.keys()].sort().join(','),
+    [liveMetaById],
+  );
+  useEffect(() => {
+    if (!isFocused || liveIdsKey.length === 0) return;
+    const ids = liveIdsKey.split(',');
+    const iv = setInterval(() => {
+      void fetchVideosMetadata(ids).catch(() => undefined);
+    }, 30_000);
+    return () => clearInterval(iv);
+  }, [isFocused, liveIdsKey]);
+
   const renderItem = useCallback(
     ({ item }: { item: YouTubeVideoMetadata }) => {
       const owner = channelById.get(item.channelId);
-      const base = apiCardData(item, owner ? avatarFor(owner) : null);
+      const base = apiCardData(
+        item,
+        owner ? avatarFor(owner) : null,
+        item.liveBroadcastContent === 'live'
+          ? { liveMeta: liveMetaById.get(item.youtubeVideoId) ?? null }
+          : undefined,
+      );
       const data = {
         ...base,
         channelLine: base.channelLine || item.channelTitle || owner?.title || '',
@@ -383,7 +431,9 @@ export function SubscriptionsScreen({ navigation }: Props) {
     // live/recorded counts from the shared funnel at render
     // time; the list's extraData carries the funnel tick and
     // repaints the cells when a fresher funnel figure lands.
-    [channelById, avatarFor, navigation, shareVideo],
+    // SW v113: liveMetaById joins the deps — the override is
+    // rebuilt whenever a live check lands.
+    [channelById, avatarFor, navigation, shareVideo, liveMetaById],
   );
 
   const keyExtractor = useCallback((item: YouTubeVideoMetadata) => item.youtubeVideoId, []);

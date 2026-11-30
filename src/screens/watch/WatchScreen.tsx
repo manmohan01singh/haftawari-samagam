@@ -67,6 +67,7 @@ import {
   OFFICIAL_CHANNEL_HANDLE,
   OFFICIAL_CHANNEL_ID,
   fetchVideoMetadata,
+  freshCachedMetadata,
   isShortVideo,
   type YouTubeChannelInfo,
   type YouTubeVideoMetadata,
@@ -708,6 +709,93 @@ export function WatchScreen({ route, navigation }: Props) {
         }
         const ytId = row?.youtube_video_id ?? youtubeVideoId;
         if (!ytId) throw new Error('This recording could not be found.');
+        // SW v113 (Watch warm load): a catalogue row is EVERYTHING
+        // playback needs — the embed wants only the YouTube id,
+        // and the sheet's first paint wants the title, thumbnail
+        // and duration, all of which the row carries. The old flow
+        // still AWAITED the YouTube metadata before painting
+        // anything, so a warm open whose funnel copy had expired
+        // (5 min TTL) paid a full API round-trip — up to the
+        // pool's 12 s per-key abort when the first key stalled —
+        // before the player even mounted ("Watch ~12 s, metadata
+        // ~10 s" in the v112 re-check). Now: when the row exists,
+        // paint from it immediately and merge the metadata in
+        // when it lands (full description, views, like count,
+        // live state). The one exception: when the funnel already
+        // holds a FRESH copy calling this video live, the awaited
+        // path below runs — it reads that same cache copy, so it
+        // costs nothing, and a live stream never paints a frame
+        // as a recording.
+        if (row && freshCachedMetadata(ytId)?.liveBroadcastContent !== 'live') {
+          if (!active) return;
+          setWatchState({
+            key: watchKey,
+            resolved: {
+              youtubeVideoId: ytId,
+              source: 'youtube',
+              title: row.title,
+              description: row.description ?? '',
+              channelId: null,
+              channelTitle: officialChannel?.title ?? '',
+              metaLine: formatDateLine(row.published_at ?? row.created_at),
+              thumbnailUrl: row.thumbnail_url,
+              durationSeconds: row.duration_seconds,
+              ytLikeCount: null,
+              row,
+              isLive: false,
+            },
+            error: null,
+          });
+          const pendingMeta =
+            metaPromise && ytId === youtubeVideoId
+              ? metaPromise
+              : fetchVideoMetadata(ytId).catch(() => null);
+          void pendingMeta.then(async (m) => {
+            if (!active || !m) return;
+            // Same one-snapshot rule as the awaited path: for a
+            // live video the shared live cache's watching count
+            // wins over this fetch's own snapshot.
+            let watching = m.concurrentViewers;
+            if (m.liveBroadcastContent === 'live' && m.channelId) {
+              const cachedLive = await getLiveCached(m.channelId).catch(() => null);
+              const snap = cachedLive?.find((v) => v.youtubeVideoId === ytId);
+              if (snap?.concurrentViewers != null) watching = snap.concurrentViewers;
+            }
+            if (!active) return;
+            const parts: string[] = [];
+            if (m.liveBroadcastContent === 'live') {
+              if (watching != null) parts.push(`${formatCount(watching)} watching`);
+            } else if (m.viewCount != null) {
+              parts.push(`▷ ${formatCount(m.viewCount)} views`);
+            }
+            parts.push(formatDateLine(m.publishedAt));
+            const tags = [...new Set((m.description.match(/#[\p{L}\p{N}_]+/gu) ?? []).slice(0, 2))];
+            parts.push(...tags);
+            setWatchState((prev) => {
+              if (prev.key !== watchKey || !prev.resolved || prev.resolved.youtubeVideoId !== ytId) return prev;
+              return {
+                key: watchKey,
+                error: null,
+                resolved: {
+                  ...prev.resolved,
+                  // The row's title is the catalogue truth; the
+                  // API's full description replaces the row's
+                  // possibly-truncated excerpt (fix round 5, B10).
+                  title: prev.resolved.title || m.title,
+                  description: m.description,
+                  channelId: m.channelId ?? prev.resolved.channelId,
+                  channelTitle: prev.resolved.channelTitle || m.channelTitle,
+                  thumbnailUrl: prev.resolved.thumbnailUrl ?? m.thumbnailUrl,
+                  durationSeconds: prev.resolved.durationSeconds ?? m.durationSeconds,
+                  ytLikeCount: m.likeCount ?? prev.resolved.ytLikeCount ?? null,
+                  isLive: m.liveBroadcastContent === 'live',
+                  metaLine: parts.filter(Boolean).join(' · '),
+                },
+              };
+            });
+          });
+          return;
+        }
         // QA issue 55: ALWAYS enrich from the YouTube API when it is
         // reachable — even for archive rows — so the sheet's meta
         // line carries the real views / watching / hashtags instead

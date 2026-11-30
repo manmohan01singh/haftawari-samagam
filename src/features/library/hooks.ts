@@ -21,7 +21,7 @@ import {
   fetchSavedItems,
 } from './libraryService';
 import type { HistoryItem, LikedItem, PlaylistDetail, PlaylistSummary, SavedItem } from './types';
-import { fetchVideosMetadata } from '../../lib/youtube';
+import { fetchVideosMetadata, subscribeToMetadataUpdates } from '../../lib/youtube';
 
 /** The signed-in Supabase user (or null), kept in sync with auth state. */
 export function useCurrentUser(): { user: User | null; loading: boolean } {
@@ -165,12 +165,41 @@ async function fillHistoryDurations(items: HistoryItem[]): Promise<HistoryItem[]
 }
 
 export function useHistory(userId: string | null): ListResource<HistoryItem> {
-  return useListResource(
+  const resource = useListResource(
     userId && isSupabaseConfigured
       ? async () => fillHistoryDurations(await fetchHistory(userId))
       : null,
     `history:${userId ?? 'none'}`,
   );
+  // SW v113 (#53a): the in-memory duration fill runs inside the
+  // fetch; if that one batched call landed nothing (quota, a
+  // dropped request), account rows kept a position with no
+  // duration — "Left at" with no progress bar on /history. When
+  // the shared funnel later lands fresher copies, reload once so
+  // the fill re-runs against the cache. The reload's own fill
+  // succeeds from the funnel then, so the condition clears
+  // itself; the ref keeps the subscription out of the data's
+  // dependency cycle.
+  const dataRef = useRef(resource.data);
+  const reloadRef = useRef(resource.reload);
+  useEffect(() => {
+    dataRef.current = resource.data;
+    reloadRef.current = resource.reload;
+  });
+  useEffect(() => {
+    if (!userId) return;
+    const off = subscribeToMetadataUpdates(() => {
+      const needsFill = dataRef.current.some(
+        (i) =>
+          i.video.duration_seconds == null &&
+          i.video.youtube_video_id &&
+          i.entry.last_position_seconds > 0,
+      );
+      if (needsFill) reloadRef.current();
+    });
+    return off;
+  }, [userId]);
+  return resource;
 }
 
 export function useLikedItems(userId: string | null): ListResource<LikedItem> {

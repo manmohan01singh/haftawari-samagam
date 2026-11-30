@@ -73,7 +73,11 @@ import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { useAuth } from '../../features/auth';
 import { recordLocalWatch, updateLocalWatchProgress } from '../../features/library/localHistory';
-import { recordWatchHistory, updateWatchHistoryPosition } from '../../lib/videos';
+import {
+  fetchVideoByRowId,
+  recordWatchHistory,
+  updateWatchHistoryPosition,
+} from '../../lib/videos';
 import { joinSession, leaveSession } from '../../features/sessions/sessionService';
 import {
   isResumableSessionPosition,
@@ -1534,7 +1538,7 @@ export function PlaybackHost({
   const activeSessionId = usePlaybackStore((s) => s.activeSessionId);
   const setPlaying = usePlaybackStore((s) => s.setPlaying);
   const expand = usePlaybackStore((s) => s.expand);
-  const close = usePlaybackStore((s) => s.close);
+  const storeClose = usePlaybackStore((s) => s.close);
   const setCoveredKey = usePlaybackStore((s) => s.setCoveredKey);
   const ownerByKey = usePlaybackStore((s) => s.ownerByKey);
   const claimOwnership = usePlaybackStore((s) => s.claimOwnership);
@@ -1716,6 +1720,35 @@ export function PlaybackHost({
   // its onTimeUpdate (the bridge handle's getCurrentTime reads
   // it — same pattern as sessionTimeRef for the embed).
   const hostedTimeRef = useRef<number | null>(null);
+
+  // CLOSE WITH PROGRESS FLUSH (SW v113, TV-test re-check #31):
+  // every dismiss path in this host — the mini chrome X (YouTube
+  // and hosted), the swipe-down dismiss (through dockActionsRef),
+  // any future caller — goes through this wrapper, never the raw
+  // store close. A completed (non-live) session item being closed
+  // first has its LAST reported position synchronously written to
+  // the session resume store, read straight from the instance's
+  // own time mirror (sessionTimeRef / hostedTimeRef — no bridge,
+  // no interval, no playing-flag gate). The v112 chain relied on
+  // interval writers whose cleanup flush carried only their own
+  // last tick; a close landing between ticks, or after an effect
+  // restart had zeroed the tick memory, lost the position
+  // entirely — the re-check's exact "play → dock → close X →
+  // reopen at 0:00" flow. Live items are never written: they
+  // rejoin at the live offset, never at a stored place.
+  const close = useCallback(() => {
+    const it = usePlaybackStore.getState().item;
+    if (it?.sessionId && !it.sessionLive) {
+      const seconds =
+        it.kind === 'hosted' ? hostedTimeRef.current : sessionTimeRef.current;
+      if (seconds != null && seconds > 1) {
+        void writeSessionProgress(it.sessionId, Math.floor(seconds)).catch(
+          () => undefined,
+        );
+      }
+    }
+    storeClose();
+  }, [storeClose]);
 
   // Transport dispatch for the CURRENT item's ONE player instance
   // (seamless-player fix): a session YouTube item's instance is
@@ -2601,6 +2634,65 @@ export function PlaybackHost({
     };
   }, [item, playing, historyPositionUserId, activePlayerTime, suppressed]);
 
+  // HOSTED POSITION WRITER (SW v113, #53c + #31 hosted half):
+  // hosted items report their position through hostedTimeRef,
+  // which activePlayerTime deliberately does not read — so until
+  // now NO hosted watch ever landed a position anywhere: no
+  // progress bar, no "Left at", and (with the record gate above)
+  // no history entry at all for guests. This writer mirrors the
+  // YouTube history writer for hosted items — device-local entry
+  // (keyed `hosted:<rowId>`, matching the record gate) plus the
+  // account row when signed in, both update-only — and, for a
+  // COMPLETED hosted session, the session resume store as well
+  // (the dock-phase twin of SessionWatch's surface writer).
+  // Live hosted sessions are excluded: a live offset is the
+  // schedule's, not a place in the viewer's history. The duration
+  // comes from the catalogue row itself (hosted rows carry their
+  // real duration_seconds), fetched once per item.
+  const hostedPositionUserId = user?.id ?? null;
+  React.useEffect(() => {
+    if (!item || item.kind !== 'hosted' || !item.videoRowId) return;
+    if (item.sessionId != null && item.sessionLive) return;
+    const rowId = item.videoRowId;
+    const localKey = `hosted:${rowId}`;
+    const sessionId = item.sessionId ?? null;
+    const progress: { duration: number | null } = {
+      duration: item.sessionDurationSeconds ?? null,
+    };
+    if (progress.duration == null) {
+      void fetchVideoByRowId(rowId)
+        .then((row) => {
+          progress.duration = row?.duration_seconds ?? null;
+        })
+        .catch(() => undefined);
+    }
+    let lastWhole = 0;
+    const writePosition = (whole: number) => {
+      void updateLocalWatchProgress(localKey, whole, progress.duration).catch(
+        () => undefined,
+      );
+      if (hostedPositionUserId) {
+        void updateWatchHistoryPosition(hostedPositionUserId, rowId, whole).catch(
+          () => undefined,
+        );
+      }
+      if (sessionId) {
+        void writeSessionProgress(sessionId, whole).catch(() => undefined);
+      }
+    };
+    const t = setInterval(() => {
+      if (!usePlaybackStore.getState().playing) return;
+      const seconds = hostedTimeRef.current;
+      if (seconds == null || seconds <= 1) return;
+      lastWhole = Math.floor(seconds);
+      writePosition(lastWhole);
+    }, 5000);
+    return () => {
+      clearInterval(t);
+      if (lastWhole > 1) writePosition(lastWhole);
+    };
+  }, [item, hostedPositionUserId]);
+
   // SESSION PROGRESS WRITER (SW v111, catalogue #31 → SW v112):
   // v111 split the writing: SessionWatch wrote while its surface
   // was up (from the bridge-fed playerTimeRef), this host wrote
@@ -2625,21 +2717,80 @@ export function PlaybackHost({
   const sessionProgressId =
     item?.sessionId != null && !item.sessionLive ? item.sessionId : null;
   React.useEffect(() => {
-    if (!sessionProgressId || !item || item.kind !== 'youtube' || !playing) return;
+    if (!sessionProgressId || !item || item.kind !== 'youtube') return;
+    // SW v113 (#31): the writer no longer GATES on the store's
+    // playing flag in its deps. Every playing toggle (and every
+    // item-object republish) used to tear the effect down and
+    // zero lastWhole, so a close landing in a restarted instance
+    // that had not ticked yet flushed nothing — one of the links
+    // the v112 re-check's close/reopen flow fell through. The
+    // interval now lives for the item's whole life and reads the
+    // flag inside the tick; the cleanup flush below and the
+    // close-wrapper flush in this host cover the exits.
     let lastWhole = 0;
+    const writeAll = (whole: number) => {
+      void writeSessionProgress(sessionProgressId, whole).catch(() => undefined);
+      // SW v113 (#53b): a COMPLETED session's position is a place
+      // in the recording, so it also lands in the history stores
+      // (update-only — the history gate above owns row creation)
+      // and the session's History/Library entries show the same
+      // progress bar + "Left at" a plain recording's do. Live
+      // sessions never reach this writer (sessionProgressId is
+      // null for them): a live offset is not a history position.
+      if (item.youtubeVideoId) {
+        void updateLocalWatchProgress(
+          item.youtubeVideoId,
+          whole,
+          item.sessionDurationSeconds ?? null,
+        ).catch(() => undefined);
+      }
+      if (historyPositionUserId && item.videoRowId) {
+        void updateWatchHistoryPosition(historyPositionUserId, item.videoRowId, whole).catch(
+          () => undefined,
+        );
+      }
+    };
     const t = setInterval(() => {
+      if (!usePlaybackStore.getState().playing) return;
       const seconds = activePlayerTime();
       if (seconds == null || seconds <= 1) return;
       lastWhole = Math.floor(seconds);
-      void writeSessionProgress(sessionProgressId, lastWhole).catch(() => undefined);
+      writeAll(lastWhole);
     }, 5000);
     return () => {
       clearInterval(t);
-      if (lastWhole > 1) {
-        void writeSessionProgress(sessionProgressId, lastWhole).catch(() => undefined);
-      }
+      if (lastWhole > 1) writeAll(lastWhole);
     };
-  }, [item, playing, sessionProgressId, activePlayerTime]);
+  }, [item, sessionProgressId, activePlayerTime, historyPositionUserId]);
+
+  // SESSION TRANSITION FLUSH (SW v113, #31 catch-all): when the
+  // held item STOPS being a given completed session — replaced by
+  // another video, or closed through any path that bypassed the
+  // writers above — flush that session's last mirrored position
+  // once, straight from the time refs. Declared before the
+  // registration effect below on purpose: on the commit where a
+  // new session item registers (and resets sessionTimeRef), this
+  // effect still reads the PREVIOUS session's last position.
+  const prevSessionItemRef = useRef<{ sessionId: string; kind: 'youtube' | 'hosted' } | null>(
+    null,
+  );
+  React.useEffect(() => {
+    const prev = prevSessionItemRef.current;
+    const cur =
+      item?.sessionId != null && !item.sessionLive
+        ? { sessionId: item.sessionId, kind: item.kind }
+        : null;
+    if (prev && (!cur || cur.sessionId !== prev.sessionId)) {
+      const seconds =
+        prev.kind === 'hosted' ? hostedTimeRef.current : sessionTimeRef.current;
+      if (seconds != null && seconds > 1) {
+        void writeSessionProgress(prev.sessionId, Math.floor(seconds)).catch(
+          () => undefined,
+        );
+      }
+    }
+    prevSessionItemRef.current = cur;
+  }, [item]);
 
   // Live-edge discipline for a DOCKED session (session docking,
   // 29 Nov 2026): a session that was NOW PLAYING when it docked
@@ -2957,7 +3108,18 @@ export function PlaybackHost({
     if (accumRef.current.key !== key) accumRef.current = { key, ms: 0 };
     const ytId = item.youtubeVideoId;
     const rowId = item.videoRowId;
-    const localPending = ytId != null && localDoneRef.current !== key;
+    // SW v113 (#53c): HOSTED items have no YouTube id, and the
+    // local write below used to require one — so an admin-uploaded
+    // video watched for minutes (surface or mini) never entered
+    // device history at all, and a guest never saw it in History
+    // or Continue Watching. The local store keys hosted entries
+    // by the same `hosted:<rowId>` sentinel the engagement keys
+    // use; the entry's videoRowId is the real catalogue row, so
+    // every consumer can open it as a hosted Watch. The account
+    // write already keyed on rowId alone and is unchanged.
+    const localKey =
+      ytId ?? (item.kind === 'hosted' && rowId ? `hosted:${rowId}` : null);
+    const localPending = localKey != null && localDoneRef.current !== key;
     const serverPending = rowId != null && user != null && serverDoneRef.current !== key;
     if (!localPending && !serverPending) return;
     let last = Date.now();
@@ -2967,10 +3129,10 @@ export function PlaybackHost({
       last = now;
       if (accumRef.current.ms < 5000) return;
       clearInterval(iv);
-      if (ytId && localDoneRef.current !== key) {
+      if (localKey && localDoneRef.current !== key) {
         localDoneRef.current = key;
         void recordLocalWatch({
-          youtubeVideoId: ytId,
+          youtubeVideoId: localKey,
           videoRowId: rowId,
           channelTitle: item.channelLine || null,
           title: item.title,

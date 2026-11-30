@@ -2350,6 +2350,17 @@ export function HomeScreen({ navigation }: Props) {
             columnWrapperStyle={columns > 1 ? styles.gridRow : undefined}
             ref={feedRef}
             data={feedItems}
+            // SW v113 (#12): the funnel repaint tick was in
+            // cardDataByKey's deps, but a VirtualizedList does not
+            // re-render cells on a renderItem identity change
+            // alone — without extraData, Home's painted cells kept
+            // the figure they first rendered with and only caught
+            // up when a cell recycled, while Subscriptions and
+            // Channel (which pass extraData={funnelTick}) repainted
+            // the moment the funnel landed a fresher figure. Same
+            // mechanism here now: the tick changes → every visible
+            // cell re-renders from the rebuilt cardDataByKey.
+            extraData={funnelTick}
             renderItem={renderItem}
             keyExtractor={keyExtractor}
             // The bottom bar is an OVERLAY now (blur material): the

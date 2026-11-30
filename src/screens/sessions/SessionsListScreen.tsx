@@ -28,7 +28,8 @@ import {
 import { deriveStatus, isJustEnded, sessionControlOf } from '../../features/sessions/stateMachine';
 import { useAuth } from '../../features/auth';
 import { isSupabaseConfigured } from '../../lib/supabase';
-import { fetchVideosMetadata } from '../../lib/youtube';
+import { fetchVideosMetadata, peekCachedMetadata } from '../../lib/youtube';
+import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
 import { useDockInset } from '../../features/playback/useDockInset';
 import type { RootStackParamList } from '../../navigation/types';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -339,6 +340,10 @@ export function SessionsListScreen({ navigation, route }: Props) {
   // Hosted sessions (no YouTube id) and unavailable counts simply
   // never enter the map; their cards show no views line.
   const [recordingViews, setRecordingViews] = useState<Map<string, number>>(new Map());
+  // SW v113 (#26): funnel landings re-run the resolution below —
+  // a batch that failed or came back without a count is retried
+  // from the funnel instead of staying missing.
+  const funnelTick = useMetadataRepaint();
   useEffect(() => {
     const pairs: { sessionId: string; ytId: string }[] = [];
     for (const item of items) {
@@ -363,8 +368,23 @@ export function SessionsListScreen({ navigation, route }: Props) {
             .filter((m) => m.viewCount != null)
             .map((m) => [m.youtubeVideoId, m.viewCount as number] as const),
         );
-        setRecordingViews(() => {
-          const next = new Map<string, number>();
+        // SW v113 (#26 remainder): a pair whose batch copy came
+        // back without a viewCount falls back to the funnel's
+        // freshest copy (peekCachedMetadata) — another surface
+        // (the session's own Watch page, Home) may already hold
+        // the real figure. And when the whole batch failed
+        // (the .catch below used to swallow it silently), the
+        // funnel-repaint subscription under this effect retries
+        // the resolution when any fresher copy lands, instead of
+        // the line staying missing until the list reloads.
+        for (const p of pairs) {
+          if (!byYt.has(p.ytId)) {
+            const peeked = peekCachedMetadata(p.ytId)?.meta.viewCount;
+            if (peeked != null) byYt.set(p.ytId, peeked);
+          }
+        }
+        setRecordingViews((prev) => {
+          const next = new Map(prev);
           for (const p of pairs) {
             const v = byYt.get(p.ytId);
             if (v != null) next.set(p.sessionId, v);
@@ -376,7 +396,7 @@ export function SessionsListScreen({ navigation, route }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [items, nowMs]);
+  }, [items, nowMs, funnelTick]);
 
   // Wide screens (audit sweep fix, 28 Nov 2026): SectionList has
   // no multi-column mode in this RN version, so the single-column

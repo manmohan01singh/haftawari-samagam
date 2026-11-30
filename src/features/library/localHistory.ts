@@ -14,8 +14,8 @@
  * fabricated rows.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useCallback, useEffect, useState } from 'react';
-import { fetchVideosMetadata } from '../../lib/youtube';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { fetchVideosMetadata, subscribeToMetadataUpdates } from '../../lib/youtube';
 
 const STORAGE_KEY = 'hs.localHistory.v1';
 const MAX_ENTRIES = 50;
@@ -163,7 +163,15 @@ async function fillLocalDurations(
   entries: LocalHistoryEntry[],
 ): Promise<LocalHistoryEntry[]> {
   const missing = entries
-    .filter((e) => e.durationSeconds == null && (e.lastPositionSeconds ?? 0) > 0)
+    .filter(
+      (e) =>
+        e.durationSeconds == null &&
+        (e.lastPositionSeconds ?? 0) > 0 &&
+        // Hosted entries (SW v113) key on `hosted:<rowId>` — they
+        // have no YouTube metadata to fill from; their duration
+        // arrives from the catalogue row via the position writer.
+        !e.youtubeVideoId.startsWith('hosted:'),
+    )
     .map((e) => e.youtubeVideoId);
   if (missing.length === 0) return entries;
   const metas = await fetchVideosMetadata(missing).catch(() => []);
@@ -216,6 +224,45 @@ export function useLocalHistory(): {
     const t = setTimeout(reload, 0);
     return () => clearTimeout(t);
   }, [reload]);
+
+  // SW v113 (#53a): the duration fill above used to run ONLY on
+  // reload/refresh. When its one batched fetch landed nothing
+  // (quota, a dropped request), the entries kept their position
+  // but no duration — the /history page showed "Left at" with no
+  // progress bar while the Library shelf, visited later, showed
+  // both. Now, whenever the shared metadata funnel lands fresher
+  // copies, entries that still miss a duration re-run the fill
+  // (the funnel serves those ids from cache, so the retry is
+  // free) and repaint. The fill persists its result, so once an
+  // entry has a duration this goes quiet on its own.
+  const entriesRef = useRef(entries);
+  useEffect(() => {
+    entriesRef.current = entries;
+  }, [entries]);
+  useEffect(() => {
+    const off = subscribeToMetadataUpdates(() => {
+      const current = entriesRef.current;
+      const needsFill = current.some(
+        (e) =>
+          e.durationSeconds == null &&
+          (e.lastPositionSeconds ?? 0) > 0 &&
+          !e.youtubeVideoId.startsWith('hosted:'),
+      );
+      if (!needsFill) return;
+      void readAll()
+        .then(fillLocalDurations)
+        .then((next) => {
+          // Only repaint when a duration actually landed —
+          // otherwise every funnel landing would churn the list.
+          const landed = next.some(
+            (e, i) => e.durationSeconds != null && current[i]?.durationSeconds == null,
+          );
+          if (landed) setEntries(next);
+        })
+        .catch(() => undefined);
+    });
+    return off;
+  }, []);
 
   return { entries, loading, refreshing, reload, refresh, setEntries };
 }
