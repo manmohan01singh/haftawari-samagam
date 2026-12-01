@@ -18,6 +18,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { enforceCacheCaps } from '../../lib/quotaPrune';
 import {
   ensureMetadataFresh,
   fetchChannelById,
@@ -52,6 +53,9 @@ async function readCache<T>(key: string, ttlMs: number): Promise<T | null> {
 async function writeCache<T>(key: string, value: T): Promise<void> {
   try {
     await AsyncStorage.setItem(key, JSON.stringify({ fetchedAt: Date.now(), value }));
+    // F-40 (SW v123): keep every cache family under its key cap
+    // (throttled inside quotaPrune; fire-and-forget).
+    void enforceCacheCaps();
   } catch {
     // Best-effort: a full/blocked store must not fail the screen.
   }

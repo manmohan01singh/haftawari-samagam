@@ -12,6 +12,7 @@ import { StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { RootNavigator } from './src/navigation';
+import { sweepExpiredCaches } from './src/lib/quotaPrune';
 import { appLinking } from './src/navigation/linking';
 import type { RootStackParamList } from './src/navigation/types';
 import { AuthProvider, useAuth } from './src/features/auth';
@@ -180,6 +181,15 @@ function ThemedNavigation() {
 export default function App() {
   useEffect(() => {
     registerServiceWorker();
+  }, []);
+
+  // F-40 (SW v123): lazy TTL sweep at app start — disposable
+  // cache entries past their sweep age are removed before they
+  // can accumulate toward the storage quota (the v119 aged-
+  // profile failure). Fire-and-forget; protected stores
+  // (history, pins, follows, preferences) are never disposable.
+  useEffect(() => {
+    void sweepExpiredCaches();
   }, []);
 
   // Noto Serif Gurmukhi (a dignified serif Gurmukhi face) for the

@@ -59,20 +59,66 @@ export async function getSession(sessionId: string): Promise<SamagamSession | nu
 }
 
 /**
- * Server clock, via a HEAD request's Date header, so offsets do not
- * depend on a device clock being correct. Falls back to the local clock
- * only when the request itself fails (documented best-effort).
+ * One server-time sample (SW v123, Phase 2 workstream E).
+ *
+ * `precise` marks the sample's resolution: the `server_now()` RPC
+ * (migration 0020) answers with ms-precision `clock_timestamp()`;
+ * the HTTP Date header it falls back to is truncated to whole
+ * seconds, which put a ±500 ms floor under every offset estimate.
+ *
+ * A FAILED sample is null — never the local clock in disguise.
+ * The pre-v123 getServerNow returned Date.now() on failure, and
+ * in serverClock's min-RTT burst a fast-failing fetch (tiny RTT)
+ * could WIN the burst and silently zero the offset: the failure
+ * was indistinguishable from a perfect sample. Callers that
+ * sample (serverClock) skip nulls; the one-shot wrapper below
+ * keeps the old local-clock fallback for single reads.
  */
-export async function getServerNow(fetchImpl: typeof fetch = fetch): Promise<number> {
+export interface ServerNowSample {
+  ms: number;
+  precise: boolean;
+}
+
+export async function getServerNowSample(
+  fetchImpl: typeof fetch = fetch,
+): Promise<ServerNowSample | null> {
+  // 1) The RPC (ms precision). Until the 0020 paste lands, the
+  // function does not exist and PostgREST answers 404 — an
+  // expected, handled failure that simply falls through to the
+  // Date-header estimate below.
+  try {
+    const supabase = requireSupabase();
+    const { data, error } = await supabase.rpc('server_now');
+    if (!error && data != null) {
+      const ms = typeof data === 'number' ? data : Date.parse(String(data));
+      if (Number.isFinite(ms)) return { ms, precise: true };
+    }
+  } catch {
+    // Unconfigured backend / RPC absent — fall through.
+  }
+  // 2) Date-header fallback (1 s resolution → imprecise).
   try {
     const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
-    if (!url) return Date.now();
+    if (!url) return null;
     const res = await fetchImpl(url, { method: 'HEAD' });
     const dateHeader = res.headers.get('date');
-    return dateHeader ? Date.parse(dateHeader) : Date.now();
+    if (!dateHeader) return null;
+    const ms = Date.parse(dateHeader);
+    return Number.isFinite(ms) ? { ms, precise: false } : null;
   } catch {
-    return Date.now();
+    return null;
   }
+}
+
+/**
+ * Server clock for one-shot reads, via getServerNowSample. Falls
+ * back to the local clock only when no sample could be taken at
+ * all (documented best-effort — sampling callers use
+ * getServerNowSample directly and skip failures instead).
+ */
+export async function getServerNow(fetchImpl: typeof fetch = fetch): Promise<number> {
+  const sample = await getServerNowSample(fetchImpl);
+  return sample ? sample.ms : Date.now();
 }
 
 export async function getPlaybackPosition(
