@@ -2996,6 +2996,20 @@ export function PlaybackHost({
     const st = usePlaybackStore.getState();
     const rp = st.rescuePosition;
     if (!rp || rp.key !== item.key) return;
+    // SW v121: a hand-back that contradicts the item's deliberate
+    // resume point is not a place in this viewing. The rescue's
+    // clock starts at ~0 and its onReady seek can fail to land in
+    // a slow environment, so a rescue that never reached the
+    // resume point publishes ~0:01 on its way out — trusting it
+    // rewound the warm host instance to ~0 (the viewer then
+    // "continued" from there) and the flush below stamped that
+    // into history over the real place (TV Test v120 re-check:
+    // resumed 3:31, persisted 0:06). A bogus hand-back converges
+    // the host to the resume point instead, and its history
+    // flush is skipped (the shared writer's resume floor would
+    // drop it anyway — this keeps the PLAYBACK honest too).
+    const resumeTarget = (item.startSeconds ?? 0) > 1 ? (item.startSeconds as number) : null;
+    const rpBogus = resumeTarget != null && rp.seconds < resumeTarget - 2;
     if (item.sessionId && item.sessionLive && item.sessionStartedAt) {
       // A live session's place is a function of the schedule, not
       // of where the rescue happened to stop.
@@ -3006,6 +3020,8 @@ export function PlaybackHost({
           nowMs: serverClock.nowMs(),
         }),
       );
+    } else if (rpBogus) {
+      seekActivePlayer(resumeTarget as number);
     } else if (rp.seconds > 1) {
       seekActivePlayer(rp.seconds);
     }
@@ -3019,7 +3035,13 @@ export function PlaybackHost({
     // duration backfills from the shared metadata cache/API —
     // the bar needs it; "Left at" does not wait for it). Plain
     // (non-session) recordings only, exactly like the writer.
-    if (item.kind === 'youtube' && item.youtubeVideoId && !item.sessionId && rp.seconds > 1) {
+    if (
+      item.kind === 'youtube' &&
+      item.youtubeVideoId &&
+      !item.sessionId &&
+      rp.seconds > 1 &&
+      !rpBogus
+    ) {
       const ytId = item.youtubeVideoId;
       const whole = Math.floor(rp.seconds);
       // SW v116 (Item 1): ensure-create through the shared
@@ -4020,8 +4042,22 @@ export function PlaybackHost({
                 // follow-up — the fresh instance otherwise begins
                 // at 0 / jumps a live stream to the edge).
                 const rp = st.rescuePosition;
+                // SW v121: a hand-back BELOW the item's deliberate
+                // resume point is bogus (the rescue's clock never
+                // reached the resume — see the hand-back effect):
+                // it must not outrank startSeconds here either, or
+                // the fresh instance starts at ~0:01 and its early
+                // reports become the watch's positions.
                 const rpForItem =
-                  rp && rp.key === item.key && rp.seconds > 1 ? rp : null;
+                  rp &&
+                  rp.key === item.key &&
+                  rp.seconds > 1 &&
+                  !(
+                    (item.startSeconds ?? 0) > 1 &&
+                    rp.seconds < (item.startSeconds as number) - 2
+                  )
+                    ? rp
+                    : null;
                 if (rpForItem) {
                   ytRef.current?.seekTo(rpForItem.seconds);
                 }

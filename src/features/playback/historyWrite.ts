@@ -99,6 +99,28 @@ export async function writeHistoryProgressForItem(
   const key = historyLocalKeyFor(item);
   if (!key) return;
   const whole = Math.max(0, Math.floor(wholeSeconds));
+  // SW v121 (resumed-progress, third act): the RESUME FLOOR. An
+  // item opened with a deliberate resume point (startSeconds —
+  // History / rail "Left at") can never legitimately BE below
+  // that point in this viewing: the player is seeked there at
+  // ready, and every position source that reports less is
+  // reading a DIFFERENT, not-yet-seeked instance — a rescue
+  // player whose own seek never landed in a slow environment
+  // (its clock sits at ~0 while it buffers), or a remounted
+  // host instance in the window before its re-seek applies.
+  // The TV Test re-check of v120 watched exactly those values
+  // (a ~0:01 hand-back flush, a ~0:06 close) overwrite a
+  // 3:31 resume point the real player had advanced to ~4:06:
+  // every writer funnels through here, so a below-floor write
+  // is dropped at the funnel, whichever caller produced it and
+  // whenever it lands. (A deliberate in-player seek BELOW the
+  // resume point is the accepted trade: its positions are
+  // likewise not recorded until playback passes the floor
+  // again — the stored resume point is worth more than that
+  // one viewing's rewind, and the next open resumes from it.)
+  if ((item.startSeconds ?? 0) > 1 && whole < (item.startSeconds as number) - 2) {
+    return;
+  }
   if (whole >= 5) {
     // SW v119: the ensure-CREATE half needs a displayable
     // snapshot — an untitled provisional item must not

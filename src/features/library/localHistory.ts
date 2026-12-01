@@ -90,8 +90,30 @@ async function writeAll(entries: LocalHistoryEntry[]): Promise<boolean> {
   return setItemWithQuotaRescue(STORAGE_KEY, JSON.stringify(entries));
 }
 
+// SW v121: every read-modify-write cycle on this store runs
+// through ONE promise chain. The cycles are async (readAll →
+// compute → writeAll, with the quota rescue's prune in between
+// on a full store), so two cycles issued back-to-back could
+// interleave — the second one's read happening before the
+// first one's write landed — and whichever write landed LAST
+// carried its cycle's older snapshot of every OTHER field it
+// touched. Serializing the cycles makes local-history writes
+// land in issue order: a later-issued write's snapshot is
+// never older than an earlier-issued one's. (The healing
+// fill's long network span stays OUTSIDE the chain — only its
+// final fresh-read merge + write takes a link, below.)
+let writeChain: Promise<unknown> = Promise.resolve();
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const run = writeChain.then(fn, fn);
+  writeChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /** Record (or move to the front) an opened recording. Fire-and-forget safe. */
-export async function recordLocalWatch(entry: Omit<LocalHistoryEntry, 'watchedAt'>): Promise<void> {
+async function recordLocalWatchImpl(entry: Omit<LocalHistoryEntry, 'watchedAt'>): Promise<void> {
   const entries = await readAll();
   // SW v115 (history convergence): a re-record restamps the
   // watch but must not ERASE the position/duration the previous
@@ -135,6 +157,25 @@ export async function recordLocalWatch(entry: Omit<LocalHistoryEntry, 'watchedAt
   // between visits). Entries that appeared meanwhile are kept;
   // youtubeVideoId is the key and the newest watchedAt wins.
   const fresh = await readAll();
+  // SW v121: the merge picks the stamped entry wholesale (it owns
+  // the newest watchedAt), so a position/duration the store gained
+  // BETWEEN this call's first read and its merge — a position
+  // writer landing mid-restamp — would be rolled back by the
+  // stamped copy's older values. The stamped entry now takes the
+  // FRESH store's position when it is further along, and the fresh
+  // duration when the stamp still lacks one: a restamp moves an
+  // entry to the top and refreshes its display fields; it never
+  // moves its progress backwards.
+  const freshExisting = fresh.find((e) => e.youtubeVideoId === entry.youtubeVideoId);
+  if (
+    freshExisting &&
+    (freshExisting.lastPositionSeconds ?? -1) > (stamped.lastPositionSeconds ?? -1)
+  ) {
+    stamped.lastPositionSeconds = freshExisting.lastPositionSeconds;
+  }
+  if (stamped.durationSeconds == null && freshExisting?.durationSeconds != null) {
+    stamped.durationSeconds = freshExisting.durationSeconds;
+  }
   const byId = new Map<string, LocalHistoryEntry>();
   for (const e of [...next, ...fresh]) {
     const prev = byId.get(e.youtubeVideoId);
@@ -144,6 +185,15 @@ export async function recordLocalWatch(entry: Omit<LocalHistoryEntry, 'watchedAt
     .sort((a, b) => (a.watchedAt < b.watchedAt ? 1 : a.watchedAt > b.watchedAt ? -1 : 0))
     .slice(0, MAX_ENTRIES);
   await writeAll(merged);
+}
+
+export async function recordLocalWatch(
+  entry: Omit<LocalHistoryEntry, 'watchedAt'>,
+): Promise<void> {
+  // SW v121: serialized with every other store mutation (see the
+  // chain at writeAll) — this restamp's read→merge→write cycle can
+  // no longer interleave with a position writer's cycle.
+  return serialized(() => recordLocalWatchImpl(entry));
 }
 
 export async function fetchLocalHistory(): Promise<LocalHistoryEntry[]> {
@@ -160,7 +210,7 @@ export async function fetchLocalHistory(): Promise<LocalHistoryEntry[]> {
  * History while the user is still watching. No-ops when the
  * entry is absent or nothing changed.
  */
-export async function updateLocalWatchProgress(
+async function updateLocalWatchProgressImpl(
   youtubeVideoId: string,
   positionSeconds: number,
   durationSeconds?: number | null,
@@ -177,6 +227,17 @@ export async function updateLocalWatchProgress(
   await writeAll(entries);
 }
 
+export async function updateLocalWatchProgress(
+  youtubeVideoId: string,
+  positionSeconds: number,
+  durationSeconds?: number | null,
+): Promise<void> {
+  // SW v121: serialized (see the chain at writeAll).
+  return serialized(() =>
+    updateLocalWatchProgressImpl(youtubeVideoId, positionSeconds, durationSeconds),
+  );
+}
+
 /**
  * Ensure a history record EXISTS for a watch, with its position
  * (SW v115, history convergence). PlaybackHost's exit flushes
@@ -191,13 +252,16 @@ export async function updateLocalWatchProgress(
  * existing entry keeps its watchedAt (this is the same viewing,
  * not a re-watch) and takes the fresher position/duration.
  */
-export async function ensureLocalWatch(
+async function ensureLocalWatchImpl(
   entry: Omit<LocalHistoryEntry, 'watchedAt'> & { lastPositionSeconds: number },
 ): Promise<void> {
   const entries = await readAll();
   const idx = entries.findIndex((e) => e.youtubeVideoId === entry.youtubeVideoId);
   if (idx < 0) {
-    await recordLocalWatch(entry);
+    // The internal impl, NOT the public export: this function
+    // already holds a link of the serialization chain, and
+    // enqueueing again from inside would deadlock the chain.
+    await recordLocalWatchImpl(entry);
     return;
   }
   const existing = entries[idx];
@@ -216,15 +280,26 @@ export async function ensureLocalWatch(
   await writeAll(entries);
 }
 
+export async function ensureLocalWatch(
+  entry: Omit<LocalHistoryEntry, 'watchedAt'> & { lastPositionSeconds: number },
+): Promise<void> {
+  // SW v121: serialized (see the chain at writeAll).
+  return serialized(() => ensureLocalWatchImpl(entry));
+}
+
 /** Resolves true when the removal was actually persisted. */
 export async function removeLocalHistoryEntry(youtubeVideoId: string): Promise<boolean> {
-  const entries = await readAll();
-  return writeAll(entries.filter((e) => e.youtubeVideoId !== youtubeVideoId));
+  // SW v121: serialized (see the chain at writeAll).
+  return serialized(async () => {
+    const entries = await readAll();
+    return writeAll(entries.filter((e) => e.youtubeVideoId !== youtubeVideoId));
+  });
 }
 
 /** Resolves true when the clear was actually persisted. */
 export async function clearLocalHistory(): Promise<boolean> {
-  return writeAll([]);
+  // SW v121: serialized (see the chain at writeAll).
+  return serialized(() => writeAll([]));
 }
 
 /**
@@ -341,26 +416,32 @@ export async function fillLocalEntryGaps(
   // durations) — lastPositionSeconds and watchedAt always come
   // from the current store, entries deleted meanwhile stay
   // deleted, and entries created meanwhile pass through.
-  const now = await readAll();
-  if (now.length === 0) {
-    // A suspicious empty read (transient storage error) must
-    // never turn the fill into a wipe — leave the store alone.
-    return entries;
-  }
-  const filledById = new Map(filled.map((e) => [e.youtubeVideoId, e]));
-  const merged = now.map((cur) => {
-    const f = filledById.get(cur.youtubeVideoId);
-    if (!f) return cur;
-    return {
-      ...cur,
-      title: cur.title && cur.title.trim().length > 0 ? cur.title : f.title,
-      thumbnailUrl: cur.thumbnailUrl ?? f.thumbnailUrl,
-      channelTitle: cur.channelTitle ?? f.channelTitle,
-      durationSeconds: cur.durationSeconds ?? f.durationSeconds,
-    };
+  // SW v121: the fresh-read merge + write runs as one link of
+  // the serialization chain (the fetch span above stays
+  // outside it) — a position write issued after this fill's
+  // merge now lands after it, never interleaved inside it.
+  return serialized(async () => {
+    const now = await readAll();
+    if (now.length === 0) {
+      // A suspicious empty read (transient storage error) must
+      // never turn the fill into a wipe — leave the store alone.
+      return entries;
+    }
+    const filledById = new Map(filled.map((e) => [e.youtubeVideoId, e]));
+    const merged = now.map((cur) => {
+      const f = filledById.get(cur.youtubeVideoId);
+      if (!f) return cur;
+      return {
+        ...cur,
+        title: cur.title && cur.title.trim().length > 0 ? cur.title : f.title,
+        thumbnailUrl: cur.thumbnailUrl ?? f.thumbnailUrl,
+        channelTitle: cur.channelTitle ?? f.channelTitle,
+        durationSeconds: cur.durationSeconds ?? f.durationSeconds,
+      };
+    });
+    await writeAll(merged).catch(() => undefined);
+    return merged;
   });
-  await writeAll(merged).catch(() => undefined);
-  return merged;
 }
 
 /** Hook form for screens: reload() refetches from storage (call on focus). */
