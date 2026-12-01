@@ -80,6 +80,7 @@ import { joinPresence, leavePresence } from '../../features/presence/presenceSer
 import { getGuestPresenceId } from '../../features/presence/presenceIdentity';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import { serverClock } from '../../features/sessions/serverClock';
+import { FACADE_DEADLINE_MS } from '../../features/sessions/embedErrors';
 import { deriveOffsetSeconds } from '../../features/sessions/stateMachine';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { useAuth } from '../../features/auth';
@@ -3890,6 +3891,7 @@ export function PlaybackHost({
               key={`${item.key}:${item.playerEpoch ?? 0}:${sessionHideControls ? 'c0' : 'c1'}`}
               ref={sessionEmbedRef}
               youtubeVideoId={item.youtubeVideoId}
+              title={item.title}
               startSeconds={item.startSeconds ?? 0}
               hideControls={sessionHideControls}
               autoplay={
@@ -3984,15 +3986,17 @@ export function PlaybackHost({
               key={item.key}
               ref={ytRef}
               youtubeVideoId={item.youtubeVideoId}
-              // SW v108: the audited 8 s facade deadline — the
-              // Watch rescue player has always passed 8000 ("a
-              // healthy-but-slow player declared stuck" is worse
-              // than a slow recovery), but the PRIMARY player here
-              // silently used the component's 4 s default, so on
-              // a slow phone/TV a healthy player flipped to the
-              // tap-to-play facade mid-load: one more "video
-              // sticks on play" face. Same value everywhere now.
-              facadeDeadlineMs={8000}
+              // SW v108: the audited facade deadline — the
+              // Watch rescue player has always passed the same
+              // value ("a healthy-but-slow player declared stuck"
+              // is worse than a slow recovery), but the PRIMARY
+              // player here silently used the component's 4 s
+              // default, so on a slow phone/TV a healthy player
+              // flipped to the tap-to-play facade mid-load: one
+              // more "video sticks on play" face. SW v122: the
+              // value is the embedErrors module constant
+              // (FACADE_DEADLINE_MS) everywhere, no literals.
+              facadeDeadlineMs={FACADE_DEADLINE_MS}
               autoplay={
                 // Rescue hand-back (fix round 6, R5-1): when this
                 // mount inherits a rescue player's position, it

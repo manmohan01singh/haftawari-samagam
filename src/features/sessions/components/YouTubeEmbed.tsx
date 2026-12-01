@@ -2,16 +2,28 @@ import React, {
   forwardRef,
   memo,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { layout, useTheme, type ThemeColors } from '../../../theme';
 import { useAspectHeight } from '../../../lib/useAspectHeight';
+import {
+  FACADE_DEADLINE_MS,
+  embedErrorAction,
+  embedFacadeBeginRetry,
+  embedFacadeOnDeadline,
+  embedFacadeOnError,
+  embedFacadeOnReady,
+  initialEmbedFacadeState,
+  type EmbedErrorAction,
+  type EmbedFacadeState,
+} from '../embedErrors';
 
 /** Minimal structural handle for the WebView (only what sync needs). */
 interface WebViewHandle {
@@ -73,6 +85,18 @@ interface YouTubeEmbedProps {
   onVolumeState?: (state: EmbedVolumeState) => void;
   /** The embed's reported quality state (redesign v2). */
   onQualityState?: (state: EmbedQualityState) => void;
+  /** The video's title, shown on the terminal error card
+   *  (F-15/F-16, SW v122): when the owner forbids embedding
+   *  (101/150) the card names the video and links out to it on
+   *  YouTube. Optional — the card works without it. */
+  title?: string;
+  /** Every IFrame onError the player reports, with its policy
+   *  action (F-15/F-16, SW v122) — an observability hook for the
+   *  host (logging; the 100/'unavailable' prune flag rides here
+   *  until the catalogue sync has somewhere to record it). The
+   *  embed's own recovery (deadline, one bounded retry, card)
+   *  does not depend on this callback. */
+  onEmbedError?: (code: number, action: EmbedErrorAction) => void;
 }
 
 /**
@@ -99,7 +123,7 @@ interface YouTubeEmbedProps {
 export const YouTubeEmbed = memo(
   forwardRef<YouTubeEmbedHandle, YouTubeEmbedProps>(
   function YouTubeEmbed(
-    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange, onVolumeState, onQualityState },
+    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange, onVolumeState, onQualityState, title, onEmbedError },
     ref,
   ) {
     const { colors } = useTheme();
@@ -128,7 +152,77 @@ export const YouTubeEmbed = memo(
     // Loading facade (same as the web embed): real thumbnail +
     // spinner until the player posts 'ready'; pointer-events-none
     // and removed on ready — never over the playing embed.
-    const [readyVideoId, setReadyVideoId] = useState<string | null>(null);
+    //
+    // F-15/F-16 (SW v122): the facade is driven by the embedErrors
+    // deadline machine, not by 'ready' alone. A blocked iframe_api
+    // load posts NO event of any kind, so 'ready'-only logic spun
+    // forever; now a silent facade expires at FACADE_DEADLINE_MS,
+    // earns ONE fresh-player retry, and then lands on an honest
+    // per-code card. Player onError codes drive the same machine.
+    const [facade, setFacade] = useState<EmbedFacadeState>(initialEmbedFacadeState);
+    const facadeRef = useRef(facade);
+    const retriesUsedRef = useRef(0);
+    // Bumped on every (re)try: keying the WebView with it mounts a
+    // genuinely fresh player instead of re-pointing the dead one.
+    const [playerEpoch, setPlayerEpoch] = useState(0);
+    const applyFacade = useCallback((next: EmbedFacadeState) => {
+      facadeRef.current = next;
+      setFacade(next);
+    }, []);
+    // A failure (error code or deadline expiry) settles here: when
+    // the policy allows the one bounded retry, spend it on a fresh
+    // player; otherwise the machine's failed state renders the card.
+    const settleFailure = useCallback(
+      (next: EmbedFacadeState) => {
+        if (next.kind === 'errored' || next.kind === 'deadline-expired') {
+          const attempt = embedFacadeBeginRetry(next, retriesUsedRef.current);
+          if (attempt.kind === 'retrying') {
+            retriesUsedRef.current += 1;
+            applyFacade(attempt);
+            setPlayerEpoch((e) => e + 1);
+            return;
+          }
+          applyFacade(attempt);
+          return;
+        }
+        applyFacade(next);
+      },
+      [applyFacade],
+    );
+    const handlePlayerReady = useCallback(() => {
+      applyFacade(embedFacadeOnReady(facadeRef.current));
+    }, [applyFacade]);
+    const handlePlayerError = useCallback(
+      (code: number) => {
+        // 153 is an app-side identity fault (missing Referer):
+        // leave a trace even though the bounded retry usually
+        // recovers it — a silent 153 would mask a config break.
+        if (code === 153) {
+          console.warn('[embed] IFrame error 153 (no Referer / API-client identity)');
+        }
+        onEmbedError?.(code, embedErrorAction(code));
+        settleFailure(embedFacadeOnError(facadeRef.current, code));
+      },
+      [onEmbedError, settleFailure],
+    );
+    // The deadline: armed whenever a fresh player is loading
+    // (initial mount or the bounded retry), disarmed the moment
+    // any signal settles the facade.
+    useEffect(() => {
+      if (facade.kind !== 'awaiting-ready' && facade.kind !== 'retrying') return;
+      const t = setTimeout(() => {
+        settleFailure(embedFacadeOnDeadline(facadeRef.current));
+      }, FACADE_DEADLINE_MS);
+      return () => clearTimeout(t);
+    }, [facade.kind, playerEpoch, settleFailure]);
+    // Manual retry from the failed card: a fresh budget under the
+    // user's own tap (the machine's budget bounds AUTOMATIC
+    // retries only — a person asking again is a new attempt).
+    const manualRetry = useCallback(() => {
+      retriesUsedRef.current = 0;
+      applyFacade(initialEmbedFacadeState());
+      setPlayerEpoch((e) => e + 1);
+    }, [applyFacade]);
     const webViewRef = useRef<WebViewHandle | null>(null);
     const setWebViewRef = (instance: WebViewHandle | null): void => {
       webViewRef.current = instance;
@@ -156,8 +250,12 @@ export const YouTubeEmbed = memo(
     const onMessage = (event: WebViewMessageEvent): void => {
       const msg = event.nativeEvent.data;
       if (msg === 'ready') {
-        setReadyVideoId(youtubeVideoId);
+        handlePlayerReady();
         onReady?.();
+      } else if (msg.startsWith('error:')) {
+        // IFrame onError (F-15/F-16, SW v122): 'error:<code>'.
+        const code = Number.parseFloat(msg.slice(6));
+        handlePlayerError(Number.isFinite(code) ? code : NaN);
       } else if (msg.startsWith('time:')) {
         const seconds = Number.parseFloat(msg.slice(5));
         if (Number.isFinite(seconds)) onTimeUpdate?.(seconds);
@@ -184,9 +282,11 @@ export const YouTubeEmbed = memo(
       }
     };
 
+    const facadeLoading = facade.kind === 'awaiting-ready' || facade.kind === 'retrying';
     return (
       <View style={[styles.wrap, aspect.heightStyle]} onLayout={aspect.onLayout}>
         <WebView
+          key={playerEpoch}
           ref={setWebViewRef}
           source={{ html, baseUrl: 'https://com.haftawarisamagam.app' }}
           originWhitelist={['*']}
@@ -198,7 +298,7 @@ export const YouTubeEmbed = memo(
           onMessage={onMessage}
           style={styles.webview}
         />
-        {readyVideoId !== youtubeVideoId ? (
+        {facadeLoading ? (
           <View style={styles.facade} pointerEvents="none">
             <Image
               source={{ uri: `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg` }}
@@ -211,10 +311,94 @@ export const YouTubeEmbed = memo(
             </View>
           </View>
         ) : null}
+        {facade.kind === 'failed' ? (
+          <EmbedFailureCard
+            reason={facade.reason}
+            title={title}
+            youtubeVideoId={youtubeVideoId}
+            onRetry={manualRetry}
+            styles={styles}
+          />
+        ) : null}
       </View>
     );
   }),
 );
+
+/**
+ * The honest end of a dead embed (F-15/F-16, SW v122): rendered
+ * only when the deadline machine reaches 'failed'. Per policy
+ * reason — 101/150 names the video and links out to YouTube (the
+ * owner's embedding choice cannot be retried away), 100 says the
+ * video is gone, and an exhausted retry budget offers one manual
+ * Retry under the viewer's own tap. Text is white on the black
+ * player box, like YouTube's own error cards, in both themes.
+ */
+function EmbedFailureCard({
+  reason,
+  title,
+  youtubeVideoId,
+  onRetry,
+  styles,
+}: {
+  reason: 'terminal-not-embeddable' | 'unavailable' | 'retries-exhausted' | 'deadline-retries-exhausted';
+  title?: string;
+  youtubeVideoId: string;
+  onRetry: () => void;
+  styles: ReturnType<typeof createStyles>;
+}) {
+  if (reason === 'terminal-not-embeddable') {
+    return (
+      <View style={styles.card}>
+        <Text style={styles.cardMessage}>This video can’t be played in the app</Text>
+        {title ? <Text style={styles.cardTitle} numberOfLines={2}>{title}</Text> : null}
+        <Text style={styles.cardDetail}>
+          The video’s owner has turned off playback on other sites. You can watch it on YouTube:
+        </Text>
+        <Pressable
+          style={styles.cardButton}
+          accessibilityRole="link"
+          accessibilityLabel="Watch on YouTube"
+          onPress={() => {
+            void Linking.openURL(
+              `https://www.youtube.com/watch?v=${encodeURIComponent(youtubeVideoId)}`,
+            ).catch(() => undefined);
+          }}
+        >
+          <Text style={styles.cardButtonText}>Watch on YouTube</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  if (reason === 'unavailable') {
+    return (
+      <View style={styles.card}>
+        <Text style={styles.cardMessage}>This video is no longer available</Text>
+        {title ? <Text style={styles.cardTitle} numberOfLines={2}>{title}</Text> : null}
+        <Text style={styles.cardDetail}>
+          It may have been removed or made private on YouTube.
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.card}>
+      <Text style={styles.cardMessage}>This video couldn’t be loaded</Text>
+      {title ? <Text style={styles.cardTitle} numberOfLines={2}>{title}</Text> : null}
+      <Text style={styles.cardDetail}>
+        The player didn’t respond. Check your connection and try again.
+      </Text>
+      <Pressable
+        style={styles.cardButton}
+        accessibilityRole="button"
+        accessibilityLabel="Retry"
+        onPress={onRetry}
+      >
+        <Text style={styles.cardButtonText}>Retry</Text>
+      </Pressable>
+    </View>
+  );
+}
 
 function buildEmbedHtml(videoId: string, startSeconds: number, autoplay: boolean, hideControls: boolean): string {
   const config = JSON.stringify({
@@ -262,6 +446,7 @@ function buildEmbedHtml(videoId: string, startSeconds: number, autoplay: boolean
     '    playerVars: { start: CFG.start, autoplay: CFG.autoplay, controls: CFG.controls, rel: 0, playsinline: 1, origin: "https://com.haftawarisamagam.app", widget_referrer: "https://com.haftawarisamagam.app" },',
     '    events: { onReady: function(){ post("ready"); reportVolume(); reportQuality(); },',
     '              onStateChange: function(e){ post("state:" + e.data); },',
+    '              onError: function(e){ post("error:" + (e && e.data)); },',
     '              onPlaybackQualityChange: function(){ reportQuality(); } }',
     '  });',
     '  setInterval(function(){',
@@ -292,4 +477,29 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // F-15/F-16 failure card (SW v122): interactive (NOT
+  // pointer-events-none) — its buttons are the whole point.
+  card: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: colors.playerBackground,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  cardMessage: { color: '#FFFFFF', fontSize: 16, fontWeight: '600', textAlign: 'center' },
+  cardTitle: { color: '#AAAAAA', fontSize: 13, textAlign: 'center', marginTop: 6 },
+  cardDetail: { color: '#AAAAAA', fontSize: 13, textAlign: 'center', marginTop: 8, lineHeight: 18 },
+  cardButton: {
+    marginTop: 16,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#FFFFFF',
+  },
+  cardButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
 });

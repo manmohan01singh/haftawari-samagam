@@ -61,6 +61,7 @@ import {
   type PlaybackItem,
 } from '../../features/playback/playbackStore';
 import { writeHistoryProgressForItem } from '../../features/playback/historyWrite';
+import { FACADE_DEADLINE_MS } from '../../features/sessions/embedErrors';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { AddToPlaylistSheet } from '../../features/library';
 import { formatCount } from '../../lib/format';
@@ -1708,14 +1709,16 @@ export function WatchScreen({ route, navigation }: Props) {
       >
         {persistent ? (
           rescueActive && resolved.youtubeVideoId ? (
-            // facadeDeadlineMs 8000 (deepest-audit fix): the 4 s
+            // facadeDeadlineMs (deepest-audit fix): the 4 s
             // default could declare a healthy-but-slow player
             // "stuck" and flash the error state on slow networks.
+            // SW v122: the value is the embedErrors module
+            // constant (FACADE_DEADLINE_MS) everywhere.
             <YouTubePlayer
               ref={rescueRef}
               youtubeVideoId={resolved.youtubeVideoId}
               autoplay={autoplayEnabled}
-              facadeDeadlineMs={8000}
+              facadeDeadlineMs={FACADE_DEADLINE_MS}
               onPlayingChange={(p) => {
                 if (p) rescuePlayedRef.current = true;
                 usePlaybackStore.getState().setPlaying(p);
@@ -1820,7 +1823,7 @@ export function WatchScreen({ route, navigation }: Props) {
               ref={sessionYtRef}
               youtubeVideoId={resolved.youtubeVideoId}
               autoplay={autoplayEnabled}
-              facadeDeadlineMs={8000}
+              facadeDeadlineMs={FACADE_DEADLINE_MS}
               onReady={() => {
                 // A session watch the viewer tapped into starts
                 // playing (viewer fix, 30 Nov 2026): this
