@@ -253,7 +253,7 @@ function needsDisplayFill(e: LocalHistoryEntry): boolean {
   return !e.title || e.title.trim().length === 0 || e.thumbnailUrl == null;
 }
 
-async function fillLocalEntryGaps(
+export async function fillLocalEntryGaps(
   entries: LocalHistoryEntry[],
 ): Promise<LocalHistoryEntry[]> {
   const ytIds = [
@@ -324,8 +324,43 @@ async function fillLocalEntryGaps(
     return next;
   });
   if (!changed) return entries;
-  await writeAll(filled).catch(() => undefined);
-  return filled;
+  // SW v120 (resumed-progress rollback): the array above is a
+  // STALE snapshot by construction — it was read before the
+  // awaited fetches (one batched metadata call; one Supabase
+  // round-trip per hosted gap entry, sequentially), and the
+  // playback writers keep advancing positions the whole time.
+  // Writing the snapshot back wholesale rolled a resumed
+  // video's stored position back to wherever it stood when the
+  // fill read (TV Test re-check of v119: resumed at 3:29,
+  // watched to 4:04, X-close persisted 3:31 — this fill's
+  // early snapshot landed last; fresh from-0 watches, whose
+  // fills read late or not at all, saved correctly). It could
+  // even resurrect an entry deleted during the span. The fill
+  // therefore merges onto a FRESH read at write time: it owns
+  // ONLY the fields it fills (blank display fields, missing
+  // durations) — lastPositionSeconds and watchedAt always come
+  // from the current store, entries deleted meanwhile stay
+  // deleted, and entries created meanwhile pass through.
+  const now = await readAll();
+  if (now.length === 0) {
+    // A suspicious empty read (transient storage error) must
+    // never turn the fill into a wipe — leave the store alone.
+    return entries;
+  }
+  const filledById = new Map(filled.map((e) => [e.youtubeVideoId, e]));
+  const merged = now.map((cur) => {
+    const f = filledById.get(cur.youtubeVideoId);
+    if (!f) return cur;
+    return {
+      ...cur,
+      title: cur.title && cur.title.trim().length > 0 ? cur.title : f.title,
+      thumbnailUrl: cur.thumbnailUrl ?? f.thumbnailUrl,
+      channelTitle: cur.channelTitle ?? f.channelTitle,
+      durationSeconds: cur.durationSeconds ?? f.durationSeconds,
+    };
+  });
+  await writeAll(merged).catch(() => undefined);
+  return merged;
 }
 
 /** Hook form for screens: reload() refetches from storage (call on focus). */
