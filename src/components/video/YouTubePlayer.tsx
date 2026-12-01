@@ -1,7 +1,7 @@
-import React, { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
-import { WebView } from 'react-native-webview';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { layout, useTheme, type ThemeColors } from '../../theme';
 import { useAspectHeight } from '../../lib/useAspectHeight';
 
@@ -11,9 +11,14 @@ export interface YouTubePlayerHandle {
   seekTo: (seconds: number) => void;
   /** Mute/unmute the embed (Shorts' muted-autoplay pattern). */
   setMuted: (muted: boolean) => void;
-  /** Last embed-reported position, or null. Native reports no
-   *  state channel back, so this is always null there (the
-   *  rescue hand-back seek is a web-only path). */
+  /**
+   * Last embed-reported position, or null before the embed's
+   * first infoDelivery report. (F-13, SW v124: native carries
+   * the same infoDelivery channel back as web — see the bridge
+   * script in the wrapper page below. Before v124 this was
+   * always null on native and the rescue hand-back seek was a
+   * web-only path.)
+   */
   getCurrentTime: () => number | null;
 }
 
@@ -22,15 +27,13 @@ interface YouTubePlayerProps {
   /** The WebView finished its first load. */
   onReady?: () => void;
   /**
-   * Not reported on native: this WebView bridge carries commands
-   * in (below) but no state channel back, so the mini bar's icon
-   * follows the last command the bar itself sent. The web player
-   * reports the embed's true state via the IFrame API.
+   * The embed's true playing state, reported via the IFrame
+   * API's infoDelivery channel (mirrored into the WebView by
+   * the wrapper page's bridge script) — the same protocol the
+   * web player consumes.
    */
   onPlayingChange?: (playing: boolean) => void;
-  /** Accepted for prop parity with the web player; not reported
-   *  on native (the WebView bridge carries no position channel
-   *  back — getCurrentTime is null here by design). */
+  /** Embed-reported position, via the same infoDelivery channel. */
   onTimeUpdate?: (seconds: number) => void;
   /** Fill the parent completely instead of holding a 16:9 box (Shorts). */
   fill?: boolean;
@@ -56,6 +59,13 @@ interface YouTubePlayerProps {
  * iframe from the WebView (the embed URL already carries
  * enablejsapi=1). The visible player is unchanged.
  *
+ * SW v124 (F-13): the bridge is two-way now — a small script in
+ * the wrapper page registers as an IFrame-API listener and
+ * forwards the embed's infoDelivery reports (position + player
+ * state) into the WebView, mirroring the web player's protocol,
+ * so native resume/state consumers read real values instead of
+ * the null this file used to return by design.
+ *
  * Picture-in-Picture (Route 1, see docs/PIP.md):
  * `allowsPictureInPictureMediaPlayback` enables the platform PiP
  * capability of the WebView itself. On iOS this is real: it sets
@@ -69,7 +79,7 @@ interface YouTubePlayerProps {
  * outside PiP still pauses per YouTube policy.
  */
 export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>(
-  function YouTubePlayer({ youtubeVideoId, onReady, fill, loop, autoplay, muted }, ref) {
+  function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, onTimeUpdate, fill, loop, autoplay, muted }, ref) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
     // TV fix (SW v104): measured explicit height for the 16:9 wrap —
@@ -87,8 +97,20 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     const setWebViewRef = (instance: { injectJavaScript: (js: string) => void } | null): void => {
       webViewRef.current = instance;
     };
-    const onReadyRef = useRef(onReady);
-    onReadyRef.current = onReady;
+    // Latest callbacks, read at event time (updated in an effect
+    // — never during render).
+    const callbacks = useRef({ onReady, onPlayingChange, onTimeUpdate });
+    useEffect(() => {
+      callbacks.current = { onReady, onPlayingChange, onTimeUpdate };
+    });
+    // F-13 (SW v124): the embed's reported position, fed by the
+    // infoDelivery channel the wrapper page's bridge script
+    // forwards into this WebView — the exact protocol the web
+    // player parses (YouTubePlayer.web.tsx).
+    const currentTimeRef = useRef<number | null>(null);
+    useEffect(() => {
+      currentTimeRef.current = null;
+    }, [youtubeVideoId]);
 
     useImperativeHandle(ref, () => ({
       play: () => postCommand('playVideo'),
@@ -102,8 +124,32 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           postCommand('setVolume', [100]);
         }
       },
-      getCurrentTime: () => null,
+      getCurrentTime: () => currentTimeRef.current,
     }));
+
+    // The return half of the bridge: the wrapper page forwards
+    // the embed's own postMessage traffic (JSON strings) verbatim;
+    // only infoDelivery carries data this player consumes —
+    // 'onReady' is already covered by the WebView's onLoadEnd.
+    const onMessage = (event: WebViewMessageEvent): void => {
+      const raw = event.nativeEvent.data;
+      if (typeof raw !== 'string') return;
+      let parsed: { event?: string; info?: { playerState?: number; currentTime?: number } };
+      try {
+        parsed = JSON.parse(raw) as typeof parsed;
+      } catch {
+        return;
+      }
+      if (parsed.event === 'infoDelivery' && parsed.info) {
+        if (typeof parsed.info.currentTime === 'number') {
+          currentTimeRef.current = parsed.info.currentTime;
+          callbacks.current.onTimeUpdate?.(parsed.info.currentTime);
+        }
+        if (typeof parsed.info.playerState === 'number') {
+          callbacks.current.onPlayingChange?.(parsed.info.playerState === 1);
+        }
+      }
+    };
 
     function postCommand(func: string, args: unknown[] = []) {
       const payload = JSON.stringify({ event: 'command', func, args });
@@ -136,7 +182,17 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     // restart a playing/paused video on its own.
     const [initialAutoplay] = useState(() => autoplay);
     const embedUrl = `https://www.youtube.com/embed/${encodeURIComponent(youtubeVideoId)}?rel=0&playsinline=1&enablejsapi=1&origin=${APP_ORIGIN}&widget_referrer=${APP_ORIGIN}` + (loop ? `&loop=1&playlist=${encodeURIComponent(youtubeVideoId)}` : '') + (initialAutoplay ? '&autoplay=1' : '') + (initialMuted ? '&mute=1' : '');
-    const embedHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}</style></head><body><iframe src="${embedUrl}" allow="accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></body></html>`;
+    // F-13 bridge script (SW v124): the embed reports its state
+    // by posting messages to its parent window — on web the app
+    // window hears them directly; here the parent is this
+    // wrapper page, so the page (a) registers as a listener with
+    // the embed (the same 'listening' handshake the web player
+    // sends on iframe load) and (b) forwards the embed's string
+    // messages verbatim into the WebView's message channel,
+    // where the component parses infoDelivery exactly like the
+    // web variant. Only messages FROM our iframe are forwarded.
+    const bridgeScript = `<script>(function(){var f=document.querySelector('iframe');if(!f)return;f.addEventListener('load',function(){if(f.contentWindow){f.contentWindow.postMessage(JSON.stringify({event:'listening',id:'watch-player'}),'*');}});window.addEventListener('message',function(e){if(e.source!==f.contentWindow)return;if(typeof e.data!=='string')return;if(window.ReactNativeWebView){window.ReactNativeWebView.postMessage(e.data);}});})();</script>`;
+    const embedHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}</style></head><body><iframe src="${embedUrl}" allow="accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>${bridgeScript}</body></html>`;
     return (
       <View style={[fill ? styles.wrapFill : styles.wrap, !fill && aspect.heightStyle]} onLayout={aspect.onLayout}>
         <WebView
@@ -144,8 +200,9 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           source={{ html: embedHtml, baseUrl: APP_ORIGIN }}
           onLoadEnd={() => {
             setLoaded(true);
-            onReadyRef.current?.();
+            callbacks.current.onReady?.();
           }}
+          onMessage={onMessage}
           style={styles.webview}
           allowsFullscreenVideo
           allowsInlineMediaPlayback

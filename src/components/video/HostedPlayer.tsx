@@ -25,6 +25,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import { layout, radii, spacing, useTheme, type ThemeColors } from '../../theme';
 import { useAspectHeight } from '../../lib/useAspectHeight';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
+import { publishHostedMediaSession } from '../../lib/mediaSession';
 import {
   liveLineNextFloor,
   liveLineRenderFraction,
@@ -260,6 +261,18 @@ export const HostedPlayer = memo(
     const player = useVideoPlayer(uri, (p) => {
       p.timeUpdateEventInterval = 1;
       p.loop = false;
+      // F-19 runtime (SW v124): hosted content keeps playing
+      // when the app backgrounds and surfaces the system
+      // now-playing notification — HOSTED files only (our own
+      // originals); the YouTube embed is never given background
+      // behaviour (YouTube Developer Policies §III.I.9). Both
+      // flags stay inert until the matching expo-video
+      // config-plugin props (supportsBackgroundPlayback /
+      // supportsPictureInPicture) land in app.json — that is
+      // v125's piece; the runtime wiring lives here so the APK
+      // picks the behaviour up with the next build.
+      p.staysActiveInBackground = true;
+      p.showNowPlayingNotification = true;
       // Buffer for a fluctuating network (hosted-live stutter fix,
       // 30 Nov 2026): a hosted file is ONE fixed-bitrate rendition
       // — there is no lower quality to step down to — so the
@@ -333,6 +346,22 @@ export const HostedPlayer = memo(
       }, 10 * 60 * 1000);
       return () => clearInterval(iv);
     }, [hasRefreshUri]);
+
+    // F-19 runtime (SW v124): publish this hosted video to the
+    // web Media Session (lock-screen / media-key title +
+    // play/pause) while it is the mounted hosted player. The
+    // native variant of the helper is a no-op — the APK's
+    // now-playing surface comes from the player flags above.
+    // Cleared on unmount / title change so a stale title never
+    // outlives its player.
+    useEffect(() => {
+      if (!title) return undefined;
+      publishHostedMediaSession(
+        { title },
+        { play: () => player.play(), pause: () => player.pause() },
+      );
+      return () => publishHostedMediaSession(null);
+    }, [title, player]);
 
     const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
     const { status } = useEvent(player, 'statusChange', { status: player.status });
