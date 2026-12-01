@@ -1,7 +1,8 @@
 -- ═════════════════════════════════════════════════════════════════════
 -- Migration 0020 — V2: server-side YouTube catalogue sync (Phase 2, F-29/F-34)
 -- ═════════════════════════════════════════════════════════════════════
--- V2 SUPERSEDES the V1 design (git history preserves V1). V1 ran the
+-- V2 SUPERSEDES the V1 design (never applied; its text is on record
+-- in the Phase 2 implementation report, Workstream A). V1 ran the
 -- fetcher INSIDE Postgres (PL/pgSQL + pg_net + pg_cron). An external
 -- review raised five audit points against it — function EXECUTE
 -- permissions, live-sweep coverage, retention scope, quota accounting,
