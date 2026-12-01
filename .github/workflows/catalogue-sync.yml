@@ -1,0 +1,110 @@
+# Catalogue sync — YouTube Gurbani (Phase 2, F-29/F-34, V2)
+#
+# Runs scripts/catalogue-sync/sync.mjs on the V2 schedule. The
+# database holds data only; this workflow is the fetcher's host.
+# Minutes are staggered so the four modes never start together
+# (all times UTC, as GitHub cron requires):
+#
+#   live      :02/:17/:32/:47 every hour   (every 15 minutes)
+#   catalogue :07 past every 6th hour
+#   maintain  03:23 daily                  (refresh + 30-day purge)
+#   deep      Mondays 04:41                (up to 500 uploads/channel)
+#
+# Worst-case quota: ~1,831 units/day of the ONE surviving project's
+# 10,000/day — priced by scripts/verify-sync-v2.mjs from these very
+# cron expressions, so editing a schedule re-prices the check.
+#
+# Required repo secrets (Settings → Secrets and variables → Actions):
+#   SUPABASE_SERVICE_ROLE_KEY   service-role key (bypasses RLS)
+#   YOUTUBE_API_KEY             the surviving project's API key
+# SUPABASE_URL is not secret (it ships in the app) and is set inline.
+
+name: catalogue-sync
+
+on:
+  schedule:
+    - cron: '2,17,32,47 * * * *'
+    - cron: '7 */6 * * *'
+    - cron: '23 3 * * *'
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Sync mode to run'
+        required: true
+        type: choice
+        options:
+          - live
+          - catalogue
+          - deep
+          - maintain
+        default: live
+
+# Runs of this workflow never overlap: a slow deep sweep must not be
+# trampled by the next 15-minute live tick. Queued, never cancelled.
+concurrency:
+  group: catalogue-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SUPABASE_URL: https://umbdfrjxcxootvshxveg.supabase.co
+
+jobs:
+  live:
+    if: github.event.schedule == '2,17,32,47 * * * *' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'live')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Live sweep (latest 50 uploads per channel)
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: node scripts/catalogue-sync/sync.mjs live
+
+  catalogue:
+    if: github.event.schedule == '7 */6 * * *' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'catalogue')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Catalogue sweep (channel metadata + page 1 per channel)
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: node scripts/catalogue-sync/sync.mjs catalogue
+
+  maintain:
+    if: github.event.schedule == '23 3 * * *' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'maintain')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Daily maintenance (refresh + 30-day retention purge)
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: node scripts/catalogue-sync/sync.mjs maintain
+
+  deep:
+    if: github.event.schedule == '41 4 * * 1' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'deep')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Weekly deep sweep (up to 10 pages per channel)
+        env:
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: node scripts/catalogue-sync/sync.mjs deep
