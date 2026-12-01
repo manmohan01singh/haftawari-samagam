@@ -79,6 +79,7 @@ const presenterStub = {
 let ytModule = null;
 let ytKeysModule = null;
 let localHistoryModule = null;
+let historyJournalModule = null;
 let formatModule = null;
 const origLoad = Module._load;
 let quotaPruneModule = null;
@@ -92,6 +93,7 @@ Module._load = function (request, ...rest) {
   if (ytModule && /(^|\/)lib\/youtube$/.test(request)) return ytModule;
   if (ytKeysModule && /(^|\/)lib\/youtubeKeys$/.test(request)) return ytKeysModule;
   if (localHistoryModule && /(^|\/)library\/localHistory$/.test(request)) return localHistoryModule;
+  if (historyJournalModule && /historyJournal$/.test(request)) return historyJournalModule;
   if (/(^|\/)lib\/videos$/.test(request)) return libVideosStub;
   if (/(^|\/)channel\/presenter$/.test(request)) return presenterStub;
   return origLoad.call(this, request, ...rest);
@@ -123,6 +125,7 @@ ytKeysModule = loadTs('src/lib/youtubeKeys.ts', 'youtubeKeys.js');
 loadTs('src/lib/uuid.ts', 'uuid.js');
 quotaPruneModule = loadTs('src/lib/quotaPrune.ts', 'quotaPrune.js');
 ytModule = loadTs('src/lib/youtube.ts', 'youtube.js');
+historyJournalModule = loadTs('src/features/library/historyJournal.ts', 'historyJournal.js');
 localHistoryModule = loadTs('src/features/library/localHistory.ts', 'localHistory.js');
 const historyWrite = loadTs('src/features/playback/historyWrite.ts', 'historyWrite.js');
 const cardData = loadTs('src/components/video/cardData.ts', 'cardData.js');

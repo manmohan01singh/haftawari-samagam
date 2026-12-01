@@ -74,6 +74,7 @@ const libVideosStub = {
 
 let quotaPruneModule = null;
 let localHistoryModule = null;
+let historyJournalModule = null;
 const origLoad = Module._load;
 Module._load = function (request, ...rest) {
   if (request === 'react-native') return rnStub;
@@ -81,6 +82,7 @@ Module._load = function (request, ...rest) {
   if (request === 'react') return reactModule;
   if (quotaPruneModule && /(^|\/)lib\/quotaPrune$/.test(request)) return quotaPruneModule;
   if (localHistoryModule && /(^|\/)library\/localHistory$/.test(request)) return localHistoryModule;
+  if (historyJournalModule && /historyJournal$/.test(request)) return historyJournalModule;
   if (/(^|\/)lib\/youtube$/.test(request)) return youtubeStub;
   if (/(^|\/)lib\/videos$/.test(request)) return libVideosStub;
   return origLoad.call(this, request, ...rest);
@@ -101,6 +103,7 @@ function loadTs(relPath, outName) {
   return require(p);
 }
 quotaPruneModule = loadTs('src/lib/quotaPrune.ts', 'quotaPrune.js');
+historyJournalModule = loadTs('src/features/library/historyJournal.ts', 'historyJournal.js');
 localHistoryModule = loadTs('src/features/library/localHistory.ts', 'localHistory.js');
 const LH = localHistoryModule;
 

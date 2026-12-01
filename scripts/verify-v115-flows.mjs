@@ -104,6 +104,7 @@ ytKeysModule = loadTs('src/lib/youtubeKeys.ts', 'youtubeKeys.js');
 loadTs('src/lib/uuid.ts', 'uuid.js');
 quotaPruneModule = loadTs('src/lib/quotaPrune.ts', 'quotaPrune.js');
 ytModule = loadTs('src/lib/youtube.ts', 'youtube.js');
+loadTs('src/features/library/historyJournal.ts', 'historyJournal.js');
 const localHistory = loadTs('src/features/library/localHistory.ts', 'localHistory.js');
 loadTs('src/features/search/normalize.ts', 'normalize.js');
 loadTs('src/features/search/fuzzy.ts', 'fuzzy.js');

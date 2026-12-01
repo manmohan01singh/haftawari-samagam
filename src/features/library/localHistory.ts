@@ -18,6 +18,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchVideosMetadata, subscribeToMetadataUpdates } from '../../lib/youtube';
 import { setItemWithQuotaRescue } from '../../lib/quotaPrune';
 import { fetchVideoByRowId } from '../../lib/videos';
+import {
+  clearHistoryJournal,
+  consumeHistoryJournalSnapshot,
+  dropHistoryJournalKey,
+  readHistoryJournal,
+  type HistoryJournal,
+} from './historyJournal';
 
 const STORAGE_KEY = 'hs.localHistory.v1';
 const MAX_ENTRIES = 50;
@@ -112,6 +119,86 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/**
+ * Merge the close-time journal (history round 3 — see
+ * historyJournal.ts) into a store snapshot: an existing entry
+ * takes the journal's position when it is further along (and
+ * its duration when the store still lacks one); a missing
+ * entry is created from the journal ONLY when the journal
+ * carries a create snapshot at the funnel's ≥5 s threshold.
+ * Returns the keys this merge covers — a durable write of the
+ * merged array consumes exactly those journal entries (by
+ * snapshot, so a stamp that landed during the write is never
+ * eaten). Pure: the input array is not mutated.
+ */
+function applyJournalToEntries(
+  entries: LocalHistoryEntry[],
+  journal: HistoryJournal,
+): { entries: LocalHistoryEntry[]; changed: boolean; consumedKeys: string[] } {
+  const keys = Object.keys(journal);
+  if (keys.length === 0) return { entries, changed: false, consumedKeys: [] };
+  let next = entries;
+  let changed = false;
+  const consumedKeys: string[] = [];
+  const ensureCopy = () => {
+    if (next === entries) next = [...entries];
+  };
+  for (const key of keys) {
+    const j = journal[key];
+    if (!j || typeof j.p !== 'number') continue;
+    const idx = next.findIndex((e) => e.youtubeVideoId === key);
+    if (idx >= 0) {
+      const cur = next[idx];
+      const raisedPosition = Math.max(cur.lastPositionSeconds ?? -1, j.p);
+      const raisedDuration = cur.durationSeconds ?? j.d;
+      if (
+        raisedPosition !== (cur.lastPositionSeconds ?? -1) ||
+        raisedDuration !== cur.durationSeconds
+      ) {
+        ensureCopy();
+        next[idx] = {
+          ...cur,
+          lastPositionSeconds: raisedPosition < 0 ? cur.lastPositionSeconds ?? null : raisedPosition,
+          durationSeconds: raisedDuration,
+        };
+        changed = true;
+      }
+      consumedKeys.push(key);
+    } else if (j.s && j.p >= 5) {
+      ensureCopy();
+      next = [
+        {
+          youtubeVideoId: key,
+          videoRowId: j.s.videoRowId,
+          channelTitle: j.s.channelTitle,
+          title: j.s.title,
+          thumbnailUrl: j.s.thumbnailUrl,
+          durationSeconds: j.d,
+          lastPositionSeconds: j.p,
+          watchedAt: new Date(j.t).toISOString(),
+        },
+        ...next,
+      ]
+        .sort((a, b) => (a.watchedAt < b.watchedAt ? 1 : a.watchedAt > b.watchedAt ? -1 : 0))
+        .slice(0, MAX_ENTRIES);
+      changed = true;
+      consumedKeys.push(key);
+    }
+  }
+  return { entries: next, changed, consumedKeys };
+}
+
+function journalSnapshotFor(
+  journal: HistoryJournal,
+  keys: string[],
+): HistoryJournal {
+  const snapshot: HistoryJournal = {};
+  for (const k of keys) {
+    if (journal[k]) snapshot[k] = journal[k];
+  }
+  return snapshot;
+}
+
 /** Record (or move to the front) an opened recording. Fire-and-forget safe. */
 async function recordLocalWatchImpl(entry: Omit<LocalHistoryEntry, 'watchedAt'>): Promise<void> {
   const entries = await readAll();
@@ -124,29 +211,11 @@ async function recordLocalWatchImpl(entry: Omit<LocalHistoryEntry, 'watchedAt'>)
   // no "Left at" and no bar while the rail still showed both
   // from the live item. The stored values carry over until the
   // new viewing's writers land fresher ones.
-  const existing = entries.find((e) => e.youtubeVideoId === entry.youtubeVideoId);
-  const stamped: LocalHistoryEntry = {
-    ...entry,
-    // SW v119 (Item 1b): the DISPLAY fields get the same
-    // preservation the v115 fix gave position/duration. A
-    // re-record can arrive with a provisional snapshot — the
-    // v116 bare-id Watch resolution carries title '' and no
-    // thumbnail until the metadata lands — and stamping it over
-    // a good stored entry blanked the card (the v117 re-check's
-    // Baba Budha: white thumbnail, no title/channel after its
-    // update, on every surface). A blank incoming field now
-    // keeps the stored value; a real incoming value still wins.
-    title:
-      entry.title && entry.title.trim().length > 0
-        ? entry.title
-        : (existing?.title ?? entry.title),
-    thumbnailUrl: entry.thumbnailUrl ?? existing?.thumbnailUrl ?? null,
-    channelTitle: entry.channelTitle ?? existing?.channelTitle ?? null,
-    durationSeconds: entry.durationSeconds ?? existing?.durationSeconds ?? null,
-    lastPositionSeconds:
-      entry.lastPositionSeconds ?? existing?.lastPositionSeconds ?? null,
-    watchedAt: new Date().toISOString(),
-  };
+  // The stamped-entry construction (SW v115 convergence +
+  // SW v119 Item 1b display preservation) lives in
+  // buildStampedEntry, shared with the position drain's
+  // ensure-create so the two create paths can never diverge.
+  const stamped: LocalHistoryEntry = buildStampedEntry(entries, entry);
   const next = [
     stamped,
     ...entries.filter((e) => e.youtubeVideoId !== entry.youtubeVideoId),
@@ -181,10 +250,23 @@ async function recordLocalWatchImpl(entry: Omit<LocalHistoryEntry, 'watchedAt'>)
     const prev = byId.get(e.youtubeVideoId);
     if (!prev || e.watchedAt > prev.watchedAt) byId.set(e.youtubeVideoId, e);
   }
-  const merged = [...byId.values()]
+  let merged = [...byId.values()]
     .sort((a, b) => (a.watchedAt < b.watchedAt ? 1 : a.watchedAt > b.watchedAt ? -1 : 0))
     .slice(0, MAX_ENTRIES);
-  await writeAll(merged);
+  // History round 3: the journal may hold a position for this
+  // entry that never reached the store (a teardown-survived
+  // stamp) — a restamp must not stamp over it with less.
+  const journal = await readHistoryJournal();
+  const raised = applyJournalToEntries(merged, journal);
+  if (raised.consumedKeys.includes(entry.youtubeVideoId)) {
+    merged = raised.entries;
+  }
+  const ok = await writeAll(merged);
+  if (ok && raised.consumedKeys.includes(entry.youtubeVideoId)) {
+    consumeHistoryJournalSnapshot(
+      journalSnapshotFor(journal, [entry.youtubeVideoId]),
+    );
+  }
 }
 
 export async function recordLocalWatch(
@@ -197,7 +279,248 @@ export async function recordLocalWatch(
 }
 
 export async function fetchLocalHistory(): Promise<LocalHistoryEntry[]> {
-  return readAll();
+  const entries = await readAll();
+  // History round 3: fold the close-time journal in. A stamp
+  // that survived a teardown (or a stretch of failed durable
+  // writes) surfaces here even before it is durable, and a
+  // fire-and-forget merge then lands it in the store and
+  // consumes the journal entries it covered. The merge is
+  // deliberately NOT awaited: a slow or dead storage layer
+  // must never hang every surface's history read.
+  const journal = await readHistoryJournal();
+  const merged = applyJournalToEntries(entries, journal);
+  if (!merged.changed) return entries;
+  const snapshot = journalSnapshotFor(journal, merged.consumedKeys);
+  void serialized(async () => {
+    const now = await readAll();
+    const again = applyJournalToEntries(now, journal);
+    if (!again.changed) {
+      consumeHistoryJournalSnapshot(snapshot);
+      return;
+    }
+    const ok = await writeAll(again.entries);
+    if (ok) consumeHistoryJournalSnapshot(snapshot);
+  }).catch(() => undefined);
+  return merged.entries;
+}
+
+/**
+ * Position writes — COALESCED (history round 3).
+ *
+ * Through v121 every position tick and every exit flush took
+ * its own link of the serialization chain: one read-modify-
+ * write per call, each potentially paying the quota rescue's
+ * prune on a full store. A 48 s watch enqueues a dozen links,
+ * and the close flush — the write that matters most — queues
+ * behind all of them; a page whose final moments are cut
+ * short (renderer frozen/killed at teardown) loses every
+ * link still queued, which is exactly the v121 re-check's
+ * flow 1 (watched to ≈1:25, persisted 0:40 — an early tick).
+ *
+ * Position writes now merge into a pending map (latest report
+ * per key wins — the same order the chain imposed) and ONE
+ * drain link applies the whole batch in a single
+ * read-modify-write. The backlog behind a close flush is
+ * therefore never more than the one drain already running
+ * plus this one. A drain whose write FAILS restores its
+ * batch to the pending map (a failed write is never treated
+ * as persisted) and retries with a bounded backoff; whatever
+ * still cannot land is held by the close-time journal
+ * (historyJournal.ts) and reconciled on read.
+ *
+ * The exported functions keep their exact contracts:
+ * updateLocalWatchProgress stays update-only (never creates,
+ * never touches watchedAt); ensureLocalWatch creates with
+ * the caller's snapshot when the entry is missing. Both
+ * resolve once the batch carrying the write has been
+ * ATTEMPTED (success or failure) — callers are fire-and-
+ * forget flushes and ticks; durability failure is signalled
+ * by retention + the journal, never by a rejection in a
+ * playback path.
+ */
+interface PendingPositionWrite {
+  position: number;
+  duration?: number | null;
+  /** Full ensure snapshot when the write may create the record. */
+  ensureEntry?: Omit<LocalHistoryEntry, 'watchedAt'> & { lastPositionSeconds: number };
+  waiters: (() => void)[];
+}
+
+const pendingPositionWrites = new Map<string, PendingPositionWrite>();
+let positionDrainActive = false;
+let positionDrainFailures = 0;
+let positionRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function queuePositionWrite(
+  key: string,
+  update: {
+    position: number;
+    duration?: number | null;
+    ensureEntry?: PendingPositionWrite['ensureEntry'];
+  },
+): Promise<void> {
+  return new Promise((resolve) => {
+    const prev = pendingPositionWrites.get(key);
+    pendingPositionWrites.set(key, {
+      position: update.position,
+      duration: update.duration !== undefined ? update.duration : prev?.duration,
+      // An ensure snapshot, once offered, is kept: a later
+      // update-only tick must not strip the create path.
+      ensureEntry: update.ensureEntry ?? prev?.ensureEntry,
+      waiters: [...(prev?.waiters ?? []), resolve],
+    });
+    pumpPositionWrites();
+  });
+}
+
+function pumpPositionWrites(): void {
+  if (positionDrainActive || pendingPositionWrites.size === 0) return;
+  positionDrainActive = true;
+  void serialized(drainPositionWrites).then(
+    (ok) => onPositionDrainSettled(ok),
+    () => onPositionDrainSettled(false),
+  );
+}
+
+function onPositionDrainSettled(ok: boolean): void {
+  positionDrainActive = false;
+  if (pendingPositionWrites.size === 0) {
+    positionDrainFailures = 0;
+    return;
+  }
+  if (ok) {
+    positionDrainFailures = 0;
+    pumpPositionWrites();
+    return;
+  }
+  positionDrainFailures += 1;
+  if (positionDrainFailures > 5 || positionRetryTimer) {
+    // Leave the batch pending (the journal backstops it); the
+    // next funnel call re-pumps. Never spin on a dead store.
+    return;
+  }
+  positionRetryTimer = setTimeout(() => {
+    positionRetryTimer = null;
+    pumpPositionWrites();
+  }, 1500);
+}
+
+/** The stamped-entry construction of recordLocalWatchImpl,
+ *  shared with the drain's ensure-create: display fields and
+ *  progress are preserved over blank/stale incoming values. */
+function buildStampedEntry(
+  entries: LocalHistoryEntry[],
+  entry: Omit<LocalHistoryEntry, 'watchedAt'>,
+): LocalHistoryEntry {
+  const existing = entries.find((e) => e.youtubeVideoId === entry.youtubeVideoId);
+  return {
+    ...entry,
+    title:
+      entry.title && entry.title.trim().length > 0
+        ? entry.title
+        : (existing?.title ?? entry.title),
+    thumbnailUrl: entry.thumbnailUrl ?? existing?.thumbnailUrl ?? null,
+    channelTitle: entry.channelTitle ?? existing?.channelTitle ?? null,
+    durationSeconds: entry.durationSeconds ?? existing?.durationSeconds ?? null,
+    lastPositionSeconds:
+      entry.lastPositionSeconds ?? existing?.lastPositionSeconds ?? null,
+    watchedAt: new Date().toISOString(),
+  };
+}
+
+async function drainPositionWrites(): Promise<boolean> {
+  const batch = new Map(pendingPositionWrites);
+  pendingPositionWrites.clear();
+  const waiters = [...batch.values()].flatMap((u) => u.waiters);
+  try {
+    let entries = await readAll();
+    // Reconcile the journal opportunistically: a stamp that
+    // survived a teardown is folded in here too, and consumed
+    // below when this write lands.
+    const journal = await readHistoryJournal();
+    const merged = applyJournalToEntries(entries, journal);
+    entries = merged.entries;
+    let changed = merged.changed;
+    for (const [key, u] of batch) {
+      const idx = entries.findIndex((e) => e.youtubeVideoId === key);
+      if (idx < 0) {
+        if (u.ensureEntry) {
+          const stamped = buildStampedEntry(entries, {
+            ...u.ensureEntry,
+            durationSeconds: u.duration ?? u.ensureEntry.durationSeconds,
+            lastPositionSeconds: u.position,
+          });
+          entries = [
+            stamped,
+            ...entries.filter((e) => e.youtubeVideoId !== key),
+          ].slice(0, MAX_ENTRIES);
+          changed = true;
+        }
+        continue;
+      }
+      const existing = entries[idx];
+      const nextDuration = u.duration ?? existing.durationSeconds;
+      if (
+        existing.lastPositionSeconds !== u.position ||
+        existing.durationSeconds !== nextDuration
+      ) {
+        entries[idx] = {
+          ...existing,
+          lastPositionSeconds: u.position,
+          durationSeconds: nextDuration,
+        };
+        changed = true;
+      }
+    }
+    if (!changed) {
+      consumeCoveredJournal(batch, entries, journal, merged.consumedKeys);
+      return true;
+    }
+    const ok = await writeAll(entries);
+    if (!ok) {
+      // A failed write is never treated as persisted: the
+      // batch goes back to the pending map (newer arrivals
+      // meanwhile keep their newer values) for the retry.
+      for (const [key, u] of batch) {
+        if (!pendingPositionWrites.has(key)) {
+          pendingPositionWrites.set(key, { ...u, waiters: [] });
+        }
+      }
+      return false;
+    }
+    consumeCoveredJournal(batch, entries, journal, merged.consumedKeys);
+    return true;
+  } catch {
+    for (const [key, u] of batch) {
+      if (!pendingPositionWrites.has(key)) {
+        pendingPositionWrites.set(key, { ...u, waiters: [] });
+      }
+    }
+    return false;
+  } finally {
+    for (const w of waiters) w();
+  }
+}
+
+/** Consume the journal entries a landed write covers: the
+ *  ones the journal merge folded in (by snapshot) and any
+ *  batch key whose journaled position the store now meets. */
+function consumeCoveredJournal(
+  batch: Map<string, PendingPositionWrite>,
+  entries: LocalHistoryEntry[],
+  journal: HistoryJournal,
+  mergedConsumedKeys: string[],
+): void {
+  const snapshot = journalSnapshotFor(journal, mergedConsumedKeys);
+  for (const key of batch.keys()) {
+    const j = journal[key];
+    if (!j || snapshot[key]) continue;
+    const stored = entries.find((e) => e.youtubeVideoId === key);
+    if (stored && (stored.lastPositionSeconds ?? -1) >= j.p) {
+      snapshot[key] = j;
+    }
+  }
+  consumeHistoryJournalSnapshot(snapshot);
 }
 
 /**
@@ -208,34 +531,18 @@ export async function fetchLocalHistory(): Promise<LocalHistoryEntry[]> {
  * 5 s history gate in the host owns creation) and never touches
  * watchedAt — re-stamping on every tick would keep re-ordering
  * History while the user is still watching. No-ops when the
- * entry is absent or nothing changed.
+ * entry is absent or nothing changed. (History round 3: the
+ * write itself is coalesced — see the note above.)
  */
-async function updateLocalWatchProgressImpl(
-  youtubeVideoId: string,
-  positionSeconds: number,
-  durationSeconds?: number | null,
-): Promise<void> {
-  const entries = await readAll();
-  const idx = entries.findIndex((e) => e.youtubeVideoId === youtubeVideoId);
-  if (idx < 0) return;
-  const entry = entries[idx];
-  const nextDuration = durationSeconds ?? entry.durationSeconds;
-  if (entry.lastPositionSeconds === positionSeconds && entry.durationSeconds === nextDuration) {
-    return;
-  }
-  entries[idx] = { ...entry, lastPositionSeconds: positionSeconds, durationSeconds: nextDuration };
-  await writeAll(entries);
-}
-
 export async function updateLocalWatchProgress(
   youtubeVideoId: string,
   positionSeconds: number,
   durationSeconds?: number | null,
 ): Promise<void> {
-  // SW v121: serialized (see the chain at writeAll).
-  return serialized(() =>
-    updateLocalWatchProgressImpl(youtubeVideoId, positionSeconds, durationSeconds),
-  );
+  return queuePositionWrite(youtubeVideoId, {
+    position: positionSeconds,
+    duration: durationSeconds,
+  });
 }
 
 /**
@@ -252,43 +559,28 @@ export async function updateLocalWatchProgress(
  * existing entry keeps its watchedAt (this is the same viewing,
  * not a re-watch) and takes the fresher position/duration.
  */
-async function ensureLocalWatchImpl(
-  entry: Omit<LocalHistoryEntry, 'watchedAt'> & { lastPositionSeconds: number },
-): Promise<void> {
-  const entries = await readAll();
-  const idx = entries.findIndex((e) => e.youtubeVideoId === entry.youtubeVideoId);
-  if (idx < 0) {
-    // The internal impl, NOT the public export: this function
-    // already holds a link of the serialization chain, and
-    // enqueueing again from inside would deadlock the chain.
-    await recordLocalWatchImpl(entry);
-    return;
-  }
-  const existing = entries[idx];
-  const nextDuration = entry.durationSeconds ?? existing.durationSeconds;
-  if (
-    existing.lastPositionSeconds === entry.lastPositionSeconds &&
-    existing.durationSeconds === nextDuration
-  ) {
-    return;
-  }
-  entries[idx] = {
-    ...existing,
-    lastPositionSeconds: entry.lastPositionSeconds,
-    durationSeconds: nextDuration,
-  };
-  await writeAll(entries);
-}
-
 export async function ensureLocalWatch(
   entry: Omit<LocalHistoryEntry, 'watchedAt'> & { lastPositionSeconds: number },
 ): Promise<void> {
-  // SW v121: serialized (see the chain at writeAll).
-  return serialized(() => ensureLocalWatchImpl(entry));
+  // History round 3: coalesced with every other position
+  // write (see the drain above). The drain applies the
+  // ensure's exact semantics at batch time: an existing entry
+  // keeps its watchedAt and takes the fresher
+  // position/duration; a missing one is created through
+  // buildStampedEntry, the same construction recordLocalWatch
+  // uses.
+  return queuePositionWrite(entry.youtubeVideoId, {
+    position: entry.lastPositionSeconds,
+    duration: entry.durationSeconds,
+    ensureEntry: entry,
+  });
 }
 
 /** Resolves true when the removal was actually persisted. */
 export async function removeLocalHistoryEntry(youtubeVideoId: string): Promise<boolean> {
+  // History round 3: a journal stamp for the removed entry
+  // must not resurrect it at the next reconcile.
+  dropHistoryJournalKey(youtubeVideoId);
   // SW v121: serialized (see the chain at writeAll).
   return serialized(async () => {
     const entries = await readAll();
@@ -298,6 +590,7 @@ export async function removeLocalHistoryEntry(youtubeVideoId: string): Promise<b
 
 /** Resolves true when the clear was actually persisted. */
 export async function clearLocalHistory(): Promise<boolean> {
+  clearHistoryJournal();
   // SW v121: serialized (see the chain at writeAll).
   return serialized(() => writeAll([]));
 }

@@ -135,6 +135,7 @@ const store = loadTs('src/features/playback/playbackStore.ts', 'playbackStore.js
 const openVideo = loadTs('src/features/playback/openVideo.ts', 'openVideo.js');
 const gate = loadTs('src/features/playback/historyGate.ts', 'historyGate.js');
 const progress = loadTs('src/features/sessions/sessionProgress.ts', 'sessionProgress.js');
+loadTs('src/features/library/historyJournal.ts', 'historyJournal.js');
 const localHistory = loadTs('src/features/library/localHistory.ts', 'localHistory.js');
 const stateMachine = loadTs('src/features/sessions/stateMachine.ts', 'stateMachine.js');
 

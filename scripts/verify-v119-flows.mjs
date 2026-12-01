@@ -99,6 +99,7 @@ let ytKeysModule = null;
 let ytModule = null;
 let quotaPruneModule = null;
 let localHistoryModule = null;
+let historyJournalModule = null;
 const origLoad = Module._load;
 Module._load = function (request, ...rest) {
   if (request === 'react-native') return rnStub;
@@ -110,6 +111,7 @@ Module._load = function (request, ...rest) {
   if (ytKeysModule && /(^|\/)lib\/youtubeKeys$/.test(request)) return ytKeysModule;
   if (quotaPruneModule && /(^|\/)lib\/quotaPrune$/.test(request)) return quotaPruneModule;
   if (localHistoryModule && /(^|\/)library\/localHistory$/.test(request)) return localHistoryModule;
+  if (historyJournalModule && /historyJournal$/.test(request)) return historyJournalModule;
   if (/(^|\/)lib\/videos$/.test(request)) return libVideosStub;
   if (/(^|\/)channel\/presenter$/.test(request)) return presenterStub;
   return origLoad.call(this, request, ...rest);
@@ -144,6 +146,7 @@ storageData.set('hs.viewCountPins.v1', JSON.stringify(seededPins));
 ytModule = loadTs('src/lib/youtube.ts', 'youtube.js');
 const pinNotified = [];
 ytModule.subscribeToMetadataUpdates((ids) => pinNotified.push(...ids));
+historyJournalModule = loadTs('src/features/library/historyJournal.ts', 'historyJournal.js');
 localHistoryModule = loadTs('src/features/library/localHistory.ts', 'localHistory.js');
 const historyWrite = loadTs('src/features/playback/historyWrite.ts', 'historyWrite.js');
 

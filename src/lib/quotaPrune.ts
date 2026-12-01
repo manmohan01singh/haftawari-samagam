@@ -23,8 +23,12 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-/** Key families that are pure caches — always safe to drop. */
-const DISPOSABLE_PREFIXES = [
+/** Key families that are pure caches — always safe to drop.
+ *  Exported for the history journal's synchronous web rescue
+ *  (history round 3), which must evict the same
+ *  families through the raw localStorage face when a durable
+ *  write is about to be lost to a full store. */
+export const DISPOSABLE_PREFIXES = [
   // features/channels/channelCache.ts — uploads pages, channel
   // info/avatars, live checks (the bulk of an aged profile).
   '@haftawari/channels:v1:',
@@ -36,7 +40,7 @@ const DISPOSABLE_PREFIXES = [
   '@haftawari/yt-uploads:',
 ] as const;
 
-function isDisposableKey(key: string): boolean {
+export function isDisposableKey(key: string): boolean {
   return DISPOSABLE_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 

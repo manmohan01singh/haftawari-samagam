@@ -3,6 +3,7 @@ import {
   recordLocalWatch,
   updateLocalWatchProgress,
 } from '../library/localHistory';
+import { journalHistoryPosition } from '../library/historyJournal';
 import {
   ensureWatchHistory,
   recordWatchHistory,
@@ -121,6 +122,31 @@ export async function writeHistoryProgressForItem(
   if ((item.startSeconds ?? 0) > 1 && whole < (item.startSeconds as number) - 2) {
     return;
   }
+  // History round 3 (the flaky durable close-save): stamp the
+  // close-time journal SYNCHRONOUSLY, before any async store
+  // write. Every writer and every exit flush (interval ticks,
+  // pause edge, transition flush, the close wrapper, pagehide)
+  // funnels through here, so the journal is never staler than
+  // the last funnel call the page lived to make — a renderer
+  // frozen or killed at teardown takes the async chain with
+  // it, but this stamp already landed inside the caller's own
+  // task. The snapshot rides along only on the ensure path
+  // (≥5 s with a displayable title), mirroring exactly which
+  // writes may create the local record; below it the stamp is
+  // position-only and can only raise an existing record.
+  journalHistoryPosition(
+    key,
+    whole,
+    durationSeconds ?? null,
+    whole >= 5 && itemHasDisplayTitle(item)
+      ? {
+          title: item.title,
+          thumbnailUrl: item.thumbnailUrl,
+          channelTitle: item.channelLine || null,
+          videoRowId: item.videoRowId ?? null,
+        }
+      : undefined,
+  );
   if (whole >= 5) {
     // SW v119: the ensure-CREATE half needs a displayable
     // snapshot — an untitled provisional item must not
