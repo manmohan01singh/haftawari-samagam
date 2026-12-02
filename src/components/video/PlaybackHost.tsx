@@ -10,6 +10,8 @@ import {
   useWindowDimensions,
   View,
   type GestureResponderEvent,
+  type PressableStateCallbackType,
+  type StyleProp,
   type ViewStyle,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
@@ -69,7 +71,11 @@ import {
   watchRouteParamsForItem,
   type PlaybackItem,
 } from '../../features/playback/playbackStore';
-import { planOverlayHide } from '../../features/playback/overlayAutoHide';
+import {
+  OVERLAY_AUTOHIDE_MS,
+  OVERLAY_AUTOHIDE_WIDE_MS,
+  planOverlayHide,
+} from '../../features/playback/overlayAutoHide';
 import {
   armTransitionRecovery,
   nextRecoveryAction,
@@ -267,6 +273,23 @@ const LIVE_BEHIND_THRESHOLD_SECONDS = 3;
 // overlay lives on the picture, so it does not follow the theme.
 const LIVE_RED = '#FF0000';
 
+/**
+ * Pressable style helper for the keyboard focus ring (SW v131):
+ * react-native-web's Pressable passes `focused` in the style
+ * state at runtime (it tracks focus explicitly), but the RN
+ * core PressableStateCallbackType does not declare the field —
+ * the widening cast lives here once instead of at every
+ * control. On native the state never carries `focused`, so
+ * the ring simply never paints there.
+ */
+type FocusablePressState = PressableStateCallbackType & { focused?: boolean };
+const withFocusRing =
+  (base: StyleProp<ViewStyle>, ring: StyleProp<ViewStyle>) =>
+  (state: PressableStateCallbackType): StyleProp<ViewStyle> => [
+    base,
+    (state as FocusablePressState).focused ? ring : null,
+  ];
+
 function SessionLiveOverlay({
   playing,
   startedAt,
@@ -339,6 +362,45 @@ function SessionLiveOverlay({
     hideDeadlineRef.current = null;
     setAliveTick((t) => t + 1);
   }, []);
+
+  // ── TV / remote path (SW v131) ──────────────────────────────
+  // The TV Test catalogue (2 Dec 2026, during a live session)
+  // proved the pointer-less path broken end to end: the overlay
+  // woke on pointer activity only, so a remote viewer sat with
+  // no controls at all; once up, the 3 s phone budget hid them
+  // mid-aim in windowed mode and fullscreen alike; and keyboard
+  // focus was invisible and could not hold the controls up.
+  // The wide-screen half of the repair lives here (the host's
+  // keyboard wake feed is the other half):
+  // - the auto-hide budget is OVERLAY_AUTOHIDE_WIDE_MS at
+  //   TV-class widths (the app's own ≥1024 wide breakpoint);
+  // - while keyboard focus is inside the controls the hide is
+  //   suspended outright (focusWithin, fed by the focusin /
+  //   focusout listener below) — a focused control can never
+  //   unmount under the viewer's next keypress;
+  // - a stage tap that SUMMONS the controls (the tap shield,
+  //   hidden → visible) arms a short guard on wide screens: a
+  //   play press landing within it only keeps the controls up
+  //   — the first press shows, acting is a second, deliberate
+  //   press (the catalogue's tap-to-summon-also-pauses item).
+  const { width: overlayWindowWidth } = useWindowDimensions();
+  const wideControls = overlayWindowWidth >= 1024;
+  const hideBudgetMs = wideControls ? OVERLAY_AUTOHIDE_WIDE_MS : OVERLAY_AUTOHIDE_MS;
+  const [focusWithin, setFocusWithin] = useState(false);
+  const summonedAtRef = useRef(0);
+  const toggleVisible = useCallback(() => {
+    if (!visible) summonedAtRef.current = Date.now();
+    setVisible(!visible);
+  }, [visible]);
+  const playPress = useCallback(() => {
+    if (wideControls && Date.now() - summonedAtRef.current < 600) {
+      // The summoning tap's own follow-through: show-only.
+      keepAlive();
+      return;
+    }
+    onTogglePlay();
+    keepAlive();
+  }, [wideControls, onTogglePlay, keepAlive]);
 
   // Pointer activity (SW v109): register show + keep-alive with
   // the host for as long as this overlay is mounted. A pointer
@@ -426,11 +488,14 @@ function SessionLiveOverlay({
     applyVolume(fraction * 100);
   };
 
-  // An active scrub, a volume drag, or an open settings sheet
-  // holds the controls up: hiding mid-gesture would strand the
-  // interaction, and a sheet that vanishes mid-choice is a dead
-  // end. The stored deadline re-plans when the hold ends.
-  const hideSuspended = scrubbing || volumeDragging || sheetOpen;
+  // An active scrub, a volume drag, an open settings sheet, or
+  // keyboard focus inside the controls (SW v131) holds the
+  // controls up: hiding mid-gesture would strand the
+  // interaction, a sheet that vanishes mid-choice is a dead
+  // end, and a focused control that unmounts takes the remote
+  // viewer's place in the tab order with it. The stored
+  // deadline re-plans when the hold ends.
+  const hideSuspended = scrubbing || volumeDragging || sheetOpen || focusWithin;
 
   useEffect(() => {
     if (hideSuspended) return;
@@ -439,6 +504,7 @@ function SessionLiveOverlay({
       playing,
       deadline: hideDeadlineRef.current,
       now: Date.now(),
+      budgetMs: hideBudgetMs,
     });
     hideDeadlineRef.current = plan.deadline;
     if (plan.delayMs == null) return;
@@ -447,7 +513,7 @@ function SessionLiveOverlay({
       setVisible(false);
     }, plan.delayMs);
     return () => clearTimeout(timer);
-  }, [visible, playing, hideSuspended, aliveTick]);
+  }, [visible, playing, hideSuspended, aliveTick, hideBudgetMs]);
 
   useEffect(() => {
     const update = () => {
@@ -578,7 +644,11 @@ function SessionLiveOverlay({
   // same physical click) inside a 250 ms window, so a working
   // engine behaves exactly as before and the TV gains a path
   // that cannot be swallowed by the responder system.
-  const webClickElsRef = useRef(new Map<string, unknown>());
+  // SW v131: the map is key → SET of elements: two controls
+  // share the 'play' key (centre cluster + bottom row), and
+  // until now only the last-mounted one's node was bound, so
+  // the other had no raw path at all.
+  const webClickElsRef = useRef(new Map<string, Set<unknown>>());
   const fireStampRef = useRef(new Map<string, number>());
   const fireOnce = useCallback((key: string, fn: () => void) => {
     const now = Date.now();
@@ -589,19 +659,31 @@ function SessionLiveOverlay({
   const bindWebClickEl = useCallback(
     (key: string) =>
       (node: unknown): void => {
-        if (node) webClickElsRef.current.set(key, node);
-        else webClickElsRef.current.delete(key);
+        if (node) {
+          const existing = webClickElsRef.current.get(key);
+          if (existing) existing.add(node);
+          else webClickElsRef.current.set(key, new Set([node]));
+        } else {
+          // The ref callback cannot say WHICH node unmounted;
+          // prune dead entries lazily — the binding effect
+          // re-runs every render and skips nodes no longer in
+          // the document.
+          const existing = webClickElsRef.current.get(key);
+          if (existing) {
+            existing.forEach((n) => {
+              const el = n as { isConnected?: boolean };
+              if (el && el.isConnected === false) existing.delete(n);
+            });
+          }
+        }
       },
     [],
   );
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const handlers: Record<string, () => void> = {
-      toggle: () => setVisible((v) => !v),
-      play: () => {
-        onTogglePlay();
-        keepAlive();
-      },
+      toggle: () => toggleVisible(),
+      play: () => playPress(),
       back10: () => seekBy(-10),
       fwd10: () => seekBy(10),
       mute: () => toggleMute(),
@@ -621,23 +703,110 @@ function SessionLiveOverlay({
       exitFs: () => {
         onFullscreen();
       },
+      sheetClose: () => setSheetOpen(false),
+      sheetQuality: () => {
+        setSheetView('quality');
+        keepAlive();
+      },
+      sheetBack: () => setSheetView('menu'),
     };
-    const bound: { el: { removeEventListener?: (t: string, f: (e: Event) => void) => void }; fn: (e: Event) => void }[] = [];
-    webClickElsRef.current.forEach((node, key) => {
+    // Quality rows bind under dynamic keys ('quality:<level>');
+    // their handler is chooseQuality's body, inlined so this
+    // effect needs no forward reference.
+    webClickElsRef.current.forEach((nodes, key) => {
+      if (key.startsWith('quality:')) {
+        const level = key.slice('quality:'.length);
+        handlers[key] = () => {
+          getSessionPlayer(playerKey)?.setPlaybackQuality?.(level);
+          setSheetOpen(false);
+          keepAlive();
+        };
+      }
+    });
+    type BoundEl = {
+      addEventListener?: (t: string, f: (e: Event) => void) => void;
+      removeEventListener?: (t: string, f: (e: Event) => void) => void;
+      isConnected?: boolean;
+    };
+    const bound: { el: BoundEl; click: (e: Event) => void; key: (e: Event) => void }[] = [];
+    webClickElsRef.current.forEach((nodes, key) => {
       const handler = handlers[key];
-      const el = node as {
-        addEventListener?: (t: string, f: (e: Event) => void) => void;
-        removeEventListener?: (t: string, f: (e: Event) => void) => void;
-      } | null;
-      if (!handler || !el?.addEventListener) return;
-      const fn = () => fireOnce(key, handler);
-      el.addEventListener('click', fn);
-      bound.push({ el, fn });
+      if (!handler) return;
+      nodes.forEach((node) => {
+        const el = node as BoundEl | null;
+        if (!el?.addEventListener || el.isConnected === false) return;
+        const click = () => fireOnce(key, handler);
+        // Remote activation (SW v131): a TV remote's OK key is
+        // a keyboard Enter, and Enter on these controls does
+        // NOT reliably produce the native click RNW's onPress
+        // waits for (proven in the v131 repro: Space produced
+        // the button's click and engaged fullscreen; Enter
+        // produced none, on the focused control, repeatedly —
+        // the same dead Enter the TV Test catalogue hit). The
+        // raw keydown path fires the SAME handler through
+        // fireOnce and preventDefaults the keydown, which
+        // cancels the native activation click on engines that
+        // DO produce one — exactly one firing on every engine.
+        const keydown = (e: Event) => {
+          const ke = e as KeyboardEvent;
+          if (ke.key !== 'Enter') return;
+          ke.preventDefault();
+          fireOnce(key, handler);
+        };
+        el.addEventListener('click', click);
+        el.addEventListener('keydown', keydown);
+        bound.push({ el, click, key: keydown });
+      });
     });
     return () => {
-      bound.forEach(({ el, fn }) => el.removeEventListener?.('click', fn));
+      bound.forEach(({ el, click, key }) => {
+        el.removeEventListener?.('click', click);
+        el.removeEventListener?.('keydown', key);
+      });
     };
   });
+
+  // Focus-within tracking (SW v131): while keyboard focus sits
+  // on any bound control (the tap shield included), the hide
+  // plan is suspended via hideSuspended, and entering/leaving
+  // the controls re-plans a fresh window — the remote viewer
+  // can Tab through the row at reading pace without the floor
+  // vanishing. Web only; native focus never reaches this.
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    type WebDoc = {
+      addEventListener?: (t: string, f: (e: { target?: unknown; relatedTarget?: unknown }) => void) => void;
+      removeEventListener?: (t: string, f: (e: { target?: unknown; relatedTarget?: unknown }) => void) => void;
+    };
+    const doc = (globalThis as { document?: WebDoc }).document;
+    if (!doc?.addEventListener) return;
+    const isBoundEl = (target: unknown): boolean => {
+      if (target == null) return false;
+      let found = false;
+      webClickElsRef.current.forEach((nodes) => {
+        if (nodes.has(target)) found = true;
+      });
+      return found;
+    };
+    const onFocusIn = (e: { target?: unknown }) => {
+      if (isBoundEl(e.target)) {
+        setFocusWithin(true);
+        keepAlive();
+      }
+    };
+    const onFocusOut = (e: { relatedTarget?: unknown }) => {
+      if (!isBoundEl(e.relatedTarget)) {
+        setFocusWithin(false);
+        keepAlive();
+      }
+    };
+    doc.addEventListener('focusin', onFocusIn);
+    doc.addEventListener('focusout', onFocusOut);
+    return () => {
+      doc.removeEventListener?.('focusin', onFocusIn);
+      doc.removeEventListener?.('focusout', onFocusOut);
+    };
+  }, [keepAlive]);
 
   // Quality sheet data: ONLY the levels the player itself
   // reported, plus Auto ('default' — a real setPlaybackQuality
@@ -670,8 +839,8 @@ function SessionLiveOverlay({
     <>
       <Pressable
         ref={bindWebClickEl('toggle')}
-        style={StyleSheet.absoluteFill}
-        onPress={() => fireOnce('toggle', () => setVisible((v) => !v))}
+        style={withFocusRing(StyleSheet.absoluteFill, stylesLiveOverlay.focusShield)}
+        onPress={() => fireOnce('toggle', toggleVisible)}
         accessibilityRole="button"
         accessibilityLabel={visible ? 'Hide live controls' : 'Show live controls'}
       />
@@ -713,7 +882,7 @@ function SessionLiveOverlay({
             <View style={stylesLiveOverlay.centreRow}>
               <Pressable
                 ref={bindWebClickEl('back10')}
-                style={stylesLiveOverlay.centreSideButton}
+                style={withFocusRing(stylesLiveOverlay.centreSideButton, stylesLiveOverlay.focusRing)}
                 onPress={() => fireOnce('back10', () => seekBy(-10))}
                 accessibilityRole="button"
                 accessibilityLabel="Back 10 seconds"
@@ -722,13 +891,8 @@ function SessionLiveOverlay({
               </Pressable>
               <Pressable
                 ref={bindWebClickEl('play')}
-                style={stylesLiveOverlay.centreButton}
-                onPress={() =>
-                  fireOnce('play', () => {
-                    onTogglePlay();
-                    keepAlive();
-                  })
-                }
+                style={withFocusRing(stylesLiveOverlay.centreButton, stylesLiveOverlay.focusRing)}
+                onPress={() => fireOnce('play', playPress)}
                 accessibilityRole="button"
                 accessibilityLabel={playing ? 'Pause' : 'Play'}
               >
@@ -740,7 +904,7 @@ function SessionLiveOverlay({
               </Pressable>
               <Pressable
                 ref={bindWebClickEl('fwd10')}
-                style={stylesLiveOverlay.centreSideButton}
+                style={withFocusRing(stylesLiveOverlay.centreSideButton, stylesLiveOverlay.focusRing)}
                 onPress={() => fireOnce('fwd10', () => seekBy(10))}
                 accessibilityRole="button"
                 accessibilityLabel="Forward 10 seconds"
@@ -770,16 +934,11 @@ function SessionLiveOverlay({
             <View style={stylesLiveOverlay.row}>
               <Pressable
                 ref={bindWebClickEl('play')}
-                onPress={() =>
-                  fireOnce('play', () => {
-                    onTogglePlay();
-                    keepAlive();
-                  })
-                }
+                onPress={() => fireOnce('play', playPress)}
                 hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel={playing ? 'Pause' : 'Play'}
-                style={stylesLiveOverlay.rowButton}
+                style={withFocusRing(stylesLiveOverlay.rowButton, stylesLiveOverlay.focusRingRow)}
               >
                 <MaterialIcons
                   name={playing ? 'pause' : 'play-arrow'}
@@ -795,7 +954,7 @@ function SessionLiveOverlay({
                     hitSlop={8}
                     accessibilityRole="button"
                     accessibilityLabel={volumeState.muted ? 'Unmute' : 'Mute'}
-                    style={stylesLiveOverlay.volumeButton}
+                    style={withFocusRing(stylesLiveOverlay.volumeButton, stylesLiveOverlay.focusRingRow)}
                   >
                     <MaterialIcons name={volumeIcon} size={24} color="#FFFFFF" />
                   </Pressable>
@@ -852,10 +1011,10 @@ function SessionLiveOverlay({
                   hitSlop={8}
                   accessibilityRole="button"
                   accessibilityLabel="Go to live"
-                  style={[
-                    stylesLiveOverlay.livePill,
-                    stylesLiveOverlay.livePillBehind,
-                  ]}
+                  style={withFocusRing(
+                    [stylesLiveOverlay.livePill, stylesLiveOverlay.livePillBehind],
+                    stylesLiveOverlay.focusRing,
+                  )}
                 >
                   <View
                     style={[
@@ -888,7 +1047,7 @@ function SessionLiveOverlay({
                 hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel="Player settings"
-                style={stylesLiveOverlay.rowButton}
+                style={withFocusRing(stylesLiveOverlay.rowButton, stylesLiveOverlay.focusRingRow)}
               >
                 <MaterialIcons name="settings" size={24} color="#FFFFFF" />
               </Pressable>
@@ -913,7 +1072,7 @@ function SessionLiveOverlay({
                 hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel="Fullscreen"
-                style={stylesLiveOverlay.rowButton}
+                style={withFocusRing(stylesLiveOverlay.rowButton, stylesLiveOverlay.focusRingRow)}
               >
                 <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
               </Pressable>
@@ -974,8 +1133,9 @@ function SessionLiveOverlay({
           {sheetOpen ? (
             <View style={stylesLiveOverlay.sheetOverlay}>
               <Pressable
+                ref={bindWebClickEl('sheetClose')}
                 style={stylesLiveOverlay.sheetBackdrop}
-                onPress={() => setSheetOpen(false)}
+                onPress={() => fireOnce('sheetClose', () => setSheetOpen(false))}
                 accessibilityRole="button"
                 accessibilityLabel="Close settings"
               />
@@ -983,8 +1143,14 @@ function SessionLiveOverlay({
                 <View style={stylesLiveOverlay.sheetHandle} />
                 {sheetView === 'menu' ? (
                   <Pressable
-                    style={stylesLiveOverlay.sheetRow}
-                    onPress={() => setSheetView('quality')}
+                    ref={bindWebClickEl('sheetQuality')}
+                    style={withFocusRing(stylesLiveOverlay.sheetRow, stylesLiveOverlay.focusSheetRow)}
+                    onPress={() =>
+                      fireOnce('sheetQuality', () => {
+                        setSheetView('quality');
+                        keepAlive();
+                      })
+                    }
                     accessibilityRole="button"
                     accessibilityLabel="Quality"
                   >
@@ -998,8 +1164,9 @@ function SessionLiveOverlay({
                 ) : (
                   <>
                     <Pressable
-                      style={stylesLiveOverlay.sheetBackRow}
-                      onPress={() => setSheetView('menu')}
+                      ref={bindWebClickEl('sheetBack')}
+                      style={withFocusRing(stylesLiveOverlay.sheetBackRow, stylesLiveOverlay.focusSheetRow)}
+                      onPress={() => fireOnce('sheetBack', () => setSheetView('menu'))}
                       accessibilityRole="button"
                       accessibilityLabel="Back to settings"
                     >
@@ -1009,8 +1176,11 @@ function SessionLiveOverlay({
                     {['default', ...qualityLevels].map((level) => (
                       <Pressable
                         key={level}
-                        style={stylesLiveOverlay.sheetRow}
-                        onPress={() => chooseQuality(level)}
+                        ref={bindWebClickEl(`quality:${level}`)}
+                        style={withFocusRing(stylesLiveOverlay.sheetRow, stylesLiveOverlay.focusSheetRow)}
+                        onPress={() =>
+                          fireOnce(`quality:${level}`, () => chooseQuality(level))
+                        }
                         accessibilityRole="button"
                         accessibilityLabel={`Quality ${qualityLabel(level)}`}
                       >
@@ -1052,7 +1222,7 @@ function SessionLiveOverlay({
             hitSlop={10}
             accessibilityRole="button"
             accessibilityLabel="Exit full screen"
-            style={stylesLiveOverlay.exitFsChip}
+            style={withFocusRing(stylesLiveOverlay.exitFsChip, stylesLiveOverlay.focusRing)}
           >
             <MaterialIcons name="fullscreen-exit" size={20} color="#FFFFFF" />
             <Text style={stylesLiveOverlay.exitFsText}>Exit full screen</Text>
@@ -1134,8 +1304,24 @@ function PlainPlayerFullscreenChrome({
     } | null;
     if (!el?.addEventListener) return;
     const fn = () => fireOnce();
+    // Remote activation (SW v131): the same raw Enter path the
+    // live overlay carries — a TV remote's OK is a keydown, and
+    // Enter does not reliably become the click onPress waits
+    // for; preventDefault cancels the native click on engines
+    // that do produce one, and fireOnce collapses any residue,
+    // so the toggle fires exactly once on every engine.
+    const key = (e: Event) => {
+      const ke = e as KeyboardEvent;
+      if (ke.key !== 'Enter') return;
+      ke.preventDefault();
+      fireOnce();
+    };
     el.addEventListener('click', fn);
-    return () => el.removeEventListener?.('click', fn);
+    el.addEventListener('keydown', key);
+    return () => {
+      el.removeEventListener?.('click', fn);
+      el.removeEventListener?.('keydown', key);
+    };
   });
   const bindWebEl = useCallback((node: unknown): void => {
     webElRef.current = node;
@@ -1150,7 +1336,7 @@ function PlainPlayerFullscreenChrome({
           hitSlop={10}
           accessibilityRole="button"
           accessibilityLabel="Exit full screen"
-          style={stylesLiveOverlay.exitFsChip}
+          style={withFocusRing(stylesLiveOverlay.exitFsChip, stylesLiveOverlay.focusRing)}
         >
           <MaterialIcons name="fullscreen-exit" size={20} color="#FFFFFF" />
           <Text style={stylesLiveOverlay.exitFsText}>Exit full screen</Text>
@@ -1166,7 +1352,7 @@ function PlainPlayerFullscreenChrome({
         hitSlop={8}
         accessibilityRole="button"
         accessibilityLabel="Fullscreen"
-        style={stylesPlainFs.button}
+        style={withFocusRing(stylesPlainFs.button, stylesLiveOverlay.focusRingRow)}
       >
         <View style={stylesPlainFs.disc}>
           <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
@@ -1257,6 +1443,18 @@ const stylesLiveOverlay = StyleSheet.create({
     paddingVertical: 7,
   },
   exitFsText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
+  // Keyboard focus indication (SW v131): a remote viewer
+  // navigates by focus — focus that cannot be seen is focus
+  // that does not exist (the TV Test catalogue found it
+  // invisible on almost every stop). The plain ring follows
+  // each control's own radius; the bare-glyph row buttons get
+  // a ring with its own round shape; sheet rows take a wash;
+  // the tap shield outlines the stage, so the viewer can see
+  // the player itself is the focused stop.
+  focusRing: { borderWidth: 2, borderColor: '#FFFFFF' },
+  focusRingRow: { borderWidth: 2, borderColor: '#FFFFFF', borderRadius: 22 },
+  focusSheetRow: { backgroundColor: 'rgba(255,255,255,0.16)' },
+  focusShield: { borderWidth: 2, borderColor: 'rgba(255,255,255,0.85)' },
   centreWrap: {
     position: 'absolute',
     top: 0,
@@ -1618,11 +1816,49 @@ export function PlaybackHost({
       if (!vp?.contains || e.target == null) return;
       if (vp.contains(e.target)) overlayActivityRef.current?.();
     };
+    // Keyboard wake (SW v131): a TV remote produces keydowns,
+    // not pointer movement — until now NOTHING on the keyboard
+    // path fed this channel, so after the auto-hide a remote
+    // viewer had no way to summon the controls at all (TV Test
+    // catalogue: 32+ Tabs + 3 Enters, the overlay never
+    // appeared). Any keydown now feeds the same activity
+    // channel when the press belongs to the viewing context:
+    // its target is inside the stage viewport, the focused
+    // element is inside it, or nothing in particular is
+    // focused (the cold-page state, where the remote's first
+    // keypress lands). Typing in a field elsewhere (the chat
+    // composer) satisfies none of these and never wakes the
+    // overlay. A focusin landing inside the stage feeds it
+    // too, so Tab travel that reaches the player wakes the
+    // controls at the same moment.
+    const onKey = (e: { target?: unknown }) => {
+      const vp = stageViewportRef.current as { contains?: (n: unknown) => boolean } | null;
+      if (!vp?.contains) return;
+      const d = doc as { activeElement?: unknown; body?: unknown };
+      const ae = d.activeElement;
+      if (
+        (e.target != null && vp.contains(e.target)) ||
+        (ae != null && vp.contains(ae)) ||
+        ae === d.body ||
+        e.target === d.body
+      ) {
+        overlayActivityRef.current?.();
+      }
+    };
+    const onFocusIn = (e: { target?: unknown }) => {
+      const vp = stageViewportRef.current as { contains?: (n: unknown) => boolean } | null;
+      if (!vp?.contains || e.target == null) return;
+      if (vp.contains(e.target)) overlayActivityRef.current?.();
+    };
     doc.addEventListener('mousemove', onMove);
     doc.addEventListener('pointermove', onMove);
+    doc.addEventListener('keydown', onKey);
+    doc.addEventListener('focusin', onFocusIn);
     return () => {
       doc.removeEventListener?.('mousemove', onMove);
       doc.removeEventListener?.('pointermove', onMove);
+      doc.removeEventListener?.('keydown', onKey);
+      doc.removeEventListener?.('focusin', onFocusIn);
     };
   }, []);
   // Native fullscreen (SW v107): there is no browser fullscreen

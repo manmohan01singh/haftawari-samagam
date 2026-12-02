@@ -28,6 +28,20 @@
  */
 export const OVERLAY_AUTOHIDE_MS = 3000;
 
+/**
+ * Wide-screen budget (SW v131): on a TV-class screen (≥1024 px)
+ * the viewer interacts by remote — summoning the controls,
+ * reading them and aiming across a large picture takes longer
+ * than a phone touch, and the TV Test catalogue measured the
+ * 3 s phone budget stranding the remote viewer mid-aim. Wide
+ * screens get a longer window; the phone budget is unchanged.
+ * Independently of the budget, the overlay never auto-hides
+ * while keyboard focus is inside the controls (the component
+ * suspends the plan), so a focused control can never unmount
+ * under the viewer's next keypress.
+ */
+export const OVERLAY_AUTOHIDE_WIDE_MS = 8000;
+
 export interface OverlayHidePlan {
   /** The deadline to remember for the next plan (null = none). */
   deadline: number | null;
@@ -40,11 +54,14 @@ export function planOverlayHide(args: {
   playing: boolean;
   deadline: number | null;
   now: number;
+  /** Per-showing budget; defaults to OVERLAY_AUTOHIDE_MS. */
+  budgetMs?: number;
 }): OverlayHidePlan {
   const { visible, playing, deadline, now } = args;
+  const budget = args.budgetMs ?? OVERLAY_AUTOHIDE_MS;
   if (!visible) return { deadline: null, delayMs: null };
   if (!playing) return { deadline, delayMs: null };
   const effective =
-    deadline == null || deadline <= now ? now + OVERLAY_AUTOHIDE_MS : deadline;
+    deadline == null || deadline <= now ? now + budget : deadline;
   return { deadline: effective, delayMs: effective - now };
 }
