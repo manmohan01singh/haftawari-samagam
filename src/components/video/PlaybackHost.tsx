@@ -1274,9 +1274,35 @@ function SessionLiveOverlay({
 function PlainPlayerFullscreenChrome({
   isFullscreen,
   onFullscreen,
+  playing,
+  activityRef,
+  summonShield,
 }: {
   isFullscreen: boolean;
   onFullscreen: () => void;
+  /** The host's transport flag — the auto-hide runs only while playing. */
+  playing: boolean;
+  /**
+   * The host's stage activity feed (the same ref the live
+   * overlay registers into; the two chromes never mount
+   * together): pointer/keyboard activity inside the stage
+   * re-shows this chrome and restarts its hide window.
+   */
+  activityRef: RefObject<(() => void) | null>;
+  /**
+   * Summon-first tap discipline (SW v132): on the completed-
+   * session REPLAY surface a bare stage tap used to land
+   * straight on the embed — YouTube's controls appeared AND
+   * the recording paused on the same press (TV Test
+   * catalogue). While this chrome is hidden, a transparent
+   * shield then covers the stage: the first press only
+   * summons the chrome (exactly the live overlay's shield
+   * discipline); the shield stands down while the chrome is
+   * up, so a second, deliberate press reaches the embed and
+   * acts. Plain Watch leaves the shield off — its tap-to-act
+   * is the embed's own standard behaviour.
+   */
+  summonShield: boolean;
 }) {
   // TV click path (SW v105 pattern, the same belt-and-braces
   // SessionLiveOverlay carries): on web the control ALSO gets a
@@ -1287,7 +1313,9 @@ function PlainPlayerFullscreenChrome({
   // inside 250 ms, so a healthy engine behaves exactly as
   // before. The effect re-runs every render (no dep array, the
   // overlay's shape) so whichever control is mounted — the
-  // fullscreen button or the exit chip — is the bound one.
+  // fullscreen button, the exit chip, or the summon shield —
+  // is the bound one, acting through actionRef (the toggle
+  // while the chrome is up, the summon while it is hidden).
   const webElRef = useRef<unknown>(null);
   const fireStampRef = useRef(0);
   const fireOnce = useCallback(() => {
@@ -1296,6 +1324,106 @@ function PlainPlayerFullscreenChrome({
     fireStampRef.current = now;
     onFullscreen();
   }, [onFullscreen]);
+
+  // ── Auto-hide (SW v132) ────────────────────────────────────
+  // Until now this chrome NEVER hid: the fullscreen disc sat
+  // on the picture for the whole playback and the Exit pill
+  // lingered through fullscreen idle (TV Test catalogue). It
+  // now runs the live overlay's discipline, same pure planner:
+  // visible on activity, hidden after the budget while playing
+  // (3 s phone / 8 s wide), suspended while keyboard focus is
+  // inside it, and re-shown the moment playback pauses (a
+  // paused player always carries its controls — also the
+  // native recovery path, where no activity feed exists).
+  // The hidden state renders NOTHING (no disc, no pill) — the
+  // slim state is a clean picture.
+  const [visible, setVisible] = useState(true);
+  const [aliveTick, setAliveTick] = useState(0);
+  const hideDeadlineRef = useRef<number | null>(null);
+  const keepAlive = useCallback(() => {
+    hideDeadlineRef.current = null;
+    setAliveTick((t) => t + 1);
+  }, []);
+  const summon = useCallback(() => {
+    setVisible(true);
+    keepAlive();
+  }, [keepAlive]);
+  useEffect(() => {
+    activityRef.current = summon;
+    return () => {
+      activityRef.current = null;
+    };
+  }, [activityRef, summon]);
+  // A fullscreen flip is a fresh showing, and a paused player
+  // always carries its controls: both reactions are state
+  // adjustments made during render — the React-endorsed shape
+  // for prop-change reactions (the set-state-in-effect lint
+  // forbids the effect form of exactly this). The aliveTick
+  // bump re-plans the hide window for the fresh showing; a
+  // stale deadline in the past re-grants a full budget anyway.
+  const [prevChromeGate, setPrevChromeGate] = useState({ fs: isFullscreen, playing });
+  if (prevChromeGate.fs !== isFullscreen || prevChromeGate.playing !== playing) {
+    const fsChanged = prevChromeGate.fs !== isFullscreen;
+    setPrevChromeGate({ fs: isFullscreen, playing });
+    if (fsChanged || !playing) {
+      setVisible(true);
+      setAliveTick((t) => t + 1);
+    }
+  }
+  const { width: chromeWindowWidth } = useWindowDimensions();
+  const hideBudgetMs =
+    chromeWindowWidth >= 1024 ? OVERLAY_AUTOHIDE_WIDE_MS : OVERLAY_AUTOHIDE_MS;
+  const [focusWithin, setFocusWithin] = useState(false);
+  useEffect(() => {
+    if (focusWithin) return;
+    const plan = planOverlayHide({
+      visible,
+      playing,
+      deadline: hideDeadlineRef.current,
+      now: Date.now(),
+      budgetMs: hideBudgetMs,
+    });
+    hideDeadlineRef.current = plan.deadline;
+    if (plan.delayMs == null) return;
+    const timer = setTimeout(() => setVisible(false), plan.delayMs);
+    return () => clearTimeout(timer);
+  }, [visible, playing, focusWithin, aliveTick, hideBudgetMs]);
+  // Focus-within suspension (the v131 overlay pattern): while
+  // keyboard focus sits on the mounted control, the hide is
+  // suspended — a focused control never unmounts under the
+  // remote viewer's next keypress.
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    type WebDoc = {
+      addEventListener?: (t: string, f: (e: { target?: unknown; relatedTarget?: unknown }) => void) => void;
+      removeEventListener?: (t: string, f: (e: { target?: unknown; relatedTarget?: unknown }) => void) => void;
+    };
+    const doc = (globalThis as { document?: WebDoc }).document;
+    if (!doc?.addEventListener) return;
+    const onFocusIn = (e: { target?: unknown }) => {
+      if (e.target != null && e.target === webElRef.current) {
+        setFocusWithin(true);
+        keepAlive();
+      }
+    };
+    const onFocusOut = (e: { relatedTarget?: unknown }) => {
+      if (e.relatedTarget !== webElRef.current) {
+        setFocusWithin(false);
+        keepAlive();
+      }
+    };
+    doc.addEventListener('focusin', onFocusIn);
+    doc.addEventListener('focusout', onFocusOut);
+    return () => {
+      doc.removeEventListener?.('focusin', onFocusIn);
+      doc.removeEventListener?.('focusout', onFocusOut);
+    };
+  }, [keepAlive]);
+
+  const actionRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    actionRef.current = visible ? fireOnce : summon;
+  });
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const el = webElRef.current as {
@@ -1303,7 +1431,7 @@ function PlainPlayerFullscreenChrome({
       removeEventListener?: (t: string, f: (e: Event) => void) => void;
     } | null;
     if (!el?.addEventListener) return;
-    const fn = () => fireOnce();
+    const fn = () => actionRef.current();
     // Remote activation (SW v131): the same raw Enter path the
     // live overlay carries — a TV remote's OK is a keydown, and
     // Enter does not reliably become the click onPress waits
@@ -1314,7 +1442,7 @@ function PlainPlayerFullscreenChrome({
       const ke = e as KeyboardEvent;
       if (ke.key !== 'Enter') return;
       ke.preventDefault();
-      fireOnce();
+      actionRef.current();
     };
     el.addEventListener('click', fn);
     el.addEventListener('keydown', key);
@@ -1327,38 +1455,62 @@ function PlainPlayerFullscreenChrome({
     webElRef.current = node;
   }, []);
 
+  // The summon shield (see the prop note): mounted only while
+  // the chrome is hidden, so a press that lands on it can only
+  // ever show the controls; once they are up it is gone and
+  // the next press reaches the embed itself.
+  const shield = !visible && summonShield ? (
+    <Pressable
+      ref={bindWebEl}
+      onPress={summon}
+      style={withFocusRing(StyleSheet.absoluteFill, stylesLiveOverlay.focusShield)}
+      accessibilityRole="button"
+      accessibilityLabel="Show player controls"
+    />
+  ) : null;
+
   if (isFullscreen) {
     return (
-      <View style={stylesLiveOverlay.exitFsWrap}>
-        <Pressable
-          ref={bindWebEl}
-          onPress={fireOnce}
-          hitSlop={10}
-          accessibilityRole="button"
-          accessibilityLabel="Exit full screen"
-          style={withFocusRing(stylesLiveOverlay.exitFsChip, stylesLiveOverlay.focusRing)}
-        >
-          <MaterialIcons name="fullscreen-exit" size={20} color="#FFFFFF" />
-          <Text style={stylesLiveOverlay.exitFsText}>Exit full screen</Text>
-        </Pressable>
-      </View>
+      <>
+        {shield}
+        {visible ? (
+          <View style={stylesLiveOverlay.exitFsWrap}>
+            <Pressable
+              ref={bindWebEl}
+              onPress={fireOnce}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Exit full screen"
+              style={withFocusRing(stylesLiveOverlay.exitFsChip, stylesLiveOverlay.focusRing)}
+            >
+              <MaterialIcons name="fullscreen-exit" size={20} color="#FFFFFF" />
+              <Text style={stylesLiveOverlay.exitFsText}>Exit full screen</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </>
     );
   }
   return (
-    <View pointerEvents="box-none" style={stylesPlainFs.row}>
-      <Pressable
-        ref={bindWebEl}
-        onPress={fireOnce}
-        hitSlop={8}
-        accessibilityRole="button"
-        accessibilityLabel="Fullscreen"
-        style={withFocusRing(stylesPlainFs.button, stylesLiveOverlay.focusRingRow)}
-      >
-        <View style={stylesPlainFs.disc}>
-          <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
+    <>
+      {shield}
+      {visible ? (
+        <View pointerEvents="box-none" style={stylesPlainFs.row}>
+          <Pressable
+            ref={bindWebEl}
+            onPress={fireOnce}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Fullscreen"
+            style={withFocusRing(stylesPlainFs.button, stylesLiveOverlay.focusRingRow)}
+          >
+            <View style={stylesPlainFs.disc}>
+              <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
+            </View>
+          </Pressable>
         </View>
-      </Pressable>
-    </View>
+      ) : null}
+    </>
   );
 }
 
@@ -4503,6 +4655,9 @@ export function PlaybackHost({
               <PlainPlayerFullscreenChrome
                 isFullscreen={stageFsActive}
                 onFullscreen={toggleStageFullscreen}
+                playing={playing}
+                activityRef={overlayActivityRef}
+                summonShield={sessionRouteOwns && !item.sessionLive}
               />
             ) : null}
           </Animated.View>

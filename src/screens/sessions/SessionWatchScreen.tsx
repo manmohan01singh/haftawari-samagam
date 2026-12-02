@@ -1015,12 +1015,32 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   // no spinner — the player lands first (same rule as Watch).
   const expandKey = usePlaybackStore((s) => s.expandKey);
   const settling = expandKey != null && itemKey != null && expandKey === itemKey;
+  // SW v132 (blocks-watching fix): this re-measure must RETRY
+  // until the rect lands — it used to fire one attempt plus a
+  // 300 ms retry, the same one-shot shape as the focus effect
+  // above. Every one of those attempts can be spent before the
+  // slot exists: this screen's slot renders only once the
+  // session data AND the join gate land (seconds after mount),
+  // and the slot's own onLayout → handleSlotLayout path does
+  // not reliably deliver for a branch-swap mount (proven by
+  // instrumented CDP repro, 2 Dec 2026: the slot mounted at
+  // 1292×727 with its ref live and measurable, its onLayout
+  // never fired, and no measure attempt remained — slotRect
+  // stayed null, the host bridged forever at mini geometry,
+  // and the stage stayed black for as long as anyone waited;
+  // the deep-link order won the same race by timing luck, the
+  // dock-expand and Home-card orders lost it). The interval
+  // keeps measuring every 500 ms while this screen holds the
+  // item without a rect for it; the effect's own deps end it
+  // the moment the rect lands (storeRectKey flips to itemKey),
+  // on blur, and on unmount. measureSlot is a no-op until the
+  // slot ref exists, so the early ticks cost nothing.
   useEffect(() => {
     if (!isFocused) return;
     if (!itemKey || storeItemKey !== itemKey || storeRectKey === itemKey) return;
     measureSlot();
-    const t = setTimeout(measureSlot, 300);
-    return () => clearTimeout(t);
+    const t = setInterval(measureSlot, 500);
+    return () => clearInterval(t);
   }, [isFocused, itemKey, storeItemKey, storeRectKey, measureSlot]);
 
   // Forced-sync remount (field-proven path, kept): when a forced

@@ -125,7 +125,12 @@ check('K4 binding adds a keydown listener per element', host.includes("el.addEve
 check('K4 keydown path is Enter-only + preventDefault + fireOnce', /const keydown = \(e: Event\) => \{\s*const ke = e as KeyboardEvent;\s*if \(ke\.key !== 'Enter'\) return;\s*ke\.preventDefault\(\);\s*fireOnce\(key, handler\);/.test(host));
 check('K4 sheet keys bound', host.includes("bindWebClickEl('sheetClose')") && host.includes("bindWebClickEl('sheetQuality')") && host.includes("bindWebClickEl('sheetBack')") && host.includes('bindWebClickEl(`quality:${level}`)'));
 check('K4 dynamic quality handlers built in the effect', host.includes("key.startsWith('quality:')"));
-check('K4 plain chrome binds Enter', /const key = \(e: Event\) => \{\s*const ke = e as KeyboardEvent;\s*if \(ke\.key !== 'Enter'\) return;\s*ke\.preventDefault\(\);\s*fireOnce\(\);/.test(host));
+// SW v132: the plain chrome's raw binding now defers to its
+// actionRef (visible → the fullscreen toggle, hidden → the
+// summon) — the Enter path's intent is unchanged (Enter fires
+// exactly one funnelled action after preventDefault), so the
+// assertion follows the dispatch.
+check('K4 plain chrome binds Enter', /const key = \(e: Event\) => \{\s*const ke = e as KeyboardEvent;\s*if \(ke\.key !== 'Enter'\) return;\s*ke\.preventDefault\(\);\s*actionRef\.current\(\);/.test(host));
 
 // K5: focus visibility
 check('K5 withFocusRing helper defined', host.includes('const withFocusRing ='));
