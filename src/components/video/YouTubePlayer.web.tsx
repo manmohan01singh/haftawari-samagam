@@ -31,6 +31,13 @@ export interface YouTubePlayerHandle {
    *  centre slice by the research ruling. Present only so the
    *  shared handle type matches the native player's. */
   setDocked: (docked: boolean, scale: number) => void;
+  /** App-level fullscreen presentation (SW v130): a deliberate
+   *  no-op on web — the host only calls it on native. On web
+   *  the embed is a DOM element in the host's own tree and
+   *  follows the stage layout (including the fullscreen fit)
+   *  directly. Present only so the shared handle type matches
+   *  the native player's. */
+  setFullscreenBox: (box: { w: number; h: number } | null) => void;
 }
 
 interface YouTubePlayerProps {
@@ -157,6 +164,9 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       getCurrentTime: () => currentTimeRef.current,
       // SW v128: no-op by design (see the interface note).
       setDocked: () => undefined,
+      // SW v130: no-op by design (see the interface note) — on
+      // web the embed follows the host stage's layout directly.
+      setFullscreenBox: () => undefined,
     }));
 
     // A new video (or a recovery remount) resets the command queue

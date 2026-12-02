@@ -30,6 +30,22 @@ export interface YouTubePlayerHandle {
    * web keeps the centre slice by the research ruling).
    */
   setDocked: (docked: boolean, scale: number) => void;
+  /**
+   * App-level fullscreen presentation (SW v130): while the
+   * host's native fullscreen is active it passes the CURRENT
+   * fullscreen fit box (re-passed on every window-size change,
+   * e.g. the rotation the orientation lock triggers), or null
+   * when fullscreen ends. Native sizes the wrapper page's
+   * iframe + html + body to the box explicitly — on the user's
+   * phone engine the page keeps its first-layout size when the
+   * WebView's RN box resizes, so the embed would otherwise stay
+   * at the frozen stage size inside the grown stage (the APK
+   * v13 screenshot: portrait-era picture in the top-left of a
+   * landscape stage). The web player implements it as a no-op —
+   * there the embed is a DOM element in the host's tree and
+   * follows the stage layout directly.
+   */
+  setFullscreenBox: (box: { w: number; h: number } | null) => void;
 }
 
 /**
@@ -67,6 +83,41 @@ function miniDockScaleScript(docked: boolean, scale: number): string {
     );
   }
   return "(function(){var f=document.querySelector('iframe');if(f){f.style.transform='';}})();true;";
+}
+
+/**
+ * SW v130 — the fullscreen box inside the wrapper page (see
+ * setFullscreenBox on the handle). The page's own boxes are
+ * sized too, not just the iframe: html/body carry
+ * overflow:hidden, so their boxes are clip boxes — sizing only
+ * the iframe would leave it clipped to the page's first-layout
+ * size. With all three at the target the embed's document (its
+ * viewport IS the iframe's box) re-lays out at the fullscreen
+ * fit, and the painted frame covers the WebView's box exactly —
+ * the WebView box is the host's stage, already centred by the
+ * RN geometry, so the page origin is the stage origin and no
+ * offset is needed. Null clears every inline size, returning
+ * the page to its stylesheet (100%×100% of the frozen stage)
+ * for the full / dock / parked presentations, untouched.
+ */
+function fullscreenBoxScript(box: { w: number; h: number } | null): string {
+  const w = box ? Math.max(0, Math.floor(box.w)) : 0;
+  const h = box ? Math.max(0, Math.floor(box.h)) : 0;
+  if (box) {
+    return (
+      '(function(){var d=document,f=d.querySelector(\'iframe\');' +
+      `var W=${w},H=${h};` +
+      "if(f){f.style.width=W+'px';f.style.height=H+'px';}" +
+      "if(d.documentElement){d.documentElement.style.width=W+'px';d.documentElement.style.height=H+'px';}" +
+      "if(d.body){d.body.style.width=W+'px';d.body.style.height=H+'px';}})();true;"
+    );
+  }
+  return (
+    '(function(){var d=document,f=d.querySelector(\'iframe\');' +
+    "if(f){f.style.width='';f.style.height='';}" +
+    "if(d.documentElement){d.documentElement.style.width='';d.documentElement.style.height='';}" +
+    "if(d.body){d.body.style.width='';d.body.style.height='';}})();true;"
+  );
 }
 
 interface YouTubePlayerProps {
@@ -173,6 +224,16 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
         miniDockScaleScript(dockStateRef.current.docked, dockStateRef.current.scale),
       );
     };
+    // Fullscreen box state (SW v130): the last box the host
+    // asked for, in a ref for the same reason as the dock state
+    // — a WebView reload rebuilds the wrapper page (wiping the
+    // inline sizes), so onLoadEnd re-applies it; and an
+    // unchanged box never re-injects (the host effect re-fires
+    // on any window resize, most of them outside fullscreen).
+    const fsBoxRef = useRef<{ w: number; h: number } | null>(null);
+    const applyFullscreenBox = () => {
+      webViewRef.current?.injectJavaScript(fullscreenBoxScript(fsBoxRef.current));
+    };
 
     useImperativeHandle(ref, () => ({
       play: () => postCommand('playVideo'),
@@ -190,6 +251,14 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       setDocked: (docked: boolean, scale: number) => {
         dockStateRef.current = { docked, scale };
         applyDockPresentation();
+      },
+      setFullscreenBox: (box: { w: number; h: number } | null) => {
+        const prev = fsBoxRef.current;
+        const same =
+          (prev == null && box == null) ||
+          (prev != null && box != null && prev.w === box.w && prev.h === box.h);
+        fsBoxRef.current = box;
+        if (!same) applyFullscreenBox();
       },
     }));
 
@@ -271,6 +340,10 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
             // the host currently wants the dock presentation,
             // re-apply it (the stored dock state is the truth).
             applyDockPresentation();
+            // SW v130: same for the fullscreen box (a reload
+            // during fullscreen — e.g. a network rebuffer — must
+            // not drop the picture back to the frozen size).
+            applyFullscreenBox();
           }}
           onMessage={onMessage}
           style={styles.webview}

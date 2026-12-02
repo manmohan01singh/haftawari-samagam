@@ -46,6 +46,19 @@ export interface YouTubeEmbedHandle {
   mute: () => void;
   unMute: () => void;
   setPlaybackQuality: (quality: string) => void;
+  /** App-level fullscreen presentation (SW v130): while the
+   *  host's native fullscreen is active it passes the CURRENT
+   *  fullscreen fit box (re-passed on every window-size change),
+   *  or null when fullscreen ends. Native sizes the page's
+   *  player element + html + body to the box explicitly — on
+   *  the user's phone engine the wrapper page keeps its
+   *  first-layout size when the WebView's RN box resizes, so
+   *  the embed would otherwise stay at the frozen stage size
+   *  inside the grown stage (the APK v13 fullscreen
+   *  screenshot). Optional: the web embed does not implement
+   *  it — there the embed is a DOM element in the host's tree
+   *  and follows the stage layout directly. */
+  setFullscreenBox?: (box: { w: number; h: number } | null) => void;
 }
 
 /** The player's own volume read-back (IFrame API getVolume /
@@ -231,6 +244,16 @@ export const YouTubeEmbed = memo(
     const run = useCallback((js: string) => {
       webViewRef.current?.injectJavaScript(`${js}; true;`);
     }, []);
+    // Fullscreen box state (SW v130): the last box the host
+    // asked for. Kept in a ref so a fresh player (the bounded
+    // retry / a manual retry remounts the WebView with a new
+    // epoch, rebuilding the page and wiping the inline sizes)
+    // can be re-sized from the 'ready' message below, and so an
+    // unchanged box never re-injects.
+    const fsBoxRef = useRef<{ w: number; h: number } | null>(null);
+    const applyFullscreenBox = useCallback(() => {
+      run(fullscreenBoxScript(fsBoxRef.current));
+    }, [run]);
 
     useImperativeHandle(ref, () => ({
       seekTo: (seconds: number) =>
@@ -243,6 +266,14 @@ export const YouTubeEmbed = memo(
       unMute: () => run('window.__sessionPlayer && window.__sessionPlayer.unMute()'),
       setPlaybackQuality: (quality: string) =>
         run(`window.__sessionPlayer && window.__sessionPlayer.setPlaybackQuality(${JSON.stringify(quality)})`),
+      setFullscreenBox: (box: { w: number; h: number } | null) => {
+        const prev = fsBoxRef.current;
+        const same =
+          (prev == null && box == null) ||
+          (prev != null && box != null && prev.w === box.w && prev.h === box.h);
+        fsBoxRef.current = box;
+        if (!same) applyFullscreenBox();
+      },
     }));
 
     const html = buildEmbedHtml(youtubeVideoId, initialStartSeconds, initialAutoplay, initialHideControls);
@@ -251,6 +282,10 @@ export const YouTubeEmbed = memo(
       const msg = event.nativeEvent.data;
       if (msg === 'ready') {
         handlePlayerReady();
+        // SW v130: a fresh player rebuilt the page (retry
+        // remount) — if the host's fullscreen box is active,
+        // re-apply it to the new page.
+        if (fsBoxRef.current != null) applyFullscreenBox();
         onReady?.();
       } else if (msg.startsWith('error:')) {
         // IFrame onError (F-15/F-16, SW v122): 'error:<code>'.
@@ -397,6 +432,40 @@ function EmbedFailureCard({
         <Text style={styles.cardButtonText}>Retry</Text>
       </Pressable>
     </View>
+  );
+}
+
+/**
+ * SW v130 — the fullscreen box inside the embed page (see
+ * setFullscreenBox on the handle). Sizes the page's own boxes
+ * too, not just the player element: html/body carry
+ * overflow:hidden, so their boxes are clip boxes — sizing only
+ * the player would leave it clipped to the page's first-layout
+ * size. The player element is addressed twice over because the
+ * IFrame API REPLACES the #player div with an iframe that
+ * keeps the id — before the API runs #player is the div
+ * (sizing it makes the API build the iframe at the right
+ * size); after, #player and the iframe are the same node. Null
+ * clears every inline size, returning the page to its
+ * stylesheet (100%×100% of the frozen stage).
+ */
+function fullscreenBoxScript(box: { w: number; h: number } | null): string {
+  if (box) {
+    const w = Math.max(0, Math.floor(box.w));
+    const h = Math.max(0, Math.floor(box.h));
+    return (
+      '(function(){var d=document;' +
+      `var W=${w},H=${h};` +
+      "var els=[d.documentElement,d.body,d.querySelector('#player'),d.querySelector('iframe')];" +
+      'for(var i=0;i<els.length;i++){var e=els[i];if(e){e.style.width=W+\'px\';e.style.height=H+\'px\';}}' +
+      '})()'
+    );
+  }
+  return (
+    '(function(){var d=document;' +
+    "var els=[d.documentElement,d.body,d.querySelector('#player'),d.querySelector('iframe')];" +
+    'for(var i=0;i<els.length;i++){var e=els[i];if(e){e.style.width=\'\';e.style.height=\'\';}}' +
+    '})()'
   );
 }
 

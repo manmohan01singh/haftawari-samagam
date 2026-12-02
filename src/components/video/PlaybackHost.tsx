@@ -47,6 +47,7 @@ import {
   type SessionVolumeState,
 } from '../../features/playback/playerBridge';
 import { ownerOf } from '../../features/playback/playerOwnership';
+import { fullscreenFit } from '../../features/playback/fullscreenFit';
 import {
   createHistoryGateState,
   historyGateTick,
@@ -3206,8 +3207,14 @@ export function PlaybackHost({
   // embed element/src never change: no reload, and the
   // transition-recovery net covers a self-pause exactly as it
   // does for dock/expand.
-  const fsFitW = Math.min(windowWidth, Math.floor((windowHeight * 16) / 9));
-  const fsFitH = Math.floor((fsFitW * 9) / 16);
+  // SW v130: the fit derivation lives in features/playback/
+  // fullscreenFit (pure, harness-verified) — same arithmetic as
+  // the v106 inline lines it replaces, now shared by the stage
+  // style below and the size pushed into the native players'
+  // wrapper pages (see the fullscreen-box effect further down).
+  const fsFit = fullscreenFit(windowWidth, windowHeight);
+  const fsFitW = fsFit.w;
+  const fsFitH = fsFit.h;
   // FULL-FRAME MINI ON WIDE WEB (SW v106, browser-sweep defect
   // 4): the dock's centre-slice window is the price of the
   // constant stage on ANDROID (an iframe resize there rebuffers
@@ -3260,6 +3267,42 @@ export function PlaybackHost({
     const scale = docked && stageW > 0 ? MINI_BOX_WIDTH / stageW : 1;
     ytRef.current?.setDocked(docked, scale);
   }, [mode, item?.kind, item?.key, stageW]);
+  // FULLSCREEN BOX INTO THE NATIVE PLAYERS (SW v130 — the
+  // user's APK v13 phone proof): the v128 orientation lock DID
+  // rotate the activity and this host's stage DID track it —
+  // the stage, viewport and Exit chip all rendered at the
+  // landscape fit — but the PICTURE stayed at its portrait-era
+  // size in the stage's top-left (his screenshot; controls
+  // rated 3/10). The stale layer is inside the WebView: on the
+  // phone's engine the wrapper page keeps the layout size it
+  // first laid out at (the frozen stage size at mount) when its
+  // RN box resizes — the same device behaviour the constant-
+  // stage design and the v128 dock scale have always worked
+  // around — so the iframe, sized 100%×100% of that page, never
+  // follows the stage on its own. The fix carries the SAME
+  // render-derived fit across the WebView boundary: while the
+  // app-level fullscreen is active, the active player is told
+  // the current fsFit box through its handle and sizes its page
+  // (iframe + html + body) to it explicitly; any rotation while
+  // engaged re-fires this effect with the new fit, and leaving
+  // fullscreen (toggle, dock, item change, close — every path
+  // flips the nativeFs derivation) clears the box, returning
+  // the page to its CSS size inside the frozen stage exactly as
+  // before. Native only: on web the embed is a DOM element in
+  // this same tree and follows the stage layout directly.
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const box =
+      nativeFs && item?.kind === 'youtube' ? { w: fsFitW, h: fsFitH } : null;
+    if (box != null && item?.sessionId) {
+      sessionEmbedRef.current?.setFullscreenBox?.(box);
+    } else if (box != null) {
+      ytRef.current?.setFullscreenBox?.(box);
+    } else {
+      sessionEmbedRef.current?.setFullscreenBox?.(null);
+      ytRef.current?.setFullscreenBox?.(null);
+    }
+  }, [nativeFs, fsFitW, fsFitH, item?.kind, item?.key, item?.sessionId]);
   // A rescue player on the Watch screen has taken this item over.
   // Suppression no longer unmounts (seamless-player fix): the
   // instance stays mounted — parked and paused by the suppression
@@ -3727,8 +3770,8 @@ export function PlaybackHost({
       };
       stageStyle = {
         position: 'absolute',
-        left: Math.round((windowWidth - fsFitW) / 2),
-        top: Math.round((windowHeight - fsFitH) / 2),
+        left: fsFit.left,
+        top: fsFit.top,
         width: fsFitW,
         height: fsFitH,
       };
