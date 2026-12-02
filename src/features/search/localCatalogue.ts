@@ -5,6 +5,7 @@
  */
 
 import { supabase } from '../../lib/supabase';
+import { attachVideoThumbnails, VIDEO_LIST_COLUMNS } from '../../lib/videoThumbnails';
 import type { Video } from '../../types/database';
 import { rankByTitle } from './fuzzy';
 import type { VideoResult } from './types';
@@ -42,7 +43,10 @@ async function fetchPublishedVideosUncached(signal?: AbortSignal): Promise<Video
 
   let query = supabase
     .from('videos')
-    .select('*')
+    // SW v129: slim list columns + thumbnail-store merge — search
+    // results render item.thumbnail_url directly, so the merge
+    // keeps the identical image on a fraction of the bytes.
+    .select(VIDEO_LIST_COLUMNS)
     .eq('publish_state', 'published')
     // Deterministic order, same keys as src/lib/videos.ts (P10):
     // published_at ties must not reshuffle between loads.
@@ -54,7 +58,7 @@ async function fetchPublishedVideosUncached(signal?: AbortSignal): Promise<Video
 
   const { data, error } = await query;
   if (error) throw new Error(`Catalogue fetch failed: ${error.message}`);
-  const videos = (data ?? []) as Video[];
+  const videos = (await attachVideoThumbnails((data ?? []) as Video[])) as Video[];
   cache = { fetchedAt: Date.now(), videos };
   return videos;
 }

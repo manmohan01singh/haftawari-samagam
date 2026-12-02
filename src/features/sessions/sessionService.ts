@@ -1,6 +1,7 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { requireSupabase } from '../../lib/supabase';
 import { isUuid } from '../../lib/uuid';
+import { fetchVideoThumbnails, VIDEO_LIST_COLUMNS } from '../../lib/videoThumbnails';
 import type { Profile, SamagamSession, Video } from '../../types/database';
 import { deriveOffsetSeconds, deriveStatus } from './stateMachine';
 import type { SessionPlaybackPosition } from './types';
@@ -144,15 +145,45 @@ export async function getPlaybackPosition(
   };
 }
 
-/** All sessions with their recording joined (list screen source). */
+/**
+ * All sessions with their recording joined (list screen source).
+ *
+ * SW v129 (egress cut 1): the embedded video is selected with
+ * VIDEO_LIST_COLUMNS — WITHOUT `thumbnail_url` and WITHOUT
+ * `description`. A custom thumbnail is a 51–177 KB base64 data
+ * URI; embedding it made this one list response measure
+ * 1,387,247 bytes (95% thumbnail base64), and every consumer
+ * re-fetched it on each refresh. The list payload is now ~25 KB.
+ * The thumbnails for exactly the videos listed are merged back
+ * from the shared thumbnail store (lib/videoThumbnails) — one
+ * narrow id+thumbnail_url query the first time, then served
+ * from its session cache, never on a poll path. Cards render
+ * the identical custom thumbnail; a video whose thumbnail is
+ * not yet known renders the derived YouTube thumbnail, exactly
+ * as a video with no custom thumbnail does today. The single-
+ * session fetch below (Watch) keeps the full row.
+ */
 export async function listSessionsWithVideos(): Promise<SessionWithVideo[]> {
   const supabase = requireSupabase();
   const { data, error } = await supabase
     .from('sessions')
-    .select('*, video:videos(*)')
+    .select(`*, video:videos(${VIDEO_LIST_COLUMNS})`)
     .order('scheduled_start_at', { ascending: true });
   if (error) throw error;
-  return ((data ?? []) as SessionRowWithVideo[]).map(toSessionWithVideo);
+  const rows = ((data ?? []) as SessionRowWithVideo[]).map(toSessionWithVideo);
+  const videoIds = rows
+    .map((row) => row.video?.id)
+    .filter((id): id is string => Boolean(id));
+  if (videoIds.length === 0) return rows;
+  const thumbs = await fetchVideoThumbnails(videoIds);
+  return rows.map((row) =>
+    row.video
+      ? {
+          ...row,
+          video: { ...row.video, thumbnail_url: thumbs.get(row.video.id) ?? null },
+        }
+      : row,
+  );
 }
 
 /** One session with its recording joined (watch screen source). */

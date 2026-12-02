@@ -1,5 +1,12 @@
 import { requireSupabase } from '../../lib/supabase';
 import {
+  attachVideoThumbnails,
+  dropVideoThumbnail,
+  fetchVideoThumbnails,
+  primeVideoThumbnail,
+  VIDEO_LIST_COLUMNS,
+} from '../../lib/videoThumbnails';
+import {
   fetchChannelById,
   parseYouTubeVideoId,
   validateVideoUrlOrId,
@@ -125,7 +132,10 @@ export async function fetchOverviewCounts(): Promise<OverviewCounts> {
       // status, so it needs everything the derivation reads.
       supabase
         .from('sessions')
-        .select('*, videos ( id, title, youtube_video_id, thumbnail_url, duration_seconds, source )'),
+        // SW v129: the derivation below reads only duration_seconds
+        // + source from the video — the thumbnail column (a base64
+        // data URI per video) no longer rides this payload.
+        .select('*, videos ( id, duration_seconds, source )'),
       // Server clock, so the derivation below matches every other
       // surface (falls back to the device clock if the probe fails,
       // the same fallback sessionService uses).
@@ -198,12 +208,17 @@ export async function fetchOverviewCounts(): Promise<OverviewCounts> {
 
 export async function listAllVideos(): Promise<Video[]> {
   const supabase = requireSupabase();
+  // SW v129 (egress cut 4): slim list columns (no thumbnail_url /
+  // description — this list measured 760,953 bytes with select('*'));
+  // row thumbnails merge back from the shared thumbnail store, so
+  // the list renders identically. A video's description is fetched
+  // only by the single-row editor paths.
   const { data, error } = await supabase
     .from('videos')
-    .select('*')
+    .select(VIDEO_LIST_COLUMNS)
     .order('created_at', { ascending: false });
   if (error) throw error;
-  return (data ?? []) as Video[];
+  return (await attachVideoThumbnails((data ?? []) as Video[])) as Video[];
 }
 
 /** Parse an ISO-8601 duration ("PT2H23M19S") into whole seconds. */
@@ -445,6 +460,10 @@ export async function setVideoThumbnail(
     .update({ thumbnail_url: thumbnailDataUri, updated_at: new Date().toISOString() })
     .eq('id', videoId);
   if (error) throw error;
+  // SW v129: keep the shared thumbnail store truthful — every
+  // surface now reads the new thumbnail from the cache instead
+  // of re-fetching the data URI.
+  primeVideoThumbnail(videoId, thumbnailDataUri);
   await writeAuditLog(actorId, 'video.set_thumbnail', 'video', videoId, {});
 }
 
@@ -452,6 +471,7 @@ export async function deleteVideo(video: Video, actorId: string): Promise<void> 
   const supabase = requireSupabase();
   const { error } = await supabase.from('videos').delete().eq('id', video.id);
   if (error) throw error;
+  dropVideoThumbnail(video.id);
   await writeAuditLog(actorId, 'video.delete', 'video', video.id, {
     youtube_video_id: video.youtube_video_id,
     title: video.title,
@@ -475,30 +495,58 @@ export interface SessionWithVideo extends SamagamSession {
   video: SessionVideoRef | null;
 }
 
+/**
+ * SW v129 (egress cut 4): the embedded video ref no longer selects
+ * `thumbnail_url` — a base64 data URI per video rode every admin
+ * sessions/templates payload. Refs get their thumbnail merged
+ * back from the shared thumbnail store (one narrow query, then
+ * cached), so every admin surface renders the identical image.
+ */
+const SESSION_VIDEO_REF_SELECT =
+  'videos ( id, title, youtube_video_id, duration_seconds, source )';
+
+async function attachRefThumbnails<T extends { video: SessionVideoRef | null }>(
+  rows: T[],
+): Promise<T[]> {
+  const ids = rows
+    .map((r) => r.video?.id)
+    .filter((id): id is string => Boolean(id));
+  if (ids.length === 0) return rows;
+  const thumbs = await fetchVideoThumbnails(ids);
+  return rows.map((r) =>
+    r.video
+      ? { ...r, video: { ...r.video, thumbnail_url: thumbs.get(r.video.id) ?? null } }
+      : r,
+  );
+}
+
 export async function listSessionsWithVideo(): Promise<SessionWithVideo[]> {
   const supabase = requireSupabase();
   const { data, error } = await supabase
     .from('sessions')
-    .select('*, videos ( id, title, youtube_video_id, thumbnail_url, duration_seconds, source )')
+    .select(`*, ${SESSION_VIDEO_REF_SELECT}`)
     .order('scheduled_start_at', { ascending: false });
   if (error) throw error;
-  return ((data ?? []) as (SamagamSession & { videos: SessionVideoRef | null })[]).map(
+  const mapped = ((data ?? []) as (SamagamSession & { videos: SessionVideoRef | null })[]).map(
     (row) => {
       const { videos, ...session } = row;
       return { ...session, video: videos ?? null };
     },
   );
+  return attachRefThumbnails(mapped);
 }
 
 export async function listPublishedVideos(): Promise<Video[]> {
   const supabase = requireSupabase();
+  // SW v129: slim list columns + thumbnail-store merge (see
+  // listAllVideos).
   const { data, error } = await supabase
     .from('videos')
-    .select('*')
+    .select(VIDEO_LIST_COLUMNS)
     .eq('publish_state', 'published')
     .order('title', { ascending: true });
   if (error) throw error;
-  return (data ?? []) as Video[];
+  return (await attachVideoThumbnails((data ?? []) as Video[])) as Video[];
 }
 
 /**
@@ -717,8 +765,7 @@ export interface SessionTemplateWithVideo extends SessionTemplate {
   video: SessionVideoRef | null;
 }
 
-const TEMPLATE_VIDEO_SELECT =
-  'videos ( id, title, youtube_video_id, thumbnail_url, duration_seconds, source )';
+const TEMPLATE_VIDEO_SELECT = SESSION_VIDEO_REF_SELECT;
 
 /**
  * True when the failure is simply "migration 0013 not applied yet":
@@ -742,12 +789,13 @@ export async function listSessionTemplates(): Promise<SessionTemplateWithVideo[]
     .select(`*, ${TEMPLATE_VIDEO_SELECT}`)
     .order('local_time', { ascending: true });
   if (error) throw error;
-  return ((data ?? []) as (SessionTemplate & { videos: SessionVideoRef | null })[]).map(
+  const mapped = ((data ?? []) as (SessionTemplate & { videos: SessionVideoRef | null })[]).map(
     (row) => {
       const { videos, ...template } = row;
       return { ...template, video: videos ?? null };
     },
   );
+  return attachRefThumbnails(mapped);
 }
 
 export async function createSessionTemplate(
@@ -890,12 +938,13 @@ export async function listTemplateSessions(): Promise<SessionWithVideo[]> {
     .not('template_id', 'is', null)
     .order('scheduled_start_at', { ascending: true });
   if (error) throw error;
-  return ((data ?? []) as (SamagamSession & { videos: SessionVideoRef | null })[]).map(
+  const mapped = ((data ?? []) as (SamagamSession & { videos: SessionVideoRef | null })[]).map(
     (row) => {
       const { videos, ...session } = row;
       return { ...session, video: videos ?? null };
     },
   );
+  return attachRefThumbnails(mapped);
 }
 
 /**
@@ -1297,11 +1346,13 @@ export async function listHostedVideoBundles(): Promise<HostedVideoBundle[]> {
   const supabase = requireSupabase();
   const { data: videos, error } = await supabase
     .from('videos')
-    .select('*')
+    // SW v129: slim list columns + thumbnail-store merge (see
+    // listAllVideos).
+    .select(VIDEO_LIST_COLUMNS)
     .eq('source', 'hosted')
     .order('created_at', { ascending: false });
   if (error) throw error;
-  const list = (videos ?? []) as Video[];
+  const list = (await attachVideoThumbnails((videos ?? []) as Video[])) as Video[];
   if (list.length === 0) return [];
   const ids = list.map((v) => v.id);
   const [assetsRes, authzRes] = await Promise.all([

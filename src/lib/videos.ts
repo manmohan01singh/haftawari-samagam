@@ -6,6 +6,11 @@
  */
 import { requireSupabase, supabase } from './supabase';
 import { isUuid } from './uuid';
+import {
+  attachVideoThumbnails,
+  fetchVideoThumbnails,
+  VIDEO_LIST_COLUMNS,
+} from './videoThumbnails';
 import type { Category, Video, WatchHistoryEntry } from '../types/database';
 
 /**
@@ -17,9 +22,13 @@ import type { Category, Video, WatchHistoryEntry } from '../types/database';
  */
 export async function fetchPublishedVideos(limit = 25, offset = 0): Promise<Video[]> {
   const client = requireSupabase();
+  // SW v129 (egress cut 4): list queries select VIDEO_LIST_COLUMNS
+  // (no thumbnail_url / description) and merge thumbnails back
+  // from the shared thumbnail store — identical rows to render,
+  // a fraction of the bytes. Single-row fetches below keep '*'.
   const { data, error } = await client
     .from('videos')
-    .select('*')
+    .select(VIDEO_LIST_COLUMNS)
     .eq('publish_state', 'published')
     // Deterministic order (P10 leftover fix): published_at alone is
     // NOT a stable sort — rows published in the same admin batch
@@ -32,7 +41,7 @@ export async function fetchPublishedVideos(limit = 25, offset = 0): Promise<Vide
     .order('id', { ascending: false })
     .range(offset, offset + limit - 1);
   if (error) throw new Error(error.message);
-  return (data ?? []) as Video[];
+  return (await attachVideoThumbnails((data ?? []) as Video[])) as Video[];
 }
 
 export async function fetchVideoByRowId(rowId: string): Promise<Video | null> {
@@ -63,7 +72,7 @@ export async function fetchUpNext(excludeRowId: string | null, limit = 15): Prom
   const client = requireSupabase();
   let query = client
     .from('videos')
-    .select('*')
+    .select(VIDEO_LIST_COLUMNS)
     .eq('publish_state', 'published')
     // Same deterministic ordering as fetchPublishedVideos (P10).
     .order('published_at', { ascending: false, nullsFirst: false })
@@ -73,7 +82,7 @@ export async function fetchUpNext(excludeRowId: string | null, limit = 15): Prom
   if (excludeRowId) query = query.neq('id', excludeRowId);
   const { data, error } = await query;
   if (error) throw new Error(error.message);
-  return (data ?? []) as Video[];
+  return (await attachVideoThumbnails((data ?? []) as Video[])) as Video[];
 }
 
 export async function fetchCategories(): Promise<Category[]> {
@@ -91,7 +100,7 @@ export async function searchPublishedVideos(query: string, limit = 25): Promise<
   const client = requireSupabase();
   const { data, error } = await client
     .from('videos')
-    .select('*')
+    .select(VIDEO_LIST_COLUMNS)
     .eq('publish_state', 'published')
     .ilike('title', `%${query.replace(/[%_]/g, '')}%`)
     // Same deterministic ordering as fetchPublishedVideos (P10).
@@ -100,7 +109,7 @@ export async function searchPublishedVideos(query: string, limit = 25): Promise<
     .order('id', { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
-  return (data ?? []) as Video[];
+  return (await attachVideoThumbnails((data ?? []) as Video[])) as Video[];
 }
 
 /**
@@ -241,15 +250,21 @@ export async function fetchWatchHistory(userId: string, limit = 50): Promise<His
   const client = requireSupabase();
   const { data, error } = await client
     .from('watch_history')
-    .select('*, video:videos(*)')
+    .select(`*, video:videos(${VIDEO_LIST_COLUMNS})`)
     .eq('user_id', userId)
     .order('watched_at', { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
   const rows = (data ?? []) as unknown as (WatchHistoryEntry & { video: Video | null })[];
+  const thumbs = await fetchVideoThumbnails(
+    rows.map((r) => r.video?.id).filter((id): id is string => Boolean(id)),
+  );
   return rows
     .filter((r): r is WatchHistoryEntry & { video: Video } => Boolean(r.video))
-    .map((r) => ({ entry: r, video: r.video }));
+    .map((r) => ({
+      entry: r,
+      video: { ...r.video, thumbnail_url: thumbs.get(r.video.id) ?? null },
+    }));
 }
 
 // ── Saved videos (the bookmark action; owner-only via RLS) ───────────
@@ -265,13 +280,14 @@ export async function fetchSavedVideos(userId: string, limit = 50): Promise<Vide
   const client = requireSupabase();
   const { data, error } = await client
     .from('saved_videos')
-    .select('saved_at, video:videos(*)')
+    .select(`saved_at, video:videos(${VIDEO_LIST_COLUMNS})`)
     .eq('user_id', userId)
     .order('saved_at', { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
   const rows = (data ?? []) as unknown as { video: Video | null }[];
-  return rows.map((r) => r.video).filter((v): v is Video => Boolean(v));
+  const videos = rows.map((r) => r.video).filter((v): v is Video => Boolean(v));
+  return (await attachVideoThumbnails(videos)) as Video[];
 }
 
 export async function setVideoSaved(userId: string, videoRowId: string, saved: boolean): Promise<void> {

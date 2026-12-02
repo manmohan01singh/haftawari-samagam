@@ -609,10 +609,23 @@ export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: n
       pinRaised.viewCount < existing.meta.viewCount
         ? { ...pinRaised, viewCount: existing.meta.viewCount }
         : pinRaised;
+    // DESCRIPTION PRESERVATION (SW v129, egress cut 3): the
+    // catalogue's LIST legs (uploads pages, live discovery,
+    // search recall) no longer select the description column, so
+    // their entries arrive with an empty description. A video's
+    // description never legitimately becomes empty, so — exactly
+    // like the view-count pin above — an empty incoming
+    // description never erases a known one; the detail legs
+    // (metas-by-ids, the API) still refresh it whenever they
+    // serve a fresher copy.
+    const carried =
+      existing && !pinned.description && existing.meta.description
+        ? { ...pinned, description: existing.meta.description }
+        : pinned;
     // Delete-then-set keeps Map iteration order = insertion order,
     // so the eviction below really drops the OLDEST entry.
     metadataCache.delete(meta.youtubeVideoId);
-    metadataCache.set(meta.youtubeVideoId, { meta: pinned, fetchedAt });
+    metadataCache.set(meta.youtubeVideoId, { meta: carried, fetchedAt });
     updated.push(meta.youtubeVideoId);
   }
   while (metadataCache.size > META_CACHE_MAX_ENTRIES) {

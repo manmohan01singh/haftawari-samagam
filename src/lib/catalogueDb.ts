@@ -85,6 +85,23 @@ const VIDEO_COLUMNS =
   'live_scheduled_start_at,live_actual_start_at,live_actual_end_at,' +
   'concurrent_viewers,embeddable,unavailable,fetched_at';
 
+/**
+ * SW v129 (egress cut 3): the LIST legs (uploads pages, live
+ * discovery, search recall, channel recents) select WITHOUT
+ * `description` — a full video description is the catalogue's
+ * fat column (~2 KB/row) and no list surface displays it.
+ * Entries built from these legs carry `description: ''`; the
+ * metadata funnel's merge rule (lib/youtube.ts) never lets an
+ * empty description erase a known one, and the ONE leg that
+ * feeds detail surfaces — fetchCatalogueMetasByIds (Watch /
+ * metadata funnel) — keeps the full VIDEO_COLUMNS above.
+ */
+const VIDEO_LIST_COLUMNS =
+  'youtube_video_id,channel_id,title,thumbnail_url,published_at,' +
+  'duration_seconds,view_count,like_count,live_broadcast_content,' +
+  'live_scheduled_start_at,live_actual_start_at,live_actual_end_at,' +
+  'concurrent_viewers,embeddable,unavailable,fetched_at';
+
 const QUERY_TIMEOUT_MS = 8_000;
 
 /** Recorded catalogue data is usable for one catalogue-sweep
@@ -350,7 +367,7 @@ export async function fetchCatalogueUploadsPage(
   const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
     supabase!
       .from('catalogue_videos')
-      .select(VIDEO_COLUMNS)
+      .select(VIDEO_LIST_COLUMNS)
       .eq('channel_id', channelId)
       .eq('unavailable', false)
       .order('published_at', { ascending: false, nullsFirst: false })
@@ -410,7 +427,7 @@ export async function fetchCatalogueLiveEntries(
   const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
     supabase!
       .from('catalogue_videos')
-      .select(VIDEO_COLUMNS)
+      .select(VIDEO_LIST_COLUMNS)
       .eq('channel_id', channelId)
       .eq('unavailable', false)
       .in('live_broadcast_content', ['live', 'upcoming'])
@@ -454,7 +471,7 @@ export async function queryCatalogueTitleMatches(
     (signal) =>
       supabase!
         .from('catalogue_videos')
-        .select(VIDEO_COLUMNS)
+        .select(VIDEO_LIST_COLUMNS)
         .in('channel_id', channelIds)
         .eq('unavailable', false)
         .or(orFilter)
@@ -481,7 +498,7 @@ export async function fetchCatalogueChannelRecents(
   const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
     supabase!
       .from('catalogue_videos')
-      .select(VIDEO_COLUMNS)
+      .select(VIDEO_LIST_COLUMNS)
       .eq('channel_id', channelId)
       .eq('unavailable', false)
       .order('published_at', { ascending: false, nullsFirst: false })

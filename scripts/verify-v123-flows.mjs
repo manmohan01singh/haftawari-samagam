@@ -84,11 +84,25 @@ const supabaseStub = {
 
 // ── Module loading with stubs ───────────────────────────────────
 let sessionServiceModule = null;
+// SW v129: lib/videos + sessionService import the thumbnail
+// store (lib/videoThumbnails). These flow tests do not exercise
+// it; the passthrough stub keeps the loaded modules' shapes
+// intact (attach = identity merge, fetch = empty map).
+const videoThumbnailsStub = {
+  VIDEO_LIST_COLUMNS:
+    'id,youtube_video_id,source,title,category_id,duration_seconds,channel_id,channel_title,publish_state,is_featured,published_at,created_by,created_at,updated_at',
+  fetchVideoThumbnails: async () => new Map(),
+  attachVideoThumbnails: async (rows) =>
+    rows.map((r) => ({ ...r, thumbnail_url: r.thumbnail_url ?? null })),
+  primeVideoThumbnail: () => undefined,
+  dropVideoThumbnail: () => undefined,
+};
 const origLoad = Module._load;
 Module._load = function (request, ...rest) {
   if (request === '@react-native-async-storage/async-storage') return asyncStorageStub;
   if (/(^|\/)lib\/supabase$/.test(request)) return supabaseStub;
   if (/(^|\/)lib\/uuid$/.test(request)) return { isUuid: () => true };
+  if (/(^|\/)videoThumbnails$/.test(request)) return videoThumbnailsStub;
   if (/(^|\/)sessions\/sessionService$/.test(request) && sessionServiceModule) return sessionServiceModule;
   if (/(^|\/)stateMachine$/.test(request)) {
     return { deriveOffsetSeconds: () => 0, deriveStatus: () => 'upcoming' };

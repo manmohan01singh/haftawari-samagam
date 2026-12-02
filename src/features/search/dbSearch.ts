@@ -46,10 +46,12 @@ export interface CatalogueSearchOutcome {
 }
 
 /** Recall bound for the title-match query (newest first). The
- *  deep sweep keeps ≤500 uploads per channel in the mirror; 200
- *  title-matching candidates is far past any real query's ranked
- *  page, and the engine caps the merged page at 25 anyway. */
-const TITLE_MATCH_LIMIT = 200;
+ *  deep sweep keeps ≤500 uploads per channel in the mirror; 60
+ *  title-matching candidates is still far past any real query's
+ *  ranked page (the engine caps the merged page at 25), and the
+ *  tighter bound is SW v129's egress cut — the recall response
+ *  was the catalogue's largest single payload. */
+const TITLE_MATCH_LIMIT = 60;
 const RESULT_PAGE = 25;
 
 function entryToResult(

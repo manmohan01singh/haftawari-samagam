@@ -59,6 +59,7 @@ import {
   getSessionJoinTotals,
   listSessionsWithVideos,
   uniqueTopic,
+  type SessionWithVideo,
 } from '../../features/sessions/sessionService';
 import { formatStreamedAgo } from '../../features/sessions/format';
 import { deriveEffectiveEndMs, deriveStatus, isJustEnded, sessionControlOf } from '../../features/sessions/stateMachine';
@@ -634,6 +635,11 @@ export function HomeScreen({ navigation }: Props) {
     }[]
   >([]);
   const sessionsCheckRef = useRef<(() => Promise<void>) | null>(null);
+  // SW v129: the rows from the last sessions FETCH, kept so the
+  // 30 s local tick can re-derive the projections below as the
+  // clock advances — without re-fetching (see the sessions
+  // effect). Null until the first fetch lands.
+  const sessionsRowsRef = useRef<SessionWithVideo[] | null>(null);
 
   // The NEXT upcoming session, derived in the same 60s check: Home
   // shows it as a normal feed card with an UPCOMING chip and the real
@@ -754,11 +760,16 @@ export function HomeScreen({ navigation }: Props) {
         // Storage is a paint accelerator, never a dependency.
       }
     })();
-    const check = async () => {
+    // SW v129 (egress cut 2): the projection is split from the
+    // fetch. check() = sync clock + fetch + project; the 30 s
+    // timer below only RE-PROJECTS the rows already in hand
+    // against the advancing clock (zero network) — a scheduled
+    // session still flips to NOW PLAYING on the same ≤30 s
+    // cadence as the old poll, because the flip is a pure
+    // derivation from scheduled_start_at + the server clock,
+    // never new data.
+    const project = (rows: SessionWithVideo[]) => {
       try {
-        await serverClock.sync();
-        const rows = await listSessionsWithVideos();
-        if (!active) return;
         const nowMs = serverClock.nowMs();
         // One derivation per row: the filters below and the
         // Sessions-view projection at the end of this check all
@@ -965,7 +976,19 @@ export function HomeScreen({ navigation }: Props) {
         }
       } catch {
         // Sessions presence on Home is an entry-point nicety; a failed
-        // check must never break the feed — the row just stays plain.
+        // projection must never break the feed — the row just stays plain.
+      }
+    };
+    const check = async () => {
+      try {
+        await serverClock.sync();
+        const rows = await listSessionsWithVideos();
+        if (!active) return;
+        sessionsRowsRef.current = rows;
+        project(rows);
+      } catch {
+        // Same contract as the projection: a failed check leaves
+        // the last good projection in place.
       }
     };
     sessionsCheckRef.current = check;
@@ -974,16 +997,17 @@ export function HomeScreen({ navigation }: Props) {
     // admin schedules / edits / cancels a session, Home must show
     // it — no reload. The sessions table is in the realtime
     // publication (migration 0001), so any change re-runs the check
-    // immediately; the 30s sweep is the insurance layer in case the
-    // socket drops (research: flips are derived locally from
-    // starts_at, so the NOW PLAYING flip lands on the tick even if
-    // Realtime is down).
+    // immediately; the 30 s tick below is the insurance layer in
+    // case the socket drops (research: flips are derived locally
+    // from starts_at, so the NOW PLAYING flip lands on the tick
+    // even if Realtime is down — SW v129: the tick re-derives
+    // locally and fetches nothing).
     // The topic MUST be unique per subscription instance:
     // channel(topic) returns the existing channel for a repeated
     // topic, and .on() then throws after subscribe() — that exact
     // throw crashed Home on return visits (the P10 lesson in
     // sessionService, re-learned 28 Nov 2026). try/catch as well:
-    // a realtime failure must degrade to the 30s sweep, never to
+    // a realtime failure must degrade to the local tick, never to
     // an error screen.
     let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
     try {
@@ -997,7 +1021,22 @@ export function HomeScreen({ navigation }: Props) {
     } catch {
       channel = null;
     }
-    const timer = setInterval(() => void check(), 30_000);
+    // SW v129: NO network poll. The pre-v129 sweep re-fetched
+    // the whole sessions list every 30 s — at the old payload
+    // size ≈166 MB/hour of egress per idle Home tab. Fresh DATA
+    // now arrives only via the realtime subscription above and
+    // the focus re-check below; this timer merely re-derives
+    // the projections from the rows already fetched (a clock
+    // flip needs no data) and re-syncs the server clock every
+    // tenth tick (~5 min, a few hundred bytes) so a long-idle
+    // screen's offset never drifts stale.
+    let tickCount = 0;
+    const timer = setInterval(() => {
+      tickCount += 1;
+      if (tickCount % 10 === 0) void serverClock.sync();
+      const rows = sessionsRowsRef.current;
+      if (rows) project(rows);
+    }, 30_000);
     return () => {
       active = false;
       clearInterval(timer);
@@ -1006,9 +1045,9 @@ export function HomeScreen({ navigation }: Props) {
   }, []);
 
   // Returning to Home re-checks the sessions immediately (fault
-  // fix, 29 Nov 2026): a backgrounded PWA throttles the 30s sweep
-  // and can drop the realtime socket, so without a focus check a
-  // fresh Go LIVE could stay invisible long after it started.
+  // fix, 29 Nov 2026): a backgrounded PWA throttles the local
+  // tick and can drop the realtime socket, so without a focus
+  // check a fresh Go LIVE could stay invisible long after it started.
   // SW v112 (#41/45a): the LIVE COUNTS now refresh on focus too —
   // they previously refreshed only on cold mount and the 30 s
   // tick, so a Back-return (exactly the TV Test flow) could sit
@@ -2333,7 +2372,7 @@ export function HomeScreen({ navigation }: Props) {
         // session grouped like the Sessions list — live first,
         // upcoming soonest first, completed most recent first —
         // without leaving Home. Data comes from the same sessions
-        // check that drives the header cards (30s sweep + realtime),
+        // check that drives the header cards (fetch + realtime),
         // so it is never stale and never invented.
         sessionsEmpty ? (
           <EmptyState

@@ -12,6 +12,11 @@
  */
 import { requireSupabase } from '../../lib/supabase';
 import { isUuid } from '../../lib/uuid';
+import {
+  attachVideoThumbnails,
+  fetchVideoThumbnails,
+  VIDEO_LIST_COLUMNS,
+} from '../../lib/videoThumbnails';
 import { fetchVideosMetadata } from '../../lib/youtube';
 import type { Playlist, Profile, Video, VideoLike } from '../../types/database';
 import type {
@@ -39,17 +44,37 @@ export async function fetchProfile(userId: string): Promise<Profile | null> {
 
 // ── Watch history ────────────────────────────────────────────────────
 
+/**
+ * SW v129 (egress cut 4): list embeds of `videos` select
+ * VIDEO_LIST_COLUMNS — no thumbnail_url, no description — and the
+ * thumbnails merge back from the shared thumbnail store, so rows
+ * render identically without the data URIs riding every payload.
+ */
+async function mergeVideoThumbnails<T extends { video: Video | null }>(rows: T[]): Promise<T[]> {
+  const ids = rows
+    .map((r) => r.video?.id)
+    .filter((id): id is string => Boolean(id));
+  if (ids.length === 0) return rows;
+  const thumbs = await fetchVideoThumbnails(ids);
+  return rows.map((r) =>
+    r.video
+      ? { ...r, video: { ...r.video, thumbnail_url: thumbs.get(r.video.id) ?? null } }
+      : r,
+  );
+}
+
 export async function fetchHistory(userId: string, limit = 100): Promise<HistoryItem[]> {
   const client = requireSupabase();
   const { data, error } = await client
     .from('watch_history')
-    .select('*, video:videos(*)')
+    .select(`*, video:videos(${VIDEO_LIST_COLUMNS})`)
     .eq('user_id', userId)
     .order('watched_at', { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
   const rows = (data ?? []) as unknown as (HistoryItem['entry'] & { video: Video | null })[];
-  return rows
+  const merged = await mergeVideoThumbnails(rows);
+  return merged
     .filter((r): r is HistoryItem['entry'] & { video: Video } => Boolean(r.video))
     .map((r) => ({ entry: r, video: r.video }));
 }
@@ -116,13 +141,14 @@ export async function fetchSavedItems(userId: string, limit = SAVED_FETCH_LIMIT)
   const client = requireSupabase();
   const { data, error } = await client
     .from('saved_videos')
-    .select('*, video:videos(*)')
+    .select(`*, video:videos(${VIDEO_LIST_COLUMNS})`)
     .eq('user_id', userId)
     .order('saved_at', { ascending: false })
     .limit(limit);
   if (error) throw new Error(error.message);
   const rows = (data ?? []) as unknown as (SavedItem['entry'] & { video: Video | null })[];
-  return rows
+  const merged = await mergeVideoThumbnails(rows);
+  return merged
     .filter((r): r is SavedItem['entry'] & { video: Video } => Boolean(r.video))
     .map((r) => ({ entry: r, video: r.video }));
 }
@@ -166,12 +192,15 @@ export async function fetchLikedItems(userId: string, limit = LIKED_FETCH_LIMIT)
     }
   };
   if (ytIds.length > 0) {
-    const { data: rows } = await client.from('videos').select('*').in('youtube_video_id', ytIds);
-    absorb((rows ?? []) as Video[]);
+    // SW v129: slim list columns + thumbnail-store merge (only
+    // hosted rows read thumbnail_url here, but the merge keeps
+    // every row whole for the shared absorb path).
+    const { data: rows } = await client.from('videos').select(VIDEO_LIST_COLUMNS).in('youtube_video_id', ytIds);
+    absorb((await attachVideoThumbnails((rows ?? []) as Video[])) as Video[]);
   }
   if (rowIds.length > 0) {
-    const { data: rows } = await client.from('videos').select('*').in('id', rowIds);
-    absorb((rows ?? []) as Video[]);
+    const { data: rows } = await client.from('videos').select(VIDEO_LIST_COLUMNS).in('id', rowIds);
+    absorb((await attachVideoThumbnails((rows ?? []) as Video[])) as Video[]);
   }
   const metaById = new Map<string, { title: string; thumbnailUrl: string | null; channelTitle: string }>();
   const missing = ytIds.filter((id) => !rowByYt.has(id));
@@ -267,22 +296,30 @@ export async function fetchPlaylistSummaries(userId: string | null): Promise<Pla
   const ids = playlists.map((p) => p.id);
   const { data: itemRows, error: itemsError } = await client
     .from('playlist_items')
-    .select('playlist_id, position, video:videos(thumbnail_url)')
+    // SW v129: no thumbnail embed — a cover is the FIRST item's
+    // video, resolved through the thumbnail store below (the old
+    // embed dragged every item's data URI into this one payload).
+    .select('playlist_id, position, video_id')
     .in('playlist_id', ids)
     .order('position', { ascending: true });
   if (itemsError) throw new Error(itemsError.message);
 
   const counts = new Map<string, number>();
-  const covers = new Map<string, string | null>();
+  const coverVideoIds = new Map<string, string>();
   const rows = (itemRows ?? []) as unknown as {
     playlist_id: string;
-    video: { thumbnail_url: string | null } | null;
+    video_id: string;
   }[];
   for (const row of rows) {
     counts.set(row.playlist_id, (counts.get(row.playlist_id) ?? 0) + 1);
-    if (!covers.has(row.playlist_id)) {
-      covers.set(row.playlist_id, row.video?.thumbnail_url ?? null);
+    if (!coverVideoIds.has(row.playlist_id)) {
+      coverVideoIds.set(row.playlist_id, row.video_id);
     }
+  }
+  const coverThumbs = await fetchVideoThumbnails([...coverVideoIds.values()]);
+  const covers = new Map<string, string | null>();
+  for (const [playlistId, videoId] of coverVideoIds) {
+    covers.set(playlistId, coverThumbs.get(videoId) ?? null);
   }
 
   return playlists.map((playlist) => ({
@@ -342,14 +379,15 @@ export async function fetchPlaylistDetail(
 
   const { data: itemData, error: itemsError } = await client
     .from('playlist_items')
-    .select('*, video:videos(*)')
+    .select(`*, video:videos(${VIDEO_LIST_COLUMNS})`)
     .eq('playlist_id', playlistId)
     .order('position', { ascending: true });
   if (itemsError) throw new Error(itemsError.message);
   const rows = (itemData ?? []) as unknown as (PlaylistDetailItem['item'] & {
     video: Video | null;
   })[];
-  const items = rows
+  const merged = await mergeVideoThumbnails(rows);
+  const items = merged
     .filter((r): r is PlaylistDetailItem['item'] & { video: Video } => Boolean(r.video))
     .map((r) => ({ item: r, video: r.video }));
   return { playlist: playlist as Playlist, items };
