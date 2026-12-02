@@ -159,14 +159,20 @@ export const HostedPlayer = memo(
     // style still overrides it (it comes later in the style array).
     const aspect = useAspectHeight();
     // Settings → Playback → Video scale (player-system fix,
-    // 30 Nov 2026): ONE place reads the preference and BOTH
-    // surfaces (full + mini) take their fit from it, on native and
-    // web alike. Default 'fit' = contain = the whole frame, which
-    // is also what expo-video's web <video> maps contentFit to
-    // (object-fit) — the preference is now the single source of
-    // truth instead of a literal buried in two JSX spots.
+    // 30 Nov 2026): ONE place reads the preference and the FULL
+    // surface takes its fit from it, on native and web alike.
+    // Default 'fit' = contain = the whole frame, which is also
+    // what expo-video's web <video> maps contentFit to
+    // (object-fit) — the preference is the single source of truth
+    // instead of a literal buried in the JSX.
+    // SW v128 (player fix round, defect 3b): the MINI surface is
+    // pinned to 'contain' — the dock must always show the whole
+    // frame, so the Fill preference can never leak into it as a
+    // cropped 'cover' (the user's "mini video zoom ho ke aundi
+    // hai" on hosted recordings with Fill set). The preference
+    // still governs the full-size surface exactly as before.
     const videoScale = usePreferencesStore((s) => s.videoScale);
-    const contentFit = videoScale === 'fill' ? 'cover' : 'contain';
+    const contentFit = mini ? 'contain' : videoScale === 'fill' ? 'cover' : 'contain';
     const viewRef = useRef<VideoView>(null);
     // Fullscreen (web): expo-video's own fullscreen hands the
     // <video> element to the browser, and Android Chrome then
@@ -177,6 +183,19 @@ export const HostedPlayer = memo(
     // live-edge-capped scrubber and all — is what fullscreen is.
     const wrapRef = useRef<ElementRef<typeof View>>(null);
     const [isFullscreen, setIsFullscreen] = useState(false);
+    // App-level fullscreen fallback (SW v128, player fix round
+    // defect 1c): on web engines that reject the wrap's
+    // requestFullscreen (or lack it entirely) the toggle used to
+    // fall through to expo-video's enterFullscreen(), handing the
+    // bare <video> to the browser's native player — the very
+    // takeover the wrap design exists to avoid — or do nothing at
+    // all. The fallback is now a local state that gives the wrap
+    // the same fullscreen geometry (wrapFullscreen) with OUR
+    // chrome on top, mirroring the host stage's two-leg chain:
+    // real wrap fullscreen first, app-level state second, never
+    // the bare element. Native keeps enterFullscreen().
+    const [appFs, setAppFs] = useState(false);
+    const fsActive = isFullscreen || appFs;
     useEffect(() => {
       if (Platform.OS !== 'web') return;
       type WebDoc = {
@@ -202,14 +221,29 @@ export const HostedPlayer = memo(
         type WebEl = { requestFullscreen?: () => Promise<void> };
         const doc = (globalThis as { document?: WebDoc }).document;
         const el = wrapRef.current as unknown as WebEl | null;
-        if (doc && el?.requestFullscreen) {
-          if (doc.fullscreenElement) void doc.exitFullscreen?.().catch(() => undefined);
-          else void el.requestFullscreen().catch(() => undefined);
+        // Exit order mirrors the host stage: the app-level state
+        // is ours to clear directly; a real top layer is the
+        // browser's to leave (the fullscreenchange listener above
+        // then clears isFullscreen).
+        if (appFs) {
+          setAppFs(false);
           return;
         }
+        if (doc?.fullscreenElement) {
+          void doc.exitFullscreen?.().catch(() => undefined);
+          return;
+        }
+        if (el?.requestFullscreen) {
+          void el.requestFullscreen().catch(() => setAppFs(true));
+          return;
+        }
+        // No fullscreen API on the wrap at all (very old engine):
+        // the app-level state is the fullscreen.
+        setAppFs(true);
+        return;
       }
       void viewRef.current?.enterFullscreen();
-    }, []);
+    }, [appFs]);
     const readyHandledFor = useRef<string | null>(null);
     const durationReportedFor = useRef<string | null>(null);
     const callbacks = useRef({ onTimeUpdate, onReady, onDuration, onError, onRefreshUri, onPlayingChange, onUserSeek });
@@ -537,6 +571,35 @@ export const HostedPlayer = memo(
       return () => clearTimeout(t);
     }, [controlsVisible, controlsEpoch, isPlaying, sheetOpen, scrubbing]);
 
+    // Pointer-activity keep-alive (SW v128, player fix round
+    // defect 1c): until now the chrome revived ONLY on a tap, so
+    // a TV remote — which is a mouse — moving toward a control
+    // got nothing back until it clicked (and the click then both
+    // revived and toggled). Mirror of the session overlay's v109
+    // activity feed: document-level mousemove/pointermove, and
+    // only movement INSIDE this wrap pokes the chrome (re-shows
+    // it and re-arms the hide timer via the epoch).
+    useEffect(() => {
+      if (Platform.OS !== 'web') return;
+      type WebDoc = {
+        addEventListener?: (t: string, f: (e: { target?: unknown }) => void) => void;
+        removeEventListener?: (t: string, f: (e: { target?: unknown }) => void) => void;
+      };
+      const doc = (globalThis as { document?: WebDoc }).document;
+      if (!doc?.addEventListener) return;
+      const onMove = (e: { target?: unknown }) => {
+        const wrap = wrapRef.current as { contains?: (n: unknown) => boolean } | null;
+        if (!wrap?.contains || e.target == null) return;
+        if (wrap.contains(e.target)) pokeControls();
+      };
+      doc.addEventListener('mousemove', onMove);
+      doc.addEventListener('pointermove', onMove);
+      return () => {
+        doc.removeEventListener?.('mousemove', onMove);
+        doc.removeEventListener?.('pointermove', onMove);
+      };
+    }, [pokeControls]);
+
     useEffect(
       () => () => {
         if (toggleTimerRef.current) clearTimeout(toggleTimerRef.current);
@@ -705,7 +768,7 @@ export const HostedPlayer = memo(
     }
 
     return (
-      <View ref={wrapRef} style={[styles.wrap, aspect.heightStyle, isFullscreen && styles.wrapFullscreen]} onLayout={aspect.onLayout}>
+      <View ref={wrapRef} style={[styles.wrap, aspect.heightStyle, fsActive && styles.wrapFullscreen]} onLayout={aspect.onLayout}>
         <VideoView
           ref={viewRef}
           player={player}
@@ -713,6 +776,15 @@ export const HostedPlayer = memo(
           contentFit={contentFit}
           nativeControls={false}
           allowsPictureInPicture
+          // SW v128 (player fix round, defect 2): the native
+          // fullscreen activity must open LANDSCAPE — without an
+          // explicit orientation expo-video's fullscreen defaults
+          // to sensor-decides (UNSPECIFIED), which reads portrait
+          // on an upright-held phone with auto-rotate off.
+          // ('enable' is required by the installed prop type; it
+          // is the default.) Web ignores this prop — the wrap
+          // fullscreen above is the web path.
+          fullscreenOptions={{ enable: true, orientation: 'landscape' }}
         />
         {/* Tap layer: single tap toggles the chrome, double-tap on
             the outer thirds seeks ∓10 s (YouTube gestures). Sits
@@ -914,7 +986,7 @@ export const HostedPlayer = memo(
               accessibilityLabel="Fullscreen"
               style={styles.controlButton}
             >
-              <MaterialIcons name={isFullscreen ? 'fullscreen-exit' : 'fullscreen'} size={24} color="#FFFFFF" />
+              <MaterialIcons name={fsActive ? 'fullscreen-exit' : 'fullscreen'} size={24} color="#FFFFFF" />
             </Pressable>
           </View>
         ) : showScrubber ? (

@@ -146,7 +146,11 @@ check(
 );
 check(
   'a rejected fullscreen chain ends in the app-level webFs state',
-  hostSrc.includes('if (!d?.fullscreenElement && itemKey != null) setWebFsKey(itemKey);'),
+  // SW v128: the landing is the toggle catch's immediate
+  // setWebFsKey (the v109 350 ms timer + embed leg were removed
+  // in the player fix round — the chain still ends in exactly
+  // this state, now without the wait).
+  hostSrc.includes('if (itemKey != null) setWebFsKey(itemKey);'),
   true,
 );
 check(

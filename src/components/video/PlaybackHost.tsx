@@ -13,6 +13,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
+import * as ScreenOrientation from 'expo-screen-orientation';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import type { NavigationContainerRef } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -1072,20 +1073,24 @@ function SessionLiveOverlay({
  * to v109 while a clean-Chromium check passed it, and the
  * user's TV is the old-engine class). The live overlay's toggle
  * is the path that lands — real requestFullscreen on the stage
- * viewport first, the v109 fallback chain (embed wrap → iframe →
- * the host's app-level fsFit state + Exit chip) behind it — so
- * this chrome drives the SAME host machinery
+ * viewport first, the host's app-level fsFit state + Exit chip
+ * behind it (the SW v128 two-leg chain) — so this chrome drives
+ * the SAME host machinery
  * (toggleStageFullscreen / stageFsActive); there is no second
  * fullscreen implementation.
  *
- * Placement mirrors the live overlay's fullscreen control: the
- * bottom row hugging the picture's bottom edge, the button at
- * its right end. It takes only the corner the native fullscreen
- * button itself occupies — never the title (top), never "Watch
- * on YouTube" (bottom-left in the cued state), never the
- * channel branding — and the player's own native button is
- * untouched in the embed's parameters and still works wherever
- * it works. The disc behind the glyph (the live overlay's
+ * Placement (SW v128, player fix round defect 1b): the row sits
+ * 48px ABOVE the picture's bottom edge — clear of the embed's
+ * own control bar — with the button at its right end. Until
+ * v128 the row hugged the bottom edge and our disc painted over
+ * the exact corner the embed's own fullscreen glyph occupies,
+ * taking its taps: on TV the two control sets read as fighting,
+ * and the embed's button could never be reached. The disc now
+ * never covers any of the embed's controls — never the title
+ * (top), never "Watch on YouTube" (bottom-left in the cued
+ * state), never the channel branding, never the control bar —
+ * and the player's own native button is untouched in the
+ * embed's parameters and still works wherever it works. The disc behind the glyph (the live overlay's
  * centre-cluster treatment) keeps the option findable over any
  * picture: the user's standing demand is a fullscreen option
  * that WORKS, everywhere, so this one never auto-hides. While
@@ -1172,14 +1177,16 @@ function PlainPlayerFullscreenChrome({
 
 const stylesPlainFs = StyleSheet.create({
   // The live overlay's row geometry (stylesLiveOverlay.row: a
-  // 44px row at the picture's bottom edge, 8px horizontal
-  // padding) with the single control at the right end — the
-  // spot the live overlay's fullscreen control occupies.
+  // 44px row, 8px horizontal padding) with the single control at
+  // the right end — but lifted 48px off the picture's bottom
+  // edge (SW v128, defect 1b) so the disc floats ABOVE the
+  // embed's own control bar instead of painting over its
+  // fullscreen glyph in the bottom-right corner.
   row: {
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 0,
+    bottom: 48,
     height: 44,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1631,9 +1638,33 @@ export function PlaybackHost({
   const [nativeFsKey, setNativeFsKey] = useState<string | null>(null);
   const nativeFs =
     nativeFsKey != null && item != null && item.key === nativeFsKey && mode === 'full';
+  // ORIENTATION (SW v128, player fix round defect 2): the
+  // manifest locks the activity portrait (app.json "orientation"
+  // stays "portrait" — the app is portrait-first), so the
+  // app-level fullscreen above rendered a 16:9 letterbox inside a
+  // portrait screen forever: nothing in the app ever asked for
+  // landscape. The ask now lives HERE, driven by the DERIVED
+  // nativeFs state — not by the toggle — so every path that ends
+  // fullscreen (the toggle, an item change, a close, a dock: all
+  // of them flip this derivation) restores portrait through the
+  // same door, and a stranded sideways lock is impossible by
+  // construction. Runtime lockAsync overrides the manifest value
+  // for the living activity (SDK 58 screen-orientation docs).
+  // Native only: web fullscreen is real browser fullscreen with
+  // its own geometry and never reaches this state.
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    void ScreenOrientation.lockAsync(
+      nativeFs
+        ? ScreenOrientation.OrientationLock.LANDSCAPE
+        : ScreenOrientation.OrientationLock.PORTRAIT_UP,
+    ).catch(() => undefined);
+  }, [nativeFs]);
   // Web app-level fullscreen (SW v109): the same app-level state
-  // on WEB, as the last resort of the toggle's fallback chain
-  // (viewport element → embed wrap/iframe → this state). Some
+  // on WEB, as the second and last leg of the toggle's fallback
+  // chain (viewport element → this state; SW v128 removed the
+  // middle embed wrap/iframe leg — see toggleStageFullscreen).
+  // Some
   // engines reject every requestFullscreen — no transient
   // activation on a synthetic/CDP-dispatched click, old webOS
   // policy quirks — and until v109 such a tap produced literally
@@ -1677,8 +1708,7 @@ export function PlaybackHost({
       type WebEl = { requestFullscreen?: () => Promise<void> };
       const doc = (globalThis as { document?: WebDoc }).document;
       // Exit is state-driven: whatever element the browser put
-      // in the top layer (the viewport, or the embed wrap when
-      // the fallback below engaged), exitFullscreen leaves it.
+      // in the top layer, exitFullscreen leaves it.
       if (doc?.fullscreenElement) {
         void doc.exitFullscreen?.().catch(() => undefined);
         return;
@@ -1691,28 +1721,32 @@ export function PlaybackHost({
       const itemKey = usePlaybackStore.getState().item?.key ?? null;
       const el = stageViewportRef.current as WebEl | null;
       if (el?.requestFullscreen) {
-        // Fallback chain (v107, completed in v109): a rejected
-        // viewport request tries the embed wrap's own fullscreen
-        // (YouTubeEmbed.web's goFullscreen tries its wrap, then
-        // the iframe itself). Until v109 a rejection of BOTH —
-        // an engine that demands transient activation a
-        // synthetic click never supplies, an old webOS policy —
-        // still read as "the button does nothing": the embed's
-        // goFullscreen swallows its own rejection, so the chain
-        // ended in silence (the sweeps' and the catalogue's dead
-        // fullscreen clicks). The chain now ends in the host's
-        // app-level fullscreen state: if no real fullscreen
-        // element has engaged a beat later, the stage takes the
-        // fsFit geometry itself and the Exit chip shows — the
-        // tap ALWAYS produces the fullscreen picture. State for
-        // the REAL paths still follows the fullscreenchange
-        // EVENT (the listener above), never the call.
+        // Fallback chain (SW v128, player fix round defect 1 —
+        // shortened from the v107/v109 three-leg chain): the
+        // viewport request, then the host's app-level state
+        // IMMEDIATELY on rejection. The middle leg the old chain
+        // tried — the embed's own goFullscreen, which fullscreens
+        // the embed WRAP or the BARE IFRAME — is REMOVED: when it
+        // succeeded, the top layer held only the embed while the
+        // overlay and the Exit chip (siblings of the embed inside
+        // the stage, never inside its wrap) could not paint at
+        // all — a live session (embed at controls=0) was left
+        // with no controls and no visible way back, and a plain
+        // player read as "our controls vanished, YouTube's took
+        // over". Which leg a given TV engine landed on was the
+        // reported fluctuation. Now a tap lands in exactly one of
+        // two presentations, both with our chrome in the same
+        // tree as the picture: the real viewport fullscreen
+        // (state follows the fullscreenchange EVENT, the listener
+        // above — never the call), or the app-level fsFit state
+        // with the Exit chip. A rejection is final for that call,
+        // so no grace timer is needed: a slow SUCCESS resolves
+        // instead of rejecting and the event supersedes cleanly;
+        // exit stays state-driven (real fullscreen first, the
+        // app-level state on the next tap — see above), so no
+        // ordering can strand either state.
         void el.requestFullscreen().catch(() => {
-          sessionEmbedRef.current?.goFullscreen?.();
-          setTimeout(() => {
-            const d = (globalThis as { document?: WebDoc }).document;
-            if (!d?.fullscreenElement && itemKey != null) setWebFsKey(itemKey);
-          }, 350);
+          if (itemKey != null) setWebFsKey(itemKey);
         });
         return;
       }
@@ -3201,6 +3235,31 @@ export function PlaybackHost({
     Platform.OS === 'web' && (windowWidth >= 1024 || stageW >= 1024);
   const dockStageW = wideFullFrameMini ? MINI_BOX_WIDTH : stageW;
   const dockStageH = wideFullFrameMini ? MINI_BOX_VIDEO_HEIGHT : stageH;
+  // NATIVE MINI FULL-FRAME (SW v128, player fix round defect
+  // 3a): on native the dock window shows the centre slice of the
+  // frozen stage (the stall-proof constant-stage design), which
+  // reads as a zoomed picture. The player is told the dock state
+  // through its imperative handle and scales the iframe INSIDE
+  // its own WebView wrapper page — the WebView surface, its
+  // layout box and this tree never change (the v83 stall came
+  // from transforming an RN ancestor, a different layer). The
+  // scale maps the frozen stage onto the mini window exactly:
+  // MINI_BOX_WIDTH / stageW (the heights share the ratio, both
+  // boxes are 16:9). Native only — phone-width web keeps the
+  // centre slice by the research ruling (both web alternatives
+  // are device-disproven there), and wide web already resizes
+  // the stage itself. One call site, one handle method: if the
+  // user's phone shows any stall from the in-page scale, this
+  // effect is the single step to revert. (Placed after the
+  // stage derivations it reads; unconditional, like the
+  // coverage effect below.)
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    if (item?.kind !== 'youtube') return;
+    const docked = mode === 'mini';
+    const scale = docked && stageW > 0 ? MINI_BOX_WIDTH / stageW : 1;
+    ytRef.current?.setDocked(docked, scale);
+  }, [mode, item?.kind, item?.key, stageW]);
   // A rescue player on the Watch screen has taken this item over.
   // Suppression no longer unmounts (seamless-player fix): the
   // instance stays mounted — parked and paused by the suppression

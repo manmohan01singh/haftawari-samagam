@@ -237,10 +237,24 @@ check(
     hostSrc.includes('isFullscreen={stageFsActive}'),
   true,
 );
+// SW v128 (player fix round, defect 1) supersedes the v107
+// expectation below: the toggle's fallback is no longer the
+// embed's own fullscreen — that leg could strand the viewer in
+// a bare-iframe top layer where no app chrome (including the
+// Exit chip) can paint. The chain is now viewport → the host's
+// app-level state, and the embed leg must be UNREACHABLE from
+// the stage toggle (it survives only behind the player bridge
+// for the session surface's own caller, outside the toggle).
+const toggleStart = hostSrc.indexOf('const toggleStageFullscreen');
+const toggleBody =
+  toggleStart >= 0
+    ? hostSrc.slice(toggleStart, hostSrc.indexOf('}, [webFsKey])', toggleStart))
+    : '';
 check(
-  'SW v107: a rejected requestFullscreen falls back to the embed fullscreen',
-  hostSrc.includes('requestFullscreen().catch(() => {') &&
-    hostSrc.includes('sessionEmbedRef.current?.goFullscreen?.()'),
+  'SW v128: a rejected requestFullscreen falls back to the app-level state, never the embed',
+  toggleBody.includes('requestFullscreen().catch(() => {') &&
+    toggleBody.includes('setWebFsKey(itemKey)') &&
+    !toggleBody.includes('sessionEmbedRef.current?.goFullscreen'),
   true,
 );
 check(

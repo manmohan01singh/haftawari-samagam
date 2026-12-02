@@ -24,6 +24,13 @@ export interface YouTubePlayerHandle {
    *  player unmounts, the persistent host seeks its fresh player
    *  to this position instead of restarting the recording. */
   getCurrentTime: () => number | null;
+  /** Mini-dock presentation (SW v128, defect 3a): a deliberate
+   *  no-op on web — the host only calls it on native. Web dock
+   *  geometry is layout-driven: wide web resizes the stage to
+   *  the mini box (full frame), phone-width web keeps the
+   *  centre slice by the research ruling. Present only so the
+   *  shared handle type matches the native player's. */
+  setDocked: (docked: boolean, scale: number) => void;
 }
 
 interface YouTubePlayerProps {
@@ -148,6 +155,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
         }
       },
       getCurrentTime: () => currentTimeRef.current,
+      // SW v128: no-op by design (see the interface note).
+      setDocked: () => undefined,
     }));
 
     // A new video (or a recovery remount) resets the command queue

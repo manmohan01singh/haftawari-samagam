@@ -20,6 +20,53 @@ export interface YouTubePlayerHandle {
    * web-only path.)
    */
   getCurrentTime: () => number | null;
+  /**
+   * Mini-dock presentation (SW v128, defect 3a): the host calls
+   * this on dock/expand with the scale that maps the frozen
+   * stage onto the mini window. Native shrinks the iframe
+   * INSIDE the wrapper page (see miniDockScaleScript below);
+   * the web player implements it as a no-op — web dock geometry
+   * is layout-driven (wide web resizes the stage, phone-width
+   * web keeps the centre slice by the research ruling).
+   */
+  setDocked: (docked: boolean, scale: number) => void;
+}
+
+/**
+ * SW v128 (player fix round, defect 3a) — the native mini dock's
+ * full-frame presentation, isolated for one-step revert.
+ *
+ * The host keeps the stage (and therefore this WebView's
+ * surface) at its frozen full size in every mode and clips a
+ * 200×112.5 centre window for the dock — stall-proof, but the
+ * window shows only the centre slice of the frame, which reads
+ * as a zoomed picture. This script scales the iframe INSIDE the
+ * wrapper page (transform on the page's own element, in the
+ * page's own compositor) so the whole 16:9 frame shrinks into
+ * the window. It is a different layer from the v83 attempt,
+ * which transformed an RN ANCESTOR of the WebView and forced
+ * the native surface to re-raster (the dock stall): here the
+ * WebView surface, its layout box and the RN tree never change,
+ * and the embed is never reloaded, remounted or re-sourced.
+ * Idempotent; re-applied after any WebView reload from the
+ * component's dock-state ref.
+ *
+ * REVERT: set MINI_DOCK_SCALE_INJECTION_ENABLED to false (the
+ * reset branch runs everywhere and the dock returns to the
+ * centre slice) if the user's phone shows any stall from it.
+ */
+const MINI_DOCK_SCALE_INJECTION_ENABLED = true;
+
+function miniDockScaleScript(docked: boolean, scale: number): string {
+  if (MINI_DOCK_SCALE_INJECTION_ENABLED && docked && scale > 0 && scale < 1) {
+    const s = Math.round(scale * 10000) / 10000;
+    return (
+      "(function(){var f=document.querySelector('iframe');if(f){" +
+      "f.style.transformOrigin='center center';" +
+      `f.style.transform='scale(${s})';}})();true;`
+    );
+  }
+  return "(function(){var f=document.querySelector('iframe');if(f){f.style.transform='';}})();true;";
 }
 
 interface YouTubePlayerProps {
@@ -112,6 +159,21 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       currentTimeRef.current = null;
     }, [youtubeVideoId]);
 
+    // Mini-dock presentation state (SW v128, defect 3a): the
+    // last dock state the host asked for. Kept in a ref so a
+    // WebView reload (which rebuilds the wrapper page and wipes
+    // the transform) can be healed by re-applying it in
+    // onLoadEnd, and so setDocked never re-renders the player.
+    const dockStateRef = useRef<{ docked: boolean; scale: number }>({
+      docked: false,
+      scale: 1,
+    });
+    const applyDockPresentation = () => {
+      webViewRef.current?.injectJavaScript(
+        miniDockScaleScript(dockStateRef.current.docked, dockStateRef.current.scale),
+      );
+    };
+
     useImperativeHandle(ref, () => ({
       play: () => postCommand('playVideo'),
       pause: () => postCommand('pauseVideo'),
@@ -125,6 +187,10 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
         }
       },
       getCurrentTime: () => currentTimeRef.current,
+      setDocked: (docked: boolean, scale: number) => {
+        dockStateRef.current = { docked, scale };
+        applyDockPresentation();
+      },
     }));
 
     // The return half of the bridge: the wrapper page forwards
@@ -201,6 +267,10 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           onLoadEnd={() => {
             setLoaded(true);
             callbacks.current.onReady?.();
+            // SW v128: a (re)load rebuilt the wrapper page — if
+            // the host currently wants the dock presentation,
+            // re-apply it (the stored dock state is the truth).
+            applyDockPresentation();
           }}
           onMessage={onMessage}
           style={styles.webview}
