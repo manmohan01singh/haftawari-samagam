@@ -19,6 +19,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setItemWithQuotaRescue } from './quotaPrune';
 
+import {
+  fetchCatalogueMetasByIds,
+  isCatalogueEntryUsable,
+  type CatalogueMetaEntry,
+} from './catalogueDb';
 import { parseIso8601Duration } from './format';
 import {
   getYouTubeApiKeys,
@@ -619,6 +624,41 @@ export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: n
 }
 
 /**
+ * DB-FIRST METADATA (SW v127, Phase 2 held piece): ask the
+ * server catalogue mirror (lib/catalogueDb) for these ids
+ * before any YouTube API call is spent. The mirror is refreshed
+ * server-side on a fixed cadence, so an id it can answer costs
+ * ZERO shared API quota no matter how many users ask. Returns
+ * null when the mirror has no usable answer at all (tables
+ * absent/empty, query failed — the sync is not live yet), in
+ * which case the caller runs the API path for every id, exactly
+ * as before this leg existed. Ids the mirror holds but judges
+ * stale (isCatalogueEntryUsable) are likewise left to the API.
+ * Served copies pass through the funnel first (seeded at the
+ * row's TRUE fetch age), so the figure a caller receives is the
+ * funnel's one freshness base, never a divergent DB snapshot.
+ */
+async function fetchCatalogueMetasForFunnel(
+  youtubeVideoIds: string[],
+): Promise<Map<string, YouTubeVideoMetadata> | null> {
+  let entries: Map<string, CatalogueMetaEntry> | null;
+  try {
+    entries = await fetchCatalogueMetasByIds(youtubeVideoIds);
+  } catch {
+    return null;
+  }
+  if (!entries) return null;
+  const now = Date.now();
+  const out = new Map<string, YouTubeVideoMetadata>();
+  for (const [id, entry] of entries) {
+    if (!isCatalogueEntryUsable(entry, now)) continue;
+    noteVideosMetadataAt([entry.meta], entry.fetchedAtMs);
+    out.set(id, peekCachedMetadata(id)?.meta ?? entry.meta);
+  }
+  return out;
+}
+
+/**
  * Fetch metadata for one video. Returns null when the API reports no such
  * video (invalid / private / deleted) — callers must treat that as a
  * validation failure, not substitute placeholder data.
@@ -631,6 +671,12 @@ export async function fetchVideoMetadata(
   if (!options?.bypassCache) {
     const cached = freshCachedMetadata(youtubeVideoId);
     if (cached) return cached;
+    // SW v127: DB-first (see fetchCatalogueMetasForFunnel). A
+    // bypassCache caller demands a real API answer and skips
+    // this leg along with the funnel read.
+    const dbMetas = await fetchCatalogueMetasForFunnel([youtubeVideoId]);
+    const dbMeta = dbMetas?.get(youtubeVideoId);
+    if (dbMeta) return dbMeta;
   }
   const data = await apiGet<VideosListResponse>(
     `videos?part=${VIDEO_PARTS}&id=${encodeURIComponent(youtubeVideoId)}`,
@@ -663,9 +709,22 @@ export async function fetchVideosMetadata(
     if (cached) byId.set(id, cached);
     else toFetch.push(id);
   }
+  // SW v127: DB-first — ids the server catalogue mirror can
+  // answer never reach the YouTube API; ids it cannot (absent,
+  // stale, or the mirror not live yet) fall through to the API
+  // chunks below, exactly as before. bypassCache skips the DB
+  // leg too (see fetchVideoMetadata).
+  let apiIds = toFetch;
+  if (!options?.bypassCache && toFetch.length > 0) {
+    const dbMetas = await fetchCatalogueMetasForFunnel(toFetch);
+    if (dbMetas && dbMetas.size > 0) {
+      for (const [id, meta] of dbMetas) byId.set(id, meta);
+      apiIds = toFetch.filter((id) => !dbMetas.has(id));
+    }
+  }
   const fetched: YouTubeVideoMetadata[] = [];
-  for (let i = 0; i < toFetch.length; i += 50) {
-    const chunk = toFetch.slice(i, i + 50);
+  for (let i = 0; i < apiIds.length; i += 50) {
+    const chunk = apiIds.slice(i, i + 50);
     const data = await apiGet<VideosListResponse>(
       `videos?part=${VIDEO_PARTS}&id=${chunk.map(encodeURIComponent).join(',')}`,
       fetchImpl,

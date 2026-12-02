@@ -33,6 +33,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { isYouTubeConfigured } from '../../lib/youtube';
+import { fetchCatalogueChannelTitles } from '../../lib/catalogueDb';
 import { enforceCacheCaps } from '../../lib/quotaPrune';
 import {
   noteYouTubeKeyQuotaDead,
@@ -966,6 +967,18 @@ export async function fetchChannelTitlesFor(channelId: string, signal?: AbortSig
   const cacheKey = channelId === OFFICIAL_CHANNEL.id ? TITLES_CACHE_KEY : `${TITLES_CACHE_KEY}:${channelId}`;
   const cached = await readCache<string[]>(cacheKey, TITLES_CACHE_TTL_MS);
   if (cached) return cached;
+
+  // SW v127: DB-first — when the server catalogue mirror holds
+  // this channel, its recent titles serve suggestions and the
+  // typo-correction vocabulary at zero API cost (same 24h cache,
+  // same #shorts exclusion). The mirror cannot answer → the
+  // playlistItems fetch below runs, unchanged.
+  const dbTitles = await fetchCatalogueChannelTitles(channelId, 50).catch(() => null);
+  if (dbTitles && dbTitles.length > 0) {
+    const titles = dbTitles.filter((title) => !title.toLowerCase().includes('#shorts'));
+    await writeCache(cacheKey, titles);
+    return titles;
+  }
 
   const playlistId = uploadsPlaylistId(channelId);
   const data = await apiGet<PlaylistItemsResponse>(

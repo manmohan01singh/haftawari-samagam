@@ -14,6 +14,13 @@
  *      When the query names a channel, that channel's recent videos
  *      are merged in under its card, like YouTube does.
  *
+ *   0. DB catalogue (SW v127, Phase 2) — when the server-side
+ *      catalogue mirror covers a channel, that channel's leg is
+ *      the mirror search (dbSearch.ts) and neither the global
+ *      search.list leg nor its uploads scan runs for it. A mirror
+ *      that cannot serve (not live yet) leaves legs 1–3 exactly
+ *      as they were.
+ *
  * Ranking contract (see docs/SEARCH.md):
  *   exact/phrase local  >  acronym local  >  fuzzy local  >  YouTube leg,
  *   within a tier by score, then newest first. A video present in BOTH
@@ -34,6 +41,7 @@ import {
   searchUploadsFallbackFor,
   searchYouTubeGlobalFiltered,
 } from './youtubeSearch';
+import { fetchCatalogueRecentResultsDb, searchCatalogueDb } from './dbSearch';
 import { YouTubeApiError, type YouTubeErrorClass } from './youtubeError';
 import type { SearchOptions, SearchResults, VideoResult } from './types';
 
@@ -229,25 +237,39 @@ async function runLegs(query: string, options: SearchOptions): Promise<LegsOutco
   // a failed search and must not light the degraded banner).
   const targets = channels;
   let firstError: YouTubeErrorClass | null = null;
+  // DB-catalogue leg (SW v127, Phase 2): when the server mirror
+  // covers a target channel, that channel is searched in the
+  // database (dbSearch) and NO YouTube leg runs for it — and the
+  // global search.list leg is skipped whenever the mirror covers
+  // ANY target, because its recall over covered channels is the
+  // mirror's job now and its 100/day bucket is the scarcest quota
+  // the app has. Uncovered targets keep their uploads-scan legs
+  // below, byte-for-byte. A null DB outcome (mirror absent,
+  // empty, or erroring — the sync is not live yet) leaves every
+  // leg exactly as it was before this leg existed.
+  const dbOutcome = await searchCatalogueDb(query, targets, options.signal).catch(() => null);
+  const dbCovered = dbOutcome?.coveredChannelIds ?? new Set<string>();
+  const scanTargets = targets.filter((t) => !dbCovered.has(t.id));
   // PRIMARY leg (user's instruction, 28 Nov 2026): one real YouTube
   // search, filtered to the app's channels — YouTube's index finds
   // videos of ANY age on those channels. The per-channel uploads
   // scans run alongside as the recall supplement and as the
   // degradation path when the search.list bucket is exhausted.
   let globalError: YouTubeErrorClass | null = null;
-  const globalPromise = options.skipGlobalLeg
-    ? Promise.resolve([] as VideoResult[])
-    : searchYouTubeGlobalFiltered(
-    query,
-    targets.map((t) => t.id),
-    options.signal,
-  ).catch((error) => {
-    if (error instanceof Error && error.name === 'AbortError') throw error;
-    if (error instanceof YouTubeApiError) globalError = error.errorClass;
-    return [] as VideoResult[];
-  });
+  const globalPromise =
+    options.skipGlobalLeg || dbOutcome
+      ? Promise.resolve([] as VideoResult[])
+      : searchYouTubeGlobalFiltered(
+          query,
+          targets.map((t) => t.id),
+          options.signal,
+        ).catch((error) => {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          if (error instanceof YouTubeApiError) globalError = error.errorClass;
+          return [] as VideoResult[];
+        });
   const legs = await Promise.all(
-    targets.map(async (identity) => {
+    scanTargets.map(async (identity) => {
       try {
         const channelTerms = new Set<string>(
           [identity.title, ...(identity.aliases ?? [])]
@@ -271,6 +293,7 @@ async function runLegs(query: string, options: SearchOptions): Promise<LegsOutco
   );
   const globalResults = await globalPromise;
   let youtubeVideos = [
+    ...(dbOutcome?.results ?? []),
     ...globalResults,
     ...legs.flatMap((leg) =>
     leg.results.map((r) => {
@@ -290,7 +313,15 @@ async function runLegs(query: string, options: SearchOptions): Promise<LegsOutco
   if (bestMatch) {
     try {
       const identity = targets.find((t) => t.id === bestMatch.channelId);
-      const recent = (await fetchChannelRecentResults(bestMatch.channelId, 10, options.signal)).map(
+      // SW v127: a mirror-covered channel's recents come from the
+      // DB; the API version is the fallback when the mirror
+      // cannot answer (and the only route for uncovered ones).
+      const dbRecent = dbCovered.has(bestMatch.channelId)
+        ? await fetchCatalogueRecentResultsDb(bestMatch.channelId, 10).catch(() => null)
+        : null;
+      const recentRaw =
+        dbRecent ?? (await fetchChannelRecentResults(bestMatch.channelId, 10, options.signal));
+      const recent = recentRaw.map(
         (r) => ({
           ...r,
           score: 0.99,
@@ -304,7 +335,9 @@ async function runLegs(query: string, options: SearchOptions): Promise<LegsOutco
       // Best-effort garnish; the card and the query matches stand.
     }
   }
-  const scansFailed = targets.length > 0 && legs.every((leg) => !leg.ok);
+  // Only the legs that RAN can fail: mirror-covered channels ran
+  // no scan, so they are not part of this verdict (SW v127).
+  const scansFailed = scanTargets.length > 0 && legs.every((leg) => !leg.ok);
   // Skipped only when NOTHING remote worked. When the YouTube leg
   // failed but the scans carried the page, the outcome is the
   // degraded fallback mode (the screen notes it) — not an error.

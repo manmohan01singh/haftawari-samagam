@@ -18,6 +18,11 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import {
+  CATALOGUE_UPLOADS_FRESH_MS,
+  fetchCatalogueLiveEntries,
+  fetchCatalogueUploadsPage,
+} from '../../lib/catalogueDb';
 import { enforceCacheCaps } from '../../lib/quotaPrune';
 import {
   ensureMetadataFresh,
@@ -234,10 +239,68 @@ function servePageWithFreshestCounts(page: UploadsPage): UploadsPage {
   return videos === page.videos ? page : { ...page, videos };
 }
 
+/**
+ * DB-first uploads page (SW v127, Phase 2 held piece): when the
+ * server catalogue mirror holds this channel and its page-1 rows
+ * are within one catalogue cycle, pages are cut from the mirror
+ * (lib/catalogueDb) at ZERO YouTube API cost. The mirror has no
+ * continuation tokens, so its pages ride a synthetic
+ * `dbp:<offset>` token through the existing paging contract.
+ *
+ * Returns null when the caller must run the SWR/API path below:
+ * a non-uploads playlist id, a real YouTube token (the API path
+ * owns it), a first page the mirror cannot answer (tables
+ * absent/empty, query failed, or the channel's mirror rows are
+ * stale — the sync is not alive for it). A DB continuation that
+ * fails mid-paging instead returns an honest end-of-pages: its
+ * token means nothing to the API path, and silently restarting
+ * the channel from page 1 under an API token would duplicate
+ * items the pager already emitted.
+ */
+const DB_PAGE_TOKEN_PREFIX = 'dbp:';
+const UPLOADS_PAGE_SIZE = 25;
+
+async function tryCatalogueUploadsPage(
+  uploadsPlaylistId: string,
+  pageToken?: string,
+): Promise<UploadsPage | null> {
+  if (!uploadsPlaylistId.startsWith('UU')) return null;
+  const channelId = `UC${uploadsPlaylistId.slice(2)}`;
+  let offset: number;
+  if (pageToken === undefined) {
+    offset = 0;
+  } else if (pageToken.startsWith(DB_PAGE_TOKEN_PREFIX)) {
+    const parsed = Number.parseInt(pageToken.slice(DB_PAGE_TOKEN_PREFIX.length), 10);
+    if (!Number.isFinite(parsed) || parsed < 0) return { videos: [], nextPageToken: null };
+    offset = parsed;
+  } else {
+    return null;
+  }
+  const page = await fetchCatalogueUploadsPage(channelId, offset, UPLOADS_PAGE_SIZE).catch(
+    () => null,
+  );
+  if (!page || page.entries.length === 0) {
+    return offset > 0 ? { videos: [], nextPageToken: null } : null;
+  }
+  if (offset === 0 && Date.now() - page.newestFetchedAtMs > CATALOGUE_UPLOADS_FRESH_MS) {
+    return null; // mirror holds the channel but is not being refreshed — today's path serves
+  }
+  for (const entry of page.entries) noteVideosMetadataAt([entry.meta], entry.fetchedAtMs);
+  return {
+    videos: overlayFreshestMetadata(page.entries.map((e) => e.meta)),
+    nextPageToken: page.hasMore ? `${DB_PAGE_TOKEN_PREFIX}${offset + UPLOADS_PAGE_SIZE}` : null,
+  };
+}
+
 export async function getUploadsPageCached(
   uploadsPlaylistId: string,
   pageToken?: string,
 ): Promise<UploadsPage> {
+  // SW v127: the mirror answers first when it can (see
+  // tryCatalogueUploadsPage); everything below is today's path,
+  // unchanged, and runs whenever the mirror cannot.
+  const dbPage = await tryCatalogueUploadsPage(uploadsPlaylistId, pageToken);
+  if (dbPage) return dbPage;
   const key = `${PREFIX}page:${uploadsPlaylistId}:${pageToken ?? 'first'}`;
   const entry = await readCacheEntry<UploadsPage>(key);
   if (entry && entry.ageMs <= UPLOADS_TTL_MS) return servePageWithFreshestCounts(entry.value);
@@ -311,6 +374,27 @@ export async function getTopicSearchPageCached(
  * tight loop; Subscriptions staggers it across channels.
  */
 /**
+ * Live discovery, DB-first (SW v127, Phase 2 held piece): when
+ * the server catalogue mirror is authoritative for this channel
+ * (its newest row is within one live-sweep cycle — see
+ * fetchCatalogueLiveEntries), its live/upcoming rows ARE the
+ * discovery answer, including the authoritative empty answer —
+ * at zero search.list cost. When the mirror cannot speak for
+ * the channel (absent, empty, stale, erroring), today's direct
+ * discovery (fetchChannelLiveAndUpcoming: search.list legs +
+ * uploads leg) runs wholesale, unchanged, and its failures
+ * propagate exactly as before.
+ */
+async function fetchLiveDiscovery(channelId: string): Promise<YouTubeVideoMetadata[]> {
+  const dbEntries = await fetchCatalogueLiveEntries(channelId).catch(() => null);
+  if (dbEntries) {
+    for (const entry of dbEntries) noteVideosMetadataAt([entry.meta], entry.fetchedAtMs);
+    return overlayFreshestMetadata(dbEntries.map((e) => e.meta));
+  }
+  return fetchChannelLiveAndUpcoming(channelId);
+}
+
+/**
  * Forced live recheck (manual pull-to-refresh): skips the 10-minute
  * read cache so a pull really re-asks YouTube what is live NOW,
  * then writes the fresh answer back for everyone else.
@@ -324,7 +408,7 @@ export async function getLiveFresh(channelId: string): Promise<YouTubeVideoMetad
   // on their own TTL and are never read again.
   const key = `${PREFIX}live:v2:${channelId}`;
   return dedupe(key, async () => {
-    const items = await fetchChannelLiveAndUpcoming(channelId);
+    const items = await fetchLiveDiscovery(channelId);
     await writeCache(key, items);
     return items;
   });
@@ -390,7 +474,7 @@ function revalidateLive(channelId: string, previous: YouTubeVideoMetadata[]): vo
     try {
       const key = `${PREFIX}live:v2:${channelId}`;
       const items = await dedupe(key, async () => {
-        const fresh = await fetchChannelLiveAndUpcoming(channelId);
+        const fresh = await fetchLiveDiscovery(channelId);
         await writeCache(key, fresh);
         return fresh;
       });
@@ -453,7 +537,7 @@ export async function getLiveCached(channelId: string): Promise<YouTubeVideoMeta
     // showed as not-live for 10 minutes after one transient failure.
     // Failures now propagate: callers fall back to their error/empty
     // handling and the next call retries for real.
-    const items = await fetchChannelLiveAndUpcoming(channelId);
+    const items = await fetchLiveDiscovery(channelId);
     await writeCache(key, items);
     return items;
   });

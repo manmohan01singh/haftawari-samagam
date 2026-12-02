@@ -100,8 +100,31 @@ let ytModule = null;
 let quotaPruneModule = null;
 let localHistoryModule = null;
 let historyJournalModule = null;
+
+// SW v127: lib/youtube.ts (and channelCache / youtubeSearch) now
+// import lib/catalogueDb for the DB-first catalogue leg. This
+// harness predates it: stub the module with its "mirror cannot
+// answer" shape (every helper returns null), which is exactly
+// the behaviour these flows were verified against.
+const catalogueDbStub = {
+  CATALOGUE_META_MAX_AGE_MS: 6 * 60 * 60 * 1000,
+  CATALOGUE_LIVE_META_MAX_AGE_MS: 30 * 60 * 1000,
+  CATALOGUE_LIVE_AUTHORITY_MS: 20 * 60 * 1000,
+  CATALOGUE_UPLOADS_FRESH_MS: 6 * 60 * 60 * 1000,
+  catalogueReady: async () => false,
+  fetchCatalogueChannels: async () => null,
+  fetchCatalogueMetasByIds: async () => null,
+  fetchCatalogueUploadsPage: async () => null,
+  fetchCatalogueLiveEntries: async () => null,
+  queryCatalogueTitleMatches: async () => null,
+  fetchCatalogueChannelRecents: async () => null,
+  fetchCatalogueChannelTitles: async () => null,
+  catalogueChannelTitle: async () => '',
+  isCatalogueEntryUsable: () => false,
+};
 const origLoad = Module._load;
 Module._load = function (request, ...rest) {
+  if (/(^|\/)catalogueDb$/.test(request)) return catalogueDbStub;
   if (request === 'react-native') return rnStub;
   if (request === '@react-native-async-storage/async-storage') return asyncStorageStub;
   if (request === 'zustand') return zustandModule;
