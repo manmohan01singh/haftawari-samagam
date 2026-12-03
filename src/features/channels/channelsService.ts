@@ -20,6 +20,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { AppState } from 'react-native';
 
 import { supabase } from '../../lib/supabase';
 import { fetchChannelByHandle } from '../../lib/youtube';
@@ -201,17 +202,109 @@ async function withResolvedAvatars(channels: AppChannel[]): Promise<AppChannel[]
   }
 }
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
+/**
+ * SW v136 (APK↔PWA parity fix): the panel list used to be a
+ * MOUNT-LIFETIME snapshot — the module TTL was 5 minutes, but
+ * useActiveChannels only ever called fetchActiveChannels from
+ * its mount effect, and nothing revalidated on focus or on
+ * foreground return. The PWA masked this completely: its
+ * document reloads on every service-worker ship, tab discard
+ * and browser restart, so a fresh mount (and therefore a fresh
+ * table read) happens constantly, and an admin's channel add
+ * showed up "immediately". The native app's process — and its
+ * always-mounted tab screens — stay alive for days, so the
+ * snapshot effectively never refreshed and the same add was
+ * invisible in the APK until a force-stop. Proven live
+ * 2026-12-03: a test channel inserted through the admin path
+ * was in the anon read-back instantly and in a fresh PWA load's
+ * Subscriptions rail instantly, while an already-open PWA kept
+ * showing a DELETED channel through SPA navigation until a
+ * reload. The fix below gives the resident app the PWA's
+ * effective freshness: a shorter TTL, publish/subscribe so
+ * mounted screens update in place, and revalidation on screen
+ * focus + AppState foreground with a 30 s floor. The channels
+ * table read is a few rows from Supabase — no YouTube quota is
+ * involved on any of these paths.
+ */
+const CACHE_TTL_MS = 60 * 1000;
+const REVALIDATE_FLOOR_MS = 30 * 1000;
 let cached: { fetchedAt: number; channels: AppChannel[] } | null = null;
 let inflight: Promise<AppChannel[]> | null = null;
 
-/** Drop the module cache (the admin panel calls this after a mutation). */
+/** Change publication: mounted useActiveChannels hooks update
+ *  in place when a (re)fetch lands a DIFFERENT panel — the
+ *  signature covers membership, titles, avatars and order, so
+ *  an unchanged revalidation costs no re-render anywhere. */
+const channelListeners = new Set<(channels: AppChannel[]) => void>();
+let lastPublishedSignature: string | null = null;
+
+function panelSignature(channels: AppChannel[]): string {
+  return channels
+    .map((c) => `${c.youtubeChannelId}:${c.title}:${c.avatarUrl ?? ''}:${c.sortOrder}`)
+    .join('|');
+}
+
+function publishChannels(channels: AppChannel[]): void {
+  const signature = panelSignature(channels);
+  if (signature === lastPublishedSignature) return;
+  lastPublishedSignature = signature;
+  for (const listener of [...channelListeners]) {
+    try {
+      listener(channels);
+    } catch {
+      // A broken subscriber must not break the fetch path.
+    }
+  }
+}
+
+export function subscribeToActiveChannels(
+  listener: (channels: AppChannel[]) => void,
+): () => void {
+  channelListeners.add(listener);
+  return () => {
+    channelListeners.delete(listener);
+  };
+}
+
+/** Drop the module cache (the admin panel calls this after a
+ *  mutation) and immediately re-read the panel so every mounted
+ *  screen — including the admin's own — converges on the new
+ *  truth without waiting for the next focus/foreground pass. */
 export function invalidateChannelsCache(): void {
   cached = null;
+  void fetchActiveChannels().catch(() => undefined);
+}
+
+/**
+ * Re-read the panel when the cached copy is older than the
+ * floor; a no-op inside the floor so focus flapping can never
+ * storm the table. Called on Home/Subscriptions focus and on
+ * AppState foreground (wired lazily below). Publication happens
+ * inside fetchActiveChannels when the panel actually changed.
+ */
+export async function revalidateActiveChannels(): Promise<void> {
+  if (cached && Date.now() - cached.fetchedAt < REVALIDATE_FLOOR_MS) return;
+  cached = null;
+  await fetchActiveChannels().catch(() => undefined);
+}
+
+let foregroundWired = false;
+function wireForegroundRevalidation(): void {
+  if (foregroundWired) return;
+  foregroundWired = true;
+  try {
+    AppState.addEventListener('change', (state) => {
+      if (state === 'active') void revalidateActiveChannels();
+    });
+  } catch {
+    // No AppState host (tests, SSR): the focus triggers in the
+    // rail screens still drive revalidation.
+  }
 }
 
 /** Active panel channels: built-in registry ∪ admin DB rows. */
 export async function fetchActiveChannels(): Promise<AppChannel[]> {
+  wireForegroundRevalidation();
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) return cached.channels;
   if (!inflight) {
     inflight = (async () => {
@@ -242,6 +335,7 @@ export async function fetchActiveChannels(): Promise<AppChannel[]> {
       .then(async (channels) => {
         const filled = await withResolvedAvatars(channels);
         cached = { fetchedAt: Date.now(), channels: filled };
+        publishChannels(filled);
         return filled;
       })
       .finally(() => {
@@ -281,8 +375,16 @@ export function useActiveChannels(): { channels: AppChannel[]; loading: boolean 
         setLoading(false);
       }
     });
+    // SW v136: stay live for the life of the mount — when a
+    // focus/foreground/admin revalidation publishes a changed
+    // panel, this screen updates in place instead of holding
+    // its mount-time snapshot until a process restart.
+    const unsubscribe = subscribeToActiveChannels((next) => {
+      if (active) setChannels(next);
+    });
     return () => {
       active = false;
+      unsubscribe();
     };
   }, []);
   return { channels, loading };

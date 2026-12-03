@@ -27,7 +27,11 @@ import {
   isAdminPresenter,
   type PresenterProfile,
 } from '../../features/channel/presenter';
-import { uploadsPlaylistIdFor, useActiveChannels } from '../../features/channels/channelsService';
+import {
+  revalidateActiveChannels,
+  uploadsPlaylistIdFor,
+  useActiveChannels,
+} from '../../features/channels/channelsService';
 import { useChannelAvatars } from '../../features/channels/useChannelAvatars';
 import {
   HOME_CHIPS,
@@ -1062,6 +1066,10 @@ export function HomeScreen({ navigation }: Props) {
       void sessionsCheckRef.current?.();
       void refreshLiveCounts();
       void refreshLive(false).then(() => refreshLiveCounts());
+      // SW v136: the channel panel revalidates on focus too —
+      // an admin's channel add/remove must land here without an
+      // app restart (the APK↔PWA parity fix; see channelsService).
+      void revalidateActiveChannels();
     }, [refreshLiveCounts, refreshLive]),
   );
 

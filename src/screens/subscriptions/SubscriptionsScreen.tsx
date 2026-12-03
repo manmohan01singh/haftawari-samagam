@@ -24,6 +24,7 @@ import {
   getChannelInfoCached,
   getLiveCached,
   getUploadsCached,
+  revalidateActiveChannels,
   subscribeToLiveUpdates,
   uploadsPlaylistIdFor,
   useActiveChannels,
@@ -176,6 +177,10 @@ export function SubscriptionsScreen({ navigation }: Props) {
   // already recorded).
   useFocusEffect(
     useCallback(() => {
+      // SW v136: revalidate the channel panel itself on focus —
+      // an admin's channel add/remove lands in the rail without
+      // an app restart (the APK↔PWA parity fix; see channelsService).
+      void revalidateActiveChannels();
       if (channels.length === 0) return;
       let active = true;
       void readFollowedChannelIds(channels.map((c) => c.youtubeChannelId)).then((ids) => {

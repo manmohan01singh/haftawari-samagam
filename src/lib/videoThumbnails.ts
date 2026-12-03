@@ -53,21 +53,38 @@ export const VIDEO_LIST_COLUMNS =
   'id,youtube_video_id,source,title,category_id,duration_seconds,channel_id,channel_title,publish_state,is_featured,published_at,created_by,created_at,updated_at' as const;
 
 /** id → thumbnail_url. A cached `null` is a KNOWN answer (the
- *  video has no custom thumbnail / the row is not readable) —
- *  just as final as a URL, and never re-fetched this session. */
+ *  video has no custom thumbnail / the row is not readable).
+ *
+ *  SW v136 (APK↔PWA parity fix): the cache used to hold every
+ *  answer for the LIFE OF THE PROCESS — fine on the PWA, whose
+ *  document reloads constantly, but in the resident APK an
+ *  admin's thumbnail change (he sets a fresh custom thumbnail
+ *  for the morning and evening samagams most days) never
+ *  arrived until a force-stop. Entries now carry their fetch
+ *  time and go stale after THUMBNAIL_REVALIDATE_MS: a stale
+ *  entry is still SERVED instantly (the egress discipline is
+ *  untouched — no list ever waits on thumbnail bytes), and one
+ *  deduped background re-read per stale id refreshes it for the
+ *  next list. The re-read is the same narrow `id, thumbnail_url`
+ *  query, at most once per id per revalidate window per device. */
 const thumbnailCache = new Map<string, string | null>();
+const thumbnailFetchedAt = new Map<string, number>();
+export const THUMBNAIL_REVALIDATE_MS = 10 * 60 * 1000;
+const thumbnailRevalidating = new Set<string>();
 
 /** Keep this client's view of a video's thumbnail current after
  *  a local mutation (the admin thumbnail editor), so other
  *  surfaces never re-fetch what this device just wrote. */
 export function primeVideoThumbnail(id: string, thumbnailUrl: string | null): void {
   thumbnailCache.set(id, thumbnailUrl);
+  thumbnailFetchedAt.set(id, Date.now());
 }
 
 /** Forget a cached thumbnail (video deleted, or its thumbnail
  *  cleared elsewhere) so the next list re-reads the truth. */
 export function dropVideoThumbnail(id: string): void {
   thumbnailCache.delete(id);
+  thumbnailFetchedAt.delete(id);
 }
 
 /**
@@ -78,31 +95,67 @@ export function dropVideoThumbnail(id: string): void {
  * right now" (fetch failed); callers render their fallback for
  * it and a later call retries.
  */
+async function queryThumbnails(ids: string[]): Promise<void> {
+  const supabase = requireSupabase();
+  const { data, error } = await supabase
+    .from('videos')
+    .select('id, thumbnail_url')
+    .in('id', ids);
+  if (error || !data) return;
+  const found = new Set<string>();
+  for (const row of data as { id: string; thumbnail_url: string | null }[]) {
+    thumbnailCache.set(row.id, row.thumbnail_url ?? null);
+    thumbnailFetchedAt.set(row.id, Date.now());
+    found.add(row.id);
+  }
+  // Ids the query did not return are deleted or unreadable
+  // under this role — record the known-absent answer so a
+  // list full of them does not re-query on every refresh.
+  for (const id of ids) {
+    if (!found.has(id)) {
+      thumbnailCache.set(id, null);
+      thumbnailFetchedAt.set(id, Date.now());
+    }
+  }
+}
+
+/** SW v136: background re-read for entries past the revalidate
+ *  window — deduped per id, never awaited by a list render. */
+function revalidateThumbnails(stale: string[]): void {
+  const due = stale.filter((id) => !thumbnailRevalidating.has(id));
+  if (due.length === 0) return;
+  for (const id of due) thumbnailRevalidating.add(id);
+  void (async () => {
+    try {
+      await queryThumbnails(due);
+    } catch {
+      // Soft-fail by contract: the stale values stand and the
+      // next list past the window retries.
+    } finally {
+      for (const id of due) thumbnailRevalidating.delete(id);
+    }
+  })();
+}
+
 export async function fetchVideoThumbnails(
   ids: readonly string[],
 ): Promise<Map<string, string | null>> {
   const wanted = [...new Set(ids.filter(Boolean))];
   const missing = wanted.filter((id) => !thumbnailCache.has(id));
+  if (isSupabaseConfigured) {
+    // SW v136: entries older than the revalidate window are
+    // served as-is AND refreshed behind the scenes (see header).
+    const now = Date.now();
+    const stale = wanted.filter(
+      (id) =>
+        thumbnailCache.has(id) &&
+        now - (thumbnailFetchedAt.get(id) ?? 0) > THUMBNAIL_REVALIDATE_MS,
+    );
+    if (stale.length > 0) revalidateThumbnails(stale);
+  }
   if (missing.length > 0 && isSupabaseConfigured) {
     try {
-      const supabase = requireSupabase();
-      const { data, error } = await supabase
-        .from('videos')
-        .select('id, thumbnail_url')
-        .in('id', missing);
-      if (!error && data) {
-        const found = new Set<string>();
-        for (const row of data as { id: string; thumbnail_url: string | null }[]) {
-          thumbnailCache.set(row.id, row.thumbnail_url ?? null);
-          found.add(row.id);
-        }
-        // Ids the query did not return are deleted or unreadable
-        // under this role — record the known-absent answer so a
-        // list full of them does not re-query on every refresh.
-        for (const id of missing) {
-          if (!found.has(id)) thumbnailCache.set(id, null);
-        }
-      }
+      await queryThumbnails(missing);
     } catch {
       // Soft-fail by contract (module header): leave the ids
       // uncached so the next list call retries.
