@@ -144,6 +144,19 @@ interface YouTubePlayerProps {
   /** Accepted for prop parity with the web player; the native
    *  WebView facade has no stuck deadline to tune. */
   facadeDeadlineMs?: number;
+  /**
+   * Explicit frame size (SW v134): while the host's native
+   * fullscreen mount is active it passes the fullscreen fit
+   * and the wrap takes EXACTLY that box — no '100%' width, no
+   * aspect-ratio, no measured-height state between the host's
+   * geometry and the WebView's RN box. The fullscreen mount
+   * is a separate element (the host keys it apart) whose
+   * wrapper page is born inside this box. Null/absent keeps
+   * the standing stage sizing untouched. The web player
+   * accepts and ignores it (there the embed follows the
+   * host's DOM layout directly).
+   */
+  frameSize?: { w: number; h: number } | null;
 }
 
 /**
@@ -177,7 +190,7 @@ interface YouTubePlayerProps {
  * outside PiP still pauses per YouTube policy.
  */
 export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>(
-  function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, onTimeUpdate, fill, loop, autoplay, muted }, ref) {
+  function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, onTimeUpdate, fill, loop, autoplay, muted, frameSize }, ref) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
     // TV fix (SW v104): measured explicit height for the 16:9 wrap —
@@ -269,6 +282,17 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     const onMessage = (event: WebViewMessageEvent): void => {
       const raw = event.nativeEvent.data;
       if (typeof raw !== 'string') return;
+      // SW v134: the wrapper page reports its own resizes
+      // (bridge script below) — the answer is to re-apply the
+      // host's standing presentation instructions (the
+      // fullscreen box, the dock scale) to the page as it is
+      // NOW, so a page whose viewport does track its box
+      // self-heals to the same sizes the host last pushed.
+      if (raw === 'fsresize') {
+        applyFullscreenBox();
+        applyDockPresentation();
+        return;
+      }
       let parsed: { event?: string; info?: { playerState?: number; currentTime?: number } };
       try {
         parsed = JSON.parse(raw) as typeof parsed;
@@ -326,10 +350,21 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     // messages verbatim into the WebView's message channel,
     // where the component parses infoDelivery exactly like the
     // web variant. Only messages FROM our iframe are forwarded.
-    const bridgeScript = `<script>(function(){var f=document.querySelector('iframe');if(!f)return;f.addEventListener('load',function(){if(f.contentWindow){f.contentWindow.postMessage(JSON.stringify({event:'listening',id:'watch-player'}),'*');}});window.addEventListener('message',function(e){if(e.source!==f.contentWindow)return;if(typeof e.data!=='string')return;if(window.ReactNativeWebView){window.ReactNativeWebView.postMessage(e.data);}});})();</script>`;
+    const bridgeScript = `<script>(function(){var f=document.querySelector('iframe');if(!f)return;f.addEventListener('load',function(){if(f.contentWindow){f.contentWindow.postMessage(JSON.stringify({event:'listening',id:'watch-player'}),'*');}});window.addEventListener('message',function(e){if(e.source!==f.contentWindow)return;if(typeof e.data!=='string')return;if(window.ReactNativeWebView){window.ReactNativeWebView.postMessage(e.data);}});var rszT=null;window.addEventListener('resize',function(){if(rszT)clearTimeout(rszT);rszT=setTimeout(function(){if(window.ReactNativeWebView){window.ReactNativeWebView.postMessage('fsresize');}},150);});})();</script>`;
     const embedHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}</style></head><body><iframe src="${embedUrl}" allow="accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>${bridgeScript}</body></html>`;
     return (
-      <View style={[fill ? styles.wrapFill : styles.wrap, !fill && aspect.heightStyle]} onLayout={aspect.onLayout}>
+      <View
+        style={
+          frameSize
+            ? {
+                width: frameSize.w,
+                height: frameSize.h,
+                backgroundColor: colors.playerBackground,
+              }
+            : [fill ? styles.wrapFill : styles.wrap, !fill && aspect.heightStyle]
+        }
+        onLayout={aspect.onLayout}
+      >
         <WebView
           ref={setWebViewRef}
           source={{ html: embedHtml, baseUrl: APP_ORIGIN }}

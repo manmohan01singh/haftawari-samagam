@@ -51,6 +51,11 @@ import {
 import { ownerOf } from '../../features/playback/playerOwnership';
 import { fullscreenFit } from '../../features/playback/fullscreenFit';
 import {
+  fsPresentation,
+  fsResumeSeconds,
+  type FsPresentation,
+} from '../../features/playback/nativeFsMount';
+import {
   createHistoryGateState,
   historyGateTick,
   type HistoryGateState,
@@ -1928,6 +1933,26 @@ export function PlaybackHost({
   // it has no getCurrentTime of its own).
   const sessionEmbedRef = useRef<YouTubeEmbedHandle>(null);
   const sessionTimeRef = useRef<number | null>(null);
+  // SW v134 (deepest fullscreen fix): the plain player's last
+  // reported position, mirrored continuously from its
+  // infoDelivery feed — the resume source a fullscreen
+  // remount seeks to at ready (the mount it replaces is gone
+  // by then; the mirror is what survives it). Keyed to the
+  // item it belongs to: a fresh item can never inherit the
+  // previous item's position. Written only from the player's
+  // own reports, never synthesised.
+  const plainTimeRef = useRef<{ key: string; seconds: number } | null>(null);
+  // SW v134: presentation-flip bookkeeping for the remount
+  // hand-off (see nativeFsMount.ts). prevPresentationRef /
+  // prevItemKeyRef remember the last committed render's
+  // values; flipMountRef records a presentation flip FOR THE
+  // SAME ITEM (stage→fs at rotation, fs→stage at exit) until
+  // the new mount's ready handler consumes it. An item change
+  // never records a flip — a new item's mount is a fresh
+  // open, not a hand-off.
+  const prevPresentationRef = useRef<FsPresentation>('stage');
+  const prevItemKeyRef = useRef<string | null>(null);
+  const flipMountRef = useRef<{ key: string; to: FsPresentation } | null>(null);
   // Stage fullscreen (SW v105, web): the live overlay's
   // fullscreen toggle fullscreens the stage VIEWPORT element —
   // embed, overlay and settings sheet together — never the bare
@@ -3603,6 +3628,20 @@ export function PlaybackHost({
   const fsFit = fullscreenFit(windowWidth, windowHeight);
   const fsFitW = fsFit.w;
   const fsFitH = fsFit.h;
+  // SW v134 (deepest fullscreen fix — see nativeFsMount.ts):
+  // WHICH mount of the active embed player this render is —
+  // the standing stage mount, or the fullscreen mount that
+  // replaces it once the window has actually rotated. The
+  // player elements below key on this (stage keeps the exact
+  // v133 key; the fs mount gets its own) and the fs mount
+  // takes the explicit fsFit frame. On web this is 'stage'
+  // in every render, so nothing web-side changes.
+  const presentation = fsPresentation({
+    isWeb: Platform.OS === 'web',
+    nativeFs,
+    windowWidth,
+    windowHeight,
+  });
   // FULL-FRAME MINI ON WIDE WEB (SW v106, browser-sweep defect
   // 4): the dock's centre-slice window is the price of the
   // constant stage on ANDROID (an iframe resize there rebuffers
@@ -3691,6 +3730,25 @@ export function PlaybackHost({
       ytRef.current?.setFullscreenBox?.(null);
     }
   }, [nativeFs, fsFitW, fsFitH, item?.kind, item?.key, item?.sessionId]);
+  // SW v134: record a presentation flip for the SAME item so
+  // the incoming mount's ready handler can resume it from
+  // the position mirrors (the flip mounts are fresh WebViews
+  // — without the hand-off they would start at the item's
+  // beginning). Runs after commit, when the refs describe
+  // the render just painted; the ready handlers consume and
+  // clear the record. An item change records nothing.
+  useEffect(() => {
+    const key = item?.key ?? null;
+    if (
+      key != null &&
+      prevItemKeyRef.current === key &&
+      prevPresentationRef.current !== presentation
+    ) {
+      flipMountRef.current = { key, to: presentation };
+    }
+    prevPresentationRef.current = presentation;
+    prevItemKeyRef.current = key;
+  }, [presentation, item?.key]);
   // A rescue player on the Watch screen has taken this item over.
   // Suppression no longer unmounts (seamless-player fix): the
   // instance stays mounted — parked and paused by the suppression
@@ -4378,11 +4436,12 @@ export function PlaybackHost({
             // its reports feed the bridge and the store's playing
             // flag (the dock's icon) alike.
             <YouTubeEmbed
-              key={`${item.key}:${item.playerEpoch ?? 0}:${sessionHideControls ? 'c0' : 'c1'}`}
+              key={`${item.key}:${item.playerEpoch ?? 0}:${sessionHideControls ? 'c0' : 'c1'}${presentation === 'fs' ? ':fs' : ''}`}
               ref={sessionEmbedRef}
               youtubeVideoId={item.youtubeVideoId}
               title={item.title}
               startSeconds={item.startSeconds ?? 0}
+              frameSize={presentation === 'fs' ? { w: fsFitW, h: fsFitH } : null}
               hideControls={sessionHideControls}
               autoplay={
                 // Live sessions autoplay (the samagam is playing
@@ -4430,6 +4489,41 @@ export function PlaybackHost({
                     }),
                   );
                   if (rp?.key === item.key) st.setRescuePosition(null);
+                  // SW v134: a live flip mount is fully handled
+                  // by this branch — consume its record so it
+                  // can never fire on a later remount.
+                  if (flipMountRef.current?.key === item.key) {
+                    flipMountRef.current = null;
+                  }
+                } else if (
+                  flipMountRef.current != null &&
+                  flipMountRef.current.key === item.key &&
+                  !item.sessionLive
+                ) {
+                  // SW v134: a fullscreen flip remounted this
+                  // embed (engage at rotation, or the return to
+                  // the stage at exit) — resume at the mirrored
+                  // position, which is fresher than anything
+                  // the stored-progress branch below can offer.
+                  // (A LIVE flip mount takes the first branch
+                  // instead: its offset is re-derived from the
+                  // schedule, as on every ready.)
+                  const resume = fsResumeSeconds({
+                    live: false,
+                    mirrored: sessionTimeRef.current,
+                    fallback: item.startSeconds ?? null,
+                  });
+                  flipMountRef.current = null;
+                  if (resume != null) {
+                    sessionEmbedRef.current?.seekTo(resume);
+                    sessionTimeRef.current = resume;
+                  }
+                  // Re-assert the play state exactly: the
+                  // mount's autoplay follows the preference,
+                  // but a flip is a continuation — a viewer
+                  // who had paused stays paused.
+                  if (st.playing) sessionEmbedRef.current?.play();
+                  else sessionEmbedRef.current?.pause();
                 } else if (rp && rp.key === item.key && rp.seconds > 1) {
                   sessionEmbedRef.current?.seekTo(rp.seconds);
                   st.setRescuePosition(null);
@@ -4473,9 +4567,10 @@ export function PlaybackHost({
             />
           ) : mountPlayer && item.kind === 'youtube' && item.youtubeVideoId ? (
             <YouTubePlayer
-              key={item.key}
+              key={presentation === 'fs' ? `${item.key}:fs` : item.key}
               ref={ytRef}
               youtubeVideoId={item.youtubeVideoId}
+              frameSize={presentation === 'fs' ? { w: fsFitW, h: fsFitH } : null}
               // SW v108: the audited facade deadline — the
               // Watch rescue player has always passed the same
               // value ("a healthy-but-slow player declared stuck"
@@ -4488,20 +4583,32 @@ export function PlaybackHost({
               // (FACADE_DEADLINE_MS) everywhere, no literals.
               facadeDeadlineMs={FACADE_DEADLINE_MS}
               autoplay={
-                // Rescue hand-back (fix round 6, R5-1): when this
-                // mount inherits a rescue player's position, it
-                // also inherits its play state — a video the user
-                // had PAUSED in the rescue must not auto-start in
-                // the dock just because the autoplay preference is
-                // on. The player captures this once at mount, so
-                // later state changes do not rebuild the embed.
-                rescuePosition && rescuePosition.key === item.key ? playing : autoplayEnabled
+                // SW v134: the fullscreen mount inherits the
+                // CURRENT play state exactly — it is the same
+                // viewing, continued in a born-at-size player;
+                // the flip branch in onReady below re-asserts
+                // it (play or pause) at ready.
+                presentation === 'fs'
+                  ? playing
+                  : // Rescue hand-back (fix round 6, R5-1): when this
+                    // mount inherits a rescue player's position, it
+                    // also inherits its play state — a video the user
+                    // had PAUSED in the rescue must not auto-start in
+                    // the dock just because the autoplay preference is
+                    // on. The player captures this once at mount, so
+                    // later state changes do not rebuild the embed.
+                    rescuePosition && rescuePosition.key === item.key
+                    ? playing
+                    : autoplayEnabled
               }
               onPlayingChange={setPlaying}
               onTimeUpdate={(seconds) => {
                 // SW v116 (Item 1): event-driven history gate feed
                 // (web reports positions; native never calls this).
                 noteHistoryTime(item, seconds);
+                // SW v134: the continuous position mirror the
+                // fullscreen flip hand-off resumes from.
+                plainTimeRef.current = { key: item.key, seconds };
               }}
               onReady={() => {
                 const st = usePlaybackStore.getState();
@@ -4528,6 +4635,29 @@ export function PlaybackHost({
                     }),
                   );
                   if (st.rescuePosition?.key === item.key) st.setRescuePosition(null);
+                  return;
+                }
+                // SW v134: a fullscreen flip remounted this
+                // player (engage at rotation, or the return to
+                // the stage at exit) — resume from the position
+                // mirror and re-assert the play state exactly.
+                // The mirror is fresher than the rescue
+                // hand-back and the startSeconds enforcement
+                // below, and a flip is neither a fresh open nor
+                // a hand-back, so both of those stand down.
+                if (flipMountRef.current != null && flipMountRef.current.key === item.key) {
+                  flipMountRef.current = null;
+                  const resume = fsResumeSeconds({
+                    live: false,
+                    mirrored:
+                      plainTimeRef.current?.key === item.key
+                        ? plainTimeRef.current.seconds
+                        : null,
+                    fallback: item.startSeconds ?? null,
+                  });
+                  if (resume != null) ytRef.current?.seekTo(resume);
+                  if (st.playing) ytRef.current?.play();
+                  else ytRef.current?.pause();
                   return;
                 }
                 // Rescue hand-back: if the Watch screen's rescue

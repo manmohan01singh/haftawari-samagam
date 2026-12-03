@@ -61,6 +61,11 @@ interface YouTubePlayerProps {
    *  not be declared "stuck" before it was ever visible (fault
    *  53's big red Play over a healthy paused Short). */
   facadeDeadlineMs?: number;
+  /** SW v134: accepted for prop parity with the native
+   *  player (its fullscreen mount's explicit frame box).
+   *  Ignored here — on web the embed is a DOM element in
+   *  the host's tree and follows the stage layout directly. */
+  frameSize?: { w: number; h: number } | null;
   /** The embed's own API reported 'ready'. */
   onReady?: () => void;
   /**

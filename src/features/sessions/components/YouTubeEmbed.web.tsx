@@ -68,6 +68,11 @@ interface YouTubeEmbedProps {
    *  embed's own recovery (deadline, one bounded retry, card)
    *  does not depend on this callback. */
   onEmbedError?: (code: number, action: EmbedErrorAction) => void;
+  /** SW v134: accepted for prop parity with the native
+   *  embed (its fullscreen mount's explicit frame box).
+   *  Ignored here — on web the embed is a DOM element in
+   *  the host's tree and follows the stage layout directly. */
+  frameSize?: { w: number; h: number } | null;
 }
 
 // react-native-web has no WebView; on web the official embed is a plain

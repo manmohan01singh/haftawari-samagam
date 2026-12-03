@@ -110,6 +110,19 @@ interface YouTubeEmbedProps {
    *  embed's own recovery (deadline, one bounded retry, card)
    *  does not depend on this callback. */
   onEmbedError?: (code: number, action: EmbedErrorAction) => void;
+  /**
+   * Explicit frame size (SW v134): while the host's native
+   * fullscreen mount is active it passes the fullscreen fit
+   * and the wrap takes EXACTLY that box — no '100%' width, no
+   * aspect-ratio, no measured-height state between the host's
+   * geometry and the WebView's RN box. The fullscreen mount
+   * is a separate element (the host keys it apart) whose
+   * page is born inside this box. Null/absent keeps the
+   * standing stage sizing untouched. The web embed accepts
+   * and ignores it (there the embed follows the host's DOM
+   * layout directly).
+   */
+  frameSize?: { w: number; h: number } | null;
 }
 
 /**
@@ -136,7 +149,7 @@ interface YouTubeEmbedProps {
 export const YouTubeEmbed = memo(
   forwardRef<YouTubeEmbedHandle, YouTubeEmbedProps>(
   function YouTubeEmbed(
-    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange, onVolumeState, onQualityState, title, onEmbedError },
+    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange, onVolumeState, onQualityState, title, onEmbedError, frameSize },
     ref,
   ) {
     const { colors } = useTheme();
@@ -280,6 +293,15 @@ export const YouTubeEmbed = memo(
 
     const onMessage = (event: WebViewMessageEvent): void => {
       const msg = event.nativeEvent.data;
+      if (msg === 'fsresize') {
+        // SW v134: the page reports its own resizes (see
+        // buildEmbedHtml) — re-apply the host's standing
+        // fullscreen box to the page as it is now, so a page
+        // whose viewport tracks its box self-heals to the
+        // pushed size.
+        applyFullscreenBox();
+        return;
+      }
       if (msg === 'ready') {
         handlePlayerReady();
         // SW v130: a fresh player rebuilt the page (retry
@@ -319,7 +341,18 @@ export const YouTubeEmbed = memo(
 
     const facadeLoading = facade.kind === 'awaiting-ready' || facade.kind === 'retrying';
     return (
-      <View style={[styles.wrap, aspect.heightStyle]} onLayout={aspect.onLayout}>
+      <View
+        style={
+          frameSize
+            ? {
+                width: frameSize.w,
+                height: frameSize.h,
+                backgroundColor: colors.playerBackground,
+              }
+            : [styles.wrap, aspect.heightStyle]
+        }
+        onLayout={aspect.onLayout}
+      >
         <WebView
           key={playerEpoch}
           ref={setWebViewRef}
@@ -485,6 +518,12 @@ function buildEmbedHtml(videoId: string, startSeconds: number, autoplay: boolean
     '</head><body><div id="player"></div><script>',
     'var CFG = ' + config + ';',
     'function post(m){ if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(m); }',
+    // SW v134: report the page's own resizes (debounced) so
+    // the host can re-apply its standing fullscreen box — a
+    // page whose viewport tracks its WebView box self-heals
+    // to the pushed size instead of sitting on a stale one.
+    'var rszT=null;',
+    'window.addEventListener("resize",function(){ if(rszT)clearTimeout(rszT); rszT=setTimeout(function(){ post("fsresize"); },150); });',
     // Volume / quality read-back (live-controls redesign v2): the
     // in-page player is the full IFrame API, so these are the
     // player\'s OWN values — getVolume / isMuted /
