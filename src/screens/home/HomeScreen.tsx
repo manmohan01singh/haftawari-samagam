@@ -18,7 +18,7 @@ import { shareContent, shareFeedback } from '../../lib/share';
 import { EmptyState } from '../../components/common/EmptyState';
 import { FeedCard } from '../../components/video/FeedCard';
 import { SkeletonCard } from '../../components/video/SkeletonCard';
-import { apiCardData, listThumbnailUrl, supabaseCardData, type CardVideoData } from '../../components/video/cardData';
+import { apiCardData, listThumbnailUrl, shelfThumbnailUrl, supabaseCardData, type CardVideoData } from '../../components/video/cardData';
 import { useAuth } from '../../features/auth';
 import { useOfficialChannel } from '../../features/channel';
 import {
@@ -2215,7 +2215,7 @@ export function HomeScreen({ navigation }: Props) {
             >
               {short.meta.thumbnailUrl ? (
                 <Image
-                  source={{ uri: short.meta.thumbnailUrl }}
+                  source={{ uri: shelfThumbnailUrl(short.meta.thumbnailUrl) ?? short.meta.thumbnailUrl }}
                   style={styles.shortsShelfThumb}
                   contentFit="cover"
                   cachePolicy="memory-disk"

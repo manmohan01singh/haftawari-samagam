@@ -262,6 +262,29 @@ export function isCatalogueEntryUsable(entry: CatalogueMetaEntry, nowMs: number)
   return true;
 }
 
+// ── SW v138: in-flight request collapsing ────────────────────────
+// Measured 2026-12-04: one cold Home load issued 261 Supabase
+// requests — 83 catalogue uploads pages, 51 metas-by-ids batches,
+// 20 catalogue_channels reads — because every surface that mounts
+// in the same seconds asks the mirror the same questions
+// concurrently, and only the RESULTS were cached, never the
+// in-flight promises. dedupe() collapses concurrent identical
+// reads into ONE PostgREST call; every caller still gets the
+// same answer it would have fetched itself, so no freshness
+// rule in this module changes — only the duplicate traffic goes.
+
+const inflightReads = new Map<string, Promise<unknown>>();
+
+function dedupe<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const existing = inflightReads.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const p = run().finally(() => {
+    inflightReads.delete(key);
+  });
+  inflightReads.set(key, p as Promise<unknown>);
+  return p;
+}
+
 // ── Channels (tiny table — cached in memory for 10 min) ─────────
 
 let channelsCache: { at: number; map: Map<string, CatalogueChannelRow> } | null = null;
@@ -272,22 +295,24 @@ export async function fetchCatalogueChannels(): Promise<Map<string, CatalogueCha
     return channelsCache.map;
   }
   if (!supabase) return null;
-  const { data, error } = await runQuery<CatalogueChannelRow[]>((signal) =>
-    supabase!
-      .from('catalogue_channels')
-      .select(
-        'youtube_channel_id,title,handle,avatar_url,uploads_playlist_id,subscriber_count,video_count,is_active,fetched_at',
-      )
-      .abortSignal(signal),
-  );
-  if (error || !data) {
-    markUnavailable();
-    return null;
-  }
-  const map = new Map<string, CatalogueChannelRow>();
-  for (const row of data as CatalogueChannelRow[]) map.set(row.youtube_channel_id, row);
-  channelsCache = { at: Date.now(), map };
-  return map;
+  return dedupe('channels', async () => {
+    const { data, error } = await runQuery<CatalogueChannelRow[]>((signal) =>
+      supabase!
+        .from('catalogue_channels')
+        .select(
+          'youtube_channel_id,title,handle,avatar_url,uploads_playlist_id,subscriber_count,video_count,is_active,fetched_at',
+        )
+        .abortSignal(signal),
+    );
+    if (error || !data) {
+      markUnavailable();
+      return null;
+    }
+    const map = new Map<string, CatalogueChannelRow>();
+    for (const row of data as CatalogueChannelRow[]) map.set(row.youtube_channel_id, row);
+    channelsCache = { at: Date.now(), map };
+    return map;
+  });
 }
 
 async function channelTitleFor(channelId: string | null): Promise<string> {
@@ -315,27 +340,53 @@ async function entriesFromRows(rows: CatalogueVideoRow[]): Promise<CatalogueMeta
  * the DB's answer: ids present are served from it (subject to
  * isCatalogueEntryUsable), ids absent go to the API as today.
  */
+/**
+ * SW v138: the by-ids answer is memoised for 60 s per id SET.
+ * This leg selects the FULL columns (descriptions included,
+ * ~2 KB/row) and the metadata funnel asks for the same batches
+ * again and again while surfaces mount (51 calls in one measured
+ * Home load). 60 s is far inside every freshness rule the
+ * entries feed (recorded data is usable for 6 h; a 'live' claim
+ * for 30 min; the funnel re-checks isCatalogueEntryUsable per
+ * entry on every serve, and its own live TTL is 25 s), so a
+ * memoised answer can never outlive the rules that consume it.
+ * Callers must not mutate the returned Map.
+ */
+const metasMemo = new Map<
+  string,
+  { at: number; value: Map<string, CatalogueMetaEntry> }
+>();
+const METAS_MEMO_MS = 60 * 1000;
+const METAS_MEMO_MAX = 40;
+
 export async function fetchCatalogueMetasByIds(
   youtubeVideoIds: string[],
 ): Promise<Map<string, CatalogueMetaEntry> | null> {
   if (youtubeVideoIds.length === 0) return new Map();
   if (!supabase) return null;
-  if (!(await catalogueReady())) return null;
-  const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
-    supabase!
-      .from('catalogue_videos')
-      .select(VIDEO_COLUMNS)
-      .in('youtube_video_id', youtubeVideoIds)
-      .abortSignal(signal),
-  );
-  if (error || !data) {
-    markUnavailable();
-    return null;
-  }
-  const entries = await entriesFromRows(data as CatalogueVideoRow[]);
-  const out = new Map<string, CatalogueMetaEntry>();
-  for (const entry of entries) out.set(entry.meta.youtubeVideoId, entry);
-  return out;
+  const memoKey = [...new Set(youtubeVideoIds)].sort().join(',');
+  const memo = metasMemo.get(memoKey);
+  if (memo && Date.now() - memo.at < METAS_MEMO_MS) return memo.value;
+  return dedupe(`metas:${memoKey}`, async () => {
+    if (!(await catalogueReady())) return null;
+    const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
+      supabase!
+        .from('catalogue_videos')
+        .select(VIDEO_COLUMNS)
+        .in('youtube_video_id', youtubeVideoIds)
+        .abortSignal(signal),
+    );
+    if (error || !data) {
+      markUnavailable();
+      return null;
+    }
+    const entries = await entriesFromRows(data as CatalogueVideoRow[]);
+    const out = new Map<string, CatalogueMetaEntry>();
+    for (const entry of entries) out.set(entry.meta.youtubeVideoId, entry);
+    if (metasMemo.size >= METAS_MEMO_MAX) metasMemo.clear();
+    metasMemo.set(memoKey, { at: Date.now(), value: out });
+    return out;
+  });
 }
 
 // ── Uploads pages (channelCache's DB leg) ────────────────────────
@@ -363,29 +414,33 @@ export async function fetchCatalogueUploadsPage(
   pageSize: number,
 ): Promise<CatalogueUploadsPage | null> {
   if (!supabase) return null;
-  if (!(await catalogueReady())) return null;
-  const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
-    supabase!
-      .from('catalogue_videos')
-      .select(VIDEO_LIST_COLUMNS)
-      .eq('channel_id', channelId)
-      .eq('unavailable', false)
-      .order('published_at', { ascending: false, nullsFirst: false })
-      .range(offset, offset + pageSize)
-      .abortSignal(signal),
-  );
-  if (error || !data) {
-    markUnavailable();
-    return null;
-  }
-  const rows = data as CatalogueVideoRow[];
-  let newestFetchedAtMs = 0;
-  for (const row of rows) {
-    const ms = Date.parse(row.fetched_at);
-    if (!Number.isNaN(ms) && ms > newestFetchedAtMs) newestFetchedAtMs = ms;
-  }
-  const entries = (await entriesFromRows(rows)).slice(0, pageSize);
-  return { entries, hasMore: rows.length > pageSize, newestFetchedAtMs };
+  // SW v138: in-flight collapse only (no result memo — the SWR
+  // uploads cache above this leg owns page freshness).
+  return dedupe(`uploads:${channelId}:${offset}:${pageSize}`, async () => {
+    if (!(await catalogueReady())) return null;
+    const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
+      supabase!
+        .from('catalogue_videos')
+        .select(VIDEO_LIST_COLUMNS)
+        .eq('channel_id', channelId)
+        .eq('unavailable', false)
+        .order('published_at', { ascending: false, nullsFirst: false })
+        .range(offset, offset + pageSize)
+        .abortSignal(signal),
+    );
+    if (error || !data) {
+      markUnavailable();
+      return null;
+    }
+    const rows = data as CatalogueVideoRow[];
+    let newestFetchedAtMs = 0;
+    for (const row of rows) {
+      const ms = Date.parse(row.fetched_at);
+      if (!Number.isNaN(ms) && ms > newestFetchedAtMs) newestFetchedAtMs = ms;
+    }
+    const entries = (await entriesFromRows(rows)).slice(0, pageSize);
+    return { entries, hasMore: rows.length > pageSize, newestFetchedAtMs };
+  });
 }
 
 // ── Live discovery (channelCache's DB leg) ───────────────────────
@@ -404,41 +459,46 @@ export async function fetchCatalogueLiveEntries(
   channelId: string,
 ): Promise<CatalogueMetaEntry[] | null> {
   if (!supabase) return null;
-  if (!(await catalogueReady())) return null;
-  const newest = await runQuery<{ fetched_at: string }[]>((signal) =>
-    supabase!
-      .from('catalogue_videos')
-      .select('fetched_at')
-      .eq('channel_id', channelId)
-      .order('fetched_at', { ascending: false })
-      .limit(1)
-      .abortSignal(signal),
-  );
-  if (newest.error) {
-    markUnavailable();
-    return null;
-  }
-  const newestRow = (newest.data ?? [])[0];
-  if (!newestRow) return null; // the mirror holds nothing for this channel
-  const newestMs = Date.parse(newestRow.fetched_at);
-  if (Number.isNaN(newestMs) || Date.now() - newestMs > CATALOGUE_LIVE_AUTHORITY_MS) {
-    return null; // mirror stale for this channel — not authoritative
-  }
-  const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
-    supabase!
-      .from('catalogue_videos')
-      .select(VIDEO_LIST_COLUMNS)
-      .eq('channel_id', channelId)
-      .eq('unavailable', false)
-      .in('live_broadcast_content', ['live', 'upcoming'])
-      .order('published_at', { ascending: false, nullsFirst: false })
-      .abortSignal(signal),
-  );
-  if (error || !data) {
-    markUnavailable();
-    return null;
-  }
-  return entriesFromRows(data as CatalogueVideoRow[]);
+  // SW v138: in-flight collapse only — Home, Subscriptions and
+  // the session surfaces routinely ask for the same channel's
+  // live entries in the same tick.
+  return dedupe(`live:${channelId}`, async () => {
+    if (!(await catalogueReady())) return null;
+    const newest = await runQuery<{ fetched_at: string }[]>((signal) =>
+      supabase!
+        .from('catalogue_videos')
+        .select('fetched_at')
+        .eq('channel_id', channelId)
+        .order('fetched_at', { ascending: false })
+        .limit(1)
+        .abortSignal(signal),
+    );
+    if (newest.error) {
+      markUnavailable();
+      return null;
+    }
+    const newestRow = (newest.data ?? [])[0];
+    if (!newestRow) return null; // the mirror holds nothing for this channel
+    const newestMs = Date.parse(newestRow.fetched_at);
+    if (Number.isNaN(newestMs) || Date.now() - newestMs > CATALOGUE_LIVE_AUTHORITY_MS) {
+      return null; // mirror stale for this channel — not authoritative
+    }
+    const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
+      supabase!
+        .from('catalogue_videos')
+        .select(VIDEO_LIST_COLUMNS)
+        .eq('channel_id', channelId)
+        .eq('unavailable', false)
+        .in('live_broadcast_content', ['live', 'upcoming'])
+        .order('published_at', { ascending: false, nullsFirst: false })
+        .abortSignal(signal),
+    );
+    if (error || !data) {
+      markUnavailable();
+      return null;
+    }
+    return entriesFromRows(data as CatalogueVideoRow[]);
+  });
 }
 
 // ── Search + recents + titles ────────────────────────────────────

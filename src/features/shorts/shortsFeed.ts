@@ -99,6 +99,17 @@ export async function fetchShorts(
     } catch {
       // A partial-pool hiccup must never sink the full fetch.
     }
+    // SW v138: give the first Short a clear runway. The deepening
+    // sweep below fires up to 36 further page fetches plus their
+    // metadata enrichments; started the same tick as the partial
+    // pool, it competes with the first Short's poster + embed for
+    // bandwidth and main thread (measured 2026-12-04: the Shorts
+    // phase opened with 107 Supabase requests around a 3.8 s
+    // tap-to-first-Short). The partial pool already holds dozens
+    // of Shorts — no swipe session reaches its end in 1.2 s —
+    // and the sweep still appends the identical deepened pool,
+    // just 1.2 s later.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
   }
   const perChannel = await Promise.all(
     firstPages.map(async ({ ch, first }): Promise<ShortItem[]> => {

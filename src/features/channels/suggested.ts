@@ -24,7 +24,7 @@ export const SUGGESTED_CHANNELS: SuggestedChannel[] = [
     handle: '@amritvelatrustlive',
     title: 'AMRITVELA TRUST LIVE',
     avatarUrl:
-      'https://yt3.ggpht.com/ytc/AIdro_k7dgqAeQymKcAsj_4rdnj0t1cpZh8KQuLDb-w7mx2vfg=s800-c-k-c0x00ffffff-no-rj',
+      'https://yt3.ggpht.com/ytc/AIdro_k7dgqAeQymKcAsj_4rdnj0t1cpZh8KQuLDb-w7mx2vfg=s288-c-k-c0x00ffffff-no-rj',
     subscriberCount: 1050000,
     videoCount: 9236,
     note: 'The live-stream channel the user asked about — its broadcasts are the ones that go live for Amritvela.',
@@ -34,7 +34,7 @@ export const SUGGESTED_CHANNELS: SuggestedChannel[] = [
     handle: '@amritvelatrust',
     title: 'AMRITVELA TRUST',
     avatarUrl:
-      'https://yt3.ggpht.com/_GckLylx9mHDChMZsYZ-IcC3CiIvIazgNNR5_1dhKXFU6ZG1ahEPVCDurtqldr7YtyrStkSLOg=s800-c-k-c0x00ffffff-no-rj',
+      'https://yt3.ggpht.com/_GckLylx9mHDChMZsYZ-IcC3CiIvIazgNNR5_1dhKXFU6ZG1ahEPVCDurtqldr7YtyrStkSLOg=s288-c-k-c0x00ffffff-no-rj',
     subscriberCount: 552000,
     videoCount: 5395,
     note: 'The main Amritvela Trust channel (uploads and katha archive).',

@@ -20,28 +20,60 @@ import type { Category, Video, WatchHistoryEntry } from '../types/database';
  * with live/recent — live items are additionally floated to the top
  * by HomeScreen using real API live state).
  */
+/**
+ * SW v138: the page fetch is collapsed — in-flight dedupe plus a
+ * 10 s memo per (limit, offset). Many components mount together
+ * and each asked for the same first page (35 identical reads in
+ * one measured Home load). Only the ROWS are memoised; the
+ * thumbnail attach still runs per call against the shared store,
+ * so a thumbnail set moments ago merges exactly as before. The
+ * admin paths that change the library use adminService, not this
+ * helper, so the memo can never hide an admin's own edit from
+ * the admin screens.
+ */
+const publishedPageMemo = new Map<string, { at: number; rows: Video[] }>();
+const publishedPageInflight = new Map<string, Promise<Video[]>>();
+const PUBLISHED_PAGE_MEMO_MS = 10 * 1000;
+
+async function fetchPublishedPageRows(limit: number, offset: number): Promise<Video[]> {
+  const key = `${limit}|${offset}`;
+  const memo = publishedPageMemo.get(key);
+  if (memo && Date.now() - memo.at < PUBLISHED_PAGE_MEMO_MS) return memo.rows;
+  const existing = publishedPageInflight.get(key);
+  if (existing) return existing;
+  const run = (async (): Promise<Video[]> => {
+    const client = requireSupabase();
+    const { data, error } = await client
+      .from('videos')
+      .select(VIDEO_LIST_COLUMNS)
+      .eq('publish_state', 'published')
+      .order('published_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(offset, offset + limit - 1);
+    if (error) throw new Error(error.message);
+    const rows = (data ?? []) as Video[];
+    publishedPageMemo.set(key, { at: Date.now(), rows });
+    return rows;
+  })();
+  publishedPageInflight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    publishedPageInflight.delete(key);
+  }
+}
+
 export async function fetchPublishedVideos(limit = 25, offset = 0): Promise<Video[]> {
-  const client = requireSupabase();
   // SW v129 (egress cut 4): list queries select VIDEO_LIST_COLUMNS
   // (no thumbnail_url / description) and merge thumbnails back
   // from the shared thumbnail store — identical rows to render,
   // a fraction of the bytes. Single-row fetches below keep '*'.
-  const { data, error } = await client
-    .from('videos')
-    .select(VIDEO_LIST_COLUMNS)
-    .eq('publish_state', 'published')
-    // Deterministic order (P10 leftover fix): published_at alone is
-    // NOT a stable sort — rows published in the same admin batch
-    // share a timestamp, and Postgres may return ties in any order,
-    // so the first feed card differed between loads (and offset
-    // pagination could repeat/skip rows). created_at + id are the
-    // stable secondary/tertiary keys that make every load identical.
-    .order('published_at', { ascending: false, nullsFirst: false })
-    .order('created_at', { ascending: false })
-    .order('id', { ascending: false })
-    .range(offset, offset + limit - 1);
-  if (error) throw new Error(error.message);
-  return (await attachVideoThumbnails((data ?? []) as Video[])) as Video[];
+  // (Deterministic order — P10 leftover fix — lives in
+  // fetchPublishedPageRows above: published_at + created_at + id
+  // make every load identical, ties included.)
+  const rows = await fetchPublishedPageRows(limit, offset);
+  return (await attachVideoThumbnails(rows)) as Video[];
 }
 
 export async function fetchVideoByRowId(rowId: string): Promise<Video | null> {

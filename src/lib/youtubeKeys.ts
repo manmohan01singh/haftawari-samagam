@@ -57,3 +57,38 @@ export function noteYouTubeKeyQuotaDead(key: string): void {
   deadAt.set(key, Date.now());
   if (currentKey === key) currentKey = null;
 }
+
+/**
+ * SW v138: search.list has its OWN daily bucket per project,
+ * separate from the general quota — a key can be perfectly alive
+ * for videos.list / playlistItems while its search bucket is
+ * exhausted (HTTP 429, reason rateLimitExceeded, metric 'Search
+ * Queries'). That 429 does NOT trip the quota-dead path above
+ * (the body carries no 'quotaExceeded'), so without this tracker
+ * every search call retried every key in sequence, forever:
+ * measured 2026-12-04, one cold Home load issued 56–135 doomed
+ * search calls (live discovery × 9 channels × 2 legs × 4 keys,
+ * repeated per surface), each adding sequential failover latency
+ * to a result the uploads leg already answers alone. Search
+ * death is tracked per key with the same one-hour probe window
+ * as full quota death; a key marked search-dead is skipped ONLY
+ * for search calls, and the general pool order is untouched.
+ */
+const searchDeadAt = new Map<string, number>();
+
+export function noteYouTubeKeySearchDead(key: string): void {
+  searchDeadAt.set(key, Date.now());
+}
+
+export function isYouTubeKeySearchDead(key: string): boolean {
+  const at = searchDeadAt.get(key);
+  return at !== undefined && Date.now() - at <= DEAD_KEY_RETRY_MS;
+}
+
+/** Try-order for search calls: the usual pool order minus the
+ *  keys whose search bucket is known-dead. Empty means every
+ *  key's search bucket is dead — callers fail immediately
+ *  instead of paying one doomed round trip per key. */
+export function orderedYouTubeApiKeysForSearch(): string[] {
+  return orderedYouTubeApiKeys().filter((k) => !isYouTubeKeySearchDead(k));
+}

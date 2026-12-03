@@ -100,6 +100,24 @@ export function listThumbnailUrl(youtubeVideoId: string | null, storedUrl: strin
 }
 
 /**
+ * SW v138: poster-sized variant for the Home Shorts shelf. The
+ * shelf renders 108×192 CSS px (216×384 device px at DPR 2), but
+ * the pool items carry the API's maxresdefault URL (1280×720,
+ * ~150–400 KB each — 17 of them, ~1.9 MB, on one measured Home
+ * load). hqdefault (480×360) centre-crops to 202×360 under the
+ * shelf's cover fit — visually identical at that slot, ~5×
+ * fewer bytes. Custom (non-ytimg) URLs and every other variant
+ * pass through untouched.
+ */
+export function shelfThumbnailUrl(storedUrl: string | null): string | null {
+  if (!storedUrl) return null;
+  return storedUrl.replace(
+    /^(https:\/\/i\.ytimg\.com\/vi\/[^/]+\/)(?:maxresdefault|sddefault)\.jpg/,
+    '$1hqdefault.jpg',
+  );
+}
+
+/**
  * True when the stored thumbnail is NOT simply this video's own
  * YouTube image — i. an admin-set custom thumbnail (an uploaded data
  * URI, or any non-YouTube URL). A stored ytimg URL for the same video

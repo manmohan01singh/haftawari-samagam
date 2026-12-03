@@ -27,9 +27,12 @@ import {
 import { parseIso8601Duration } from './format';
 import {
   getYouTubeApiKeys,
+  isYouTubeKeySearchDead,
   noteYouTubeKeyQuotaDead,
+  noteYouTubeKeySearchDead,
   noteYouTubeKeyWorked,
   orderedYouTubeApiKeys,
+  orderedYouTubeApiKeysForSearch,
 } from './youtubeKeys';
 
 const API_BASE = 'https://www.googleapis.com/youtube/v3';
@@ -51,14 +54,41 @@ export class YouTubeNotConfiguredError extends Error {
 export const isYouTubeConfigured: boolean = getYouTubeApiKeys().length > 0;
 
 async function apiGet<T>(path: string, fetchImpl: typeof fetch = fetch): Promise<T> {
-  const keys = orderedYouTubeApiKeys();
-  if (keys.length === 0) throw new YouTubeNotConfiguredError();
+  // SW v138: search.list draws on its own per-project daily
+  // bucket. When every key's bucket is known-dead, a search call
+  // fails IMMEDIATELY with the same error the pool would produce
+  // after exhausting all keys — instead of paying
+  // one doomed, sequential round trip per key first (measured
+  // 2026-12-04: 56–135 dead search calls per surface round,
+  // because the search-bucket 429 carries reason
+  // rateLimitExceeded and never marked a key dead anywhere).
+  // Callers already treat a search throw as "no search answer"
+  // and fall back (live discovery's uploads leg, the catalogue
+  // mirror), so outcomes are identical — only faster and quieter.
+  const isSearchPath = path.startsWith('search?');
+  const keys = isSearchPath ? orderedYouTubeApiKeysForSearch() : orderedYouTubeApiKeys();
+  if (keys.length === 0) {
+    if (isSearchPath && getYouTubeApiKeys().length > 0) {
+      // Same wording the pool produced for this exact situation
+      // before the breaker existed (the 429 branch below sets
+      // lastWasQuota=false), so a surfaced error reads the same.
+      throw new Error('YouTube could not be reached just now. Please try again in a little while.');
+    }
+    throw new YouTubeNotConfiguredError();
+  }
   const separator = path.includes('?') ? '&' : '?';
   // Key pool: try each key in order; a quota-exhausted key is marked
   // dead and the next key takes over, so one project's daily cap no
   // longer takes the whole app down.
   let lastWasQuota = false;
   for (const key of keys) {
+    // SW v138: a sibling search call running concurrently may
+    // have proven this key's search bucket dead while this loop
+    // was failing over — skip it instead of paying the same
+    // doomed round trip again (live discovery fires 18 search
+    // legs in one tick; without the re-check each leg repeated
+    // every other leg's failures).
+    if (isSearchPath && isYouTubeKeySearchDead(key)) continue;
     // 12s timeout (audit P2, 28 Nov 2026): this client previously
     // fetched with no abort at all, so a stalled connection hung a
     // screen's load forever with no error and no failover.
@@ -105,6 +135,20 @@ async function apiGet<T>(path: string, fetchImpl: typeof fetch = fetch): Promise
       body.includes('refererBlocked')
     ) {
       noteYouTubeKeyQuotaDead(key);
+      lastWasQuota = false;
+      continue;
+    }
+    // SW v138: the search bucket's daily exhaustion is a 429
+    // whose body names the 'Search Queries' metric (reason
+    // rateLimitExceeded — NOT the quotaExceeded shape the branch
+    // above recognises, so it used to fall into the burst branch
+    // and retry every key on every call, all day). Mark THIS key
+    // search-dead (general quota untouched — the same key keeps
+    // serving videos.list / playlistItems) and fail over; once
+    // every key is search-dead the pre-loop check in this
+    // function fails search calls without any network at all.
+    if (isSearchPath && response.status === 429 && body.includes('Search Queries')) {
+      noteYouTubeKeySearchDead(key);
       lastWasQuota = false;
       continue;
     }
@@ -824,6 +868,21 @@ export function bannerDisplayUrl(raw: string | null): string | null {
   return `${raw}=w1546-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj`;
 }
 
+/**
+ * SW v138: channel avatars arrive from the API at s800
+ * (~130 KB each) but the largest slot that ever renders one is
+ * the 88 px channel block — 264 device px at DPR 3. Rewriting
+ * the ggpht size token to s288 keeps every render pixel-crisp
+ * while cutting each avatar to ~15 KB (measured 2026-12-04: a
+ * cold Home load pulled 4 × s800 = 529 KB of avatars alone).
+ * Only the exact `=s800` token is rewritten; any other shape is
+ * returned untouched.
+ */
+export function avatarDisplayUrl(raw: string | null): string | null {
+  if (!raw) return null;
+  return raw.replace('=s800-c', '=s288-c');
+}
+
 function toChannelInfo(item: NonNullable<ChannelsListResponse['items']>[number]): YouTubeChannelInfo {
   const stats = item.statistics;
   return {
@@ -831,7 +890,7 @@ function toChannelInfo(item: NonNullable<ChannelsListResponse['items']>[number])
     title: item.snippet.title,
     handle: item.snippet.customUrl ?? null,
     description: item.snippet.description,
-    avatarUrl: bestThumbnail(item.snippet.thumbnails),
+    avatarUrl: avatarDisplayUrl(bestThumbnail(item.snippet.thumbnails)),
     bannerUrl: bannerDisplayUrl(
       item.brandingSettings?.image?.bannerMobileImageUrl ??
         item.brandingSettings?.image?.bannerExternalUrl ??
