@@ -48,6 +48,7 @@ import {
 } from '../components/AdminUi';
 import { DateTimeField } from '../components/DateTimeField';
 import { formatDateTimeHuman } from '../components/dateTimeFormat';
+import { sessionStartVerdict } from '../sessionStartRule';
 import { PermissionSwitch } from '../components/PermissionSwitch';
 import {
   PresenterPickerSheet,
@@ -564,29 +565,48 @@ function ManagePanel({
       await goLiveNow(video, ctx.userId, presenterPick === 'original' ? null : presenter);
     }, `LIVE now: "${video.title}" — playing as a session from this moment.`);
 
-  const onScheduleSession = () =>
-    run(async () => {
-      const start = new Date(schedStartIso);
-      if (Number.isNaN(start.getTime())) {
-        throw new Error('Pick a start date and time.');
-      }
-      // Window end: ALWAYS the start + the recording's real length.
-      const end = durationKnown
-        ? new Date(start.getTime() + (video.duration_seconds as number) * 1000)
-        : null;
-      const presenter = pickedPresenter();
-      await createSession(
-        {
-          videoId: video.id,
-          title: null,
-          scheduledStartAt: start.toISOString(),
-          scheduledEndAt: end ? end.toISOString() : null,
-          channelId: presenter.channelId,
-          channelTitle: presenter.channelTitle,
-        },
-        ctx.userId,
-      );
-    }, `Session scheduled for ${formatDateTimeHuman(schedStartIso)} — it will show as UPCOMING, then NOW PLAYING at that time.`);
+  const onScheduleSession = () => {
+    // Backdated starts follow the same rule as every create path
+    // (sessionStartRule): allowed while the recording would still
+    // be playing; an already-finished window is refused.
+    const schedVerdict = sessionStartVerdict(
+      schedStartIso,
+      durationKnown
+        ? new Date(Date.parse(schedStartIso) + (video.duration_seconds as number) * 1000).toISOString()
+        : null,
+      Date.now(),
+    );
+    return run(
+      async () => {
+        const start = new Date(schedStartIso);
+        if (Number.isNaN(start.getTime())) {
+          throw new Error('Pick a start date and time.');
+        }
+        if (schedVerdict.problem) {
+          throw new Error(schedVerdict.problem);
+        }
+        // Window end: ALWAYS the start + the recording's real length.
+        const end = durationKnown
+          ? new Date(start.getTime() + (video.duration_seconds as number) * 1000)
+          : null;
+        const presenter = pickedPresenter();
+        await createSession(
+          {
+            videoId: video.id,
+            title: null,
+            scheduledStartAt: start.toISOString(),
+            scheduledEndAt: end ? end.toISOString() : null,
+            channelId: presenter.channelId,
+            channelTitle: presenter.channelTitle,
+          },
+          ctx.userId,
+        );
+      },
+      schedVerdict.liveNow
+        ? `Session LIVE now — it counts from ${formatDateTimeHuman(schedStartIso)}, so everyone joining is at the live position.`
+        : `Session scheduled for ${formatDateTimeHuman(schedStartIso)} — it will show as UPCOMING, then NOW PLAYING at that time.`,
+    );
+  };
 
   // Thumbnail (user request, 27 Nov 2026): hosted videos have no
   // YouTube thumbnail to borrow, so without one every card renders
@@ -745,12 +765,11 @@ function ManagePanel({
             PLAYING, with live chat and the real sangat count. You do not need to be here when it
             starts.
           </Text>
-          <DateTimeField
-            label="Starts"
-            value={schedStartIso}
-            onChange={setSchedStartIso}
-            minimumDate={new Date()}
-          />
+          <DateTimeField label="Starts" value={schedStartIso} onChange={setSchedStartIso} />
+          <Text style={styles.help}>
+            A start time that has already passed is fine — the session is LIVE right away,
+            counting from that time, as long as the recording would still be playing.
+          </Text>
           <Text style={styles.help}>
             {durationKnown
               ? `Ends ${formatDateTimeHuman(new Date(Date.parse(schedStartIso) + (video.duration_seconds as number) * 1000).toISOString())} — the recording's real length.`

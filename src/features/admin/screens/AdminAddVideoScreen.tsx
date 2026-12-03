@@ -53,6 +53,7 @@ import {
   friendlyError,
 } from '../components/AdminUi';
 import { DateTimeField } from '../components/DateTimeField';
+import { sessionStartVerdict } from '../sessionStartRule';
 import {
   formatDateTimeHuman,
   formatTimeHumanFromIso,
@@ -235,6 +236,12 @@ function WizardContent({
   // Step 4 — when: the cards commit directly; two of them expand
   // in place (Go LIVE's confirm, Schedule's date/time).
   const [expanded, setExpanded] = useState<'live' | 'schedule' | null>(null);
+  // BACKDATED LIVE (user, 3 Dec 2026): the Go LIVE card's optional
+  // "Samagam started at" — null means Now (the default, unchanged);
+  // a past time counts the session from that moment so everyone
+  // joins at the live position.
+  const [liveStartedAtIso, setLiveStartedAtIso] = useState<string | null>(null);
+  const [liveStartError, setLiveStartError] = useState<string | null>(null);
   const [schedStartIso, setSchedStartIso] = useState<string>(defaultStartIso);
   const [schedEndIso, setSchedEndIso] = useState<string | null>(null);
   const [endChangeOpen, setEndChangeOpen] = useState(false);
@@ -741,12 +748,27 @@ function WizardContent({
   const runOutcome = async (when: WhenKind) => {
     if (deployBusy || !video) return;
     if (when === 'schedule') {
-      if (new Date(schedStartIso).getTime() <= Date.now()) {
-        setDeployError('Start must be in the future — pick a later date or time.');
+      // Backdated starts are allowed while the session would still
+      // be running (see sessionStartRule) — only an already-
+      // finished window is refused.
+      const verdict = sessionStartVerdict(schedStartIso, effectiveEndIso, Date.now());
+      if (verdict.problem) {
+        setDeployError(verdict.problem);
         return;
       }
       if (effectiveEndIso && Date.parse(effectiveEndIso) <= Date.parse(schedStartIso)) {
         setDeployError('The end must be after the start — check the end time.');
+        return;
+      }
+    }
+    if (when === 'live' && liveStartedAtIso) {
+      const endIso =
+        video.duration_seconds != null
+          ? new Date(Date.parse(liveStartedAtIso) + video.duration_seconds * 1000).toISOString()
+          : null;
+      const verdict = sessionStartVerdict(liveStartedAtIso, endIso, Date.now());
+      if (verdict.problem) {
+        setDeployError(verdict.problem);
         return;
       }
     }
@@ -822,11 +844,24 @@ function WizardContent({
           v,
           ctx.userId,
           presenterPick === 'original' ? null : presenter,
+          liveStartedAtIso,
         );
+        const liveVerdict = liveStartedAtIso
+          ? sessionStartVerdict(
+              liveStartedAtIso,
+              v.duration_seconds != null
+                ? new Date(Date.parse(liveStartedAtIso) + v.duration_seconds * 1000).toISOString()
+                : null,
+              Date.now(),
+            )
+          : null;
         setResult({
           kind: 'live',
           sessionId: session.id,
-          message: `LIVE now: "${v.title}" — playing as a session from this moment, presented by ${presenterLabel}.`,
+          message:
+            liveVerdict?.liveNow && liveStartedAtIso
+              ? `LIVE now: "${v.title}" — counting from ${formatDateTime(liveStartedAtIso)}, so everyone joining is at the live position (about ${formatDuration(liveVerdict.elapsedSeconds)} in), presented by ${presenterLabel}.`
+              : `LIVE now: "${v.title}" — playing as a session from this moment, presented by ${presenterLabel}.`,
         });
         return;
       }
@@ -852,10 +887,13 @@ function WizardContent({
         ctx.userId,
       );
       setVideo(v);
+      const scheduleVerdict = sessionStartVerdict(startIso, endIso, Date.now());
       setResult({
         kind: 'schedule',
         sessionId: session.id,
-        message: `Session scheduled — starts ${formatDateTime(startIso)}${endIso ? `, ends ${formatDateTime(endIso)}` : ''}. It shows as UPCOMING, then NOW PLAYING at that time.`,
+        message: scheduleVerdict.liveNow
+          ? `Session LIVE now — it counts from ${formatDateTime(startIso)}, so everyone joining is at the live position (about ${formatDuration(scheduleVerdict.elapsedSeconds)} in)${endIso ? `, and it ends ${formatDateTime(endIso)}` : ''}.`
+          : `Session scheduled — starts ${formatDateTime(startIso)}${endIso ? `, ends ${formatDateTime(endIso)}` : ''}. It shows as UPCOMING, then NOW PLAYING at that time.`,
       });
     } catch (err) {
       setDeployError(displayError(err));
@@ -1316,10 +1354,58 @@ function WizardContent({
                 It will play now as a session, for its full length (
                 {formatDuration(video?.duration_seconds ?? null)}), presented by {presenterLabel}.
               </Text>
+              {liveStartedAtIso == null ? (
+                <Pressable
+                  style={styles.addRow}
+                  onPress={() => {
+                    setLiveStartedAtIso(new Date().toISOString());
+                    setLiveStartError(null);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Samagam started earlier — set its start time"
+                >
+                  <MaterialIcons name="history" size={18} color={colors.textSecondary} />
+                  <Text style={styles.addRowText}>
+                    Samagam started earlier — set its start time
+                  </Text>
+                </Pressable>
+              ) : (
+                <>
+                  <DateTimeField
+                    label="Samagam started at"
+                    value={liveStartedAtIso}
+                    onChange={(iso) => {
+                      setLiveStartedAtIso(iso);
+                      const endIso =
+                        video?.duration_seconds != null
+                          ? new Date(
+                              Date.parse(iso) + video.duration_seconds * 1000,
+                            ).toISOString()
+                          : null;
+                      setLiveStartError(sessionStartVerdict(iso, endIso, Date.now()).problem);
+                    }}
+                  />
+                  <Text style={styles.help}>
+                    The session counts from this time, so everyone joining is at the live
+                    position
+                    {video?.duration_seconds != null
+                      ? ` — and it ends ${formatDateTimeHuman(new Date(Date.parse(liveStartedAtIso) + video.duration_seconds * 1000).toISOString())}, the recording's real length.`
+                      : '.'}
+                  </Text>
+                  {liveStartError ? <ErrorBanner message={liveStartError} /> : null}
+                  <AdminButton
+                    title="Use Now instead"
+                    onPress={() => {
+                      setLiveStartedAtIso(null);
+                      setLiveStartError(null);
+                    }}
+                  />
+                </>
+              )}
               <ConfirmButton
                 title="Start LIVE now"
                 confirmTitle="Tap again to start LIVE"
-                disabled={deployBusy}
+                disabled={deployBusy || liveStartError != null}
                 onConfirm={() => void runOutcome('live')}
               />
               {committing === 'live' ? <Text style={styles.meta}>Starting…</Text> : null}
@@ -1342,8 +1428,11 @@ function WizardContent({
                   setSchedStartIso(iso);
                   setDeployError(null);
                 }}
-                minimumDate={new Date()}
               />
+              <Text style={styles.help}>
+                A start time that has already passed is fine — the session is LIVE right away,
+                counting from that time, as long as the recording would still be playing.
+              </Text>
               {effectiveEndIso ? (
                 <Text style={styles.help}>
                   Ends{' '}

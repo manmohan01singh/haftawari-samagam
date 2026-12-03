@@ -35,6 +35,7 @@ import {
 } from '../../channel/presenter';
 import { DateTimeField } from '../components/DateTimeField';
 import { formatTimeHuman } from '../components/dateTimeFormat';
+import { sessionStartVerdict } from '../sessionStartRule';
 import {
   PresenterPickerSheet,
   PresenterRow,
@@ -52,6 +53,7 @@ import {
   SectionTitle,
   createAdminStyles,
   formatDateTime,
+  formatDuration,
   sessionStatusTone,
   friendlyError,
 } from '../components/AdminUi';
@@ -113,8 +115,9 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   const [endChangeOpen, setEndChangeOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  // "Now" for the future-start check, refreshed on focus and each
-  // minute — kept in state so validation stays a pure function of it.
+  // "Now" for the start-time validation (the backdated-live rule),
+  // refreshed on focus and each minute — kept in state so
+  // validation stays a pure function of it.
   const [nowTs, setNowTs] = useState(0);
 
   // Admin presenter helper (presenter everywhere, user 30 Nov
@@ -224,11 +227,6 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
   );
   const schedule = useMemo(() => {
     const problems: string[] = [];
-    if (!startIso) {
-      problems.push('Pick a start date and time.');
-    } else if (nowTs > 0 && new Date(startIso).getTime() <= nowTs) {
-      problems.push('Start must be in the future.');
-    }
     const autoEndIso =
       startIso && selectedFormVideo?.duration_seconds
         ? new Date(
@@ -236,10 +234,20 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
           ).toISOString()
         : null;
     const endIso = endOverrideIso ?? autoEndIso;
+    // BACKDATED LIVE (user, 3 Dec 2026): a start that has already
+    // passed is fine while the session would still be running —
+    // it goes LIVE immediately at the elapsed position. Only a
+    // start whose END has also passed is a problem.
+    const verdict = startIso ? sessionStartVerdict(startIso, endIso, nowTs) : null;
+    if (!startIso) {
+      problems.push('Pick a start date and time.');
+    } else if (verdict?.problem) {
+      problems.push(verdict.problem);
+    }
     if (endOverrideIso && startIso && endOverrideIso <= startIso) {
       problems.push('End must be after the start.');
     }
-    return { problems, startIso, endIso, autoEndIso };
+    return { problems, startIso, endIso, autoEndIso, verdict };
   }, [startIso, endOverrideIso, selectedFormVideo, nowTs]);
 
   const grouped = useMemo(() => {
@@ -281,8 +289,12 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
       setFormError('Pick a start date and time.');
       return;
     }
-    if (new Date(startIso).getTime() <= Date.now()) {
-      setFormError('Start must be in the future.');
+    // Backdated starts are allowed while the session would still
+    // be running (see sessionStartRule) — only an already-finished
+    // window is refused.
+    const startVerdict = sessionStartVerdict(startIso, schedule.endIso, Date.now());
+    if (startVerdict.problem) {
+      setFormError(startVerdict.problem);
       return;
     }
     const endIso = schedule.endIso;
@@ -330,7 +342,9 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
       // session just created.
       setVideoId(null);
       setNotice(
-        `Session scheduled for ${formatDateTime(startIso)}. Use "Share app link" on its card below to send the sangat a link that opens this session in the app.`,
+        startVerdict.liveNow
+          ? `Session is LIVE now — it counts from ${formatDateTime(startIso)}, so everyone joining is at the live position (about ${formatDuration(startVerdict.elapsedSeconds)} in). Use "Share app link" on its card below to send the sangat a link that opens this session in the app.`
+          : `Session scheduled for ${formatDateTime(startIso)}. Use "Share app link" on its card below to send the sangat a link that opens this session in the app.`,
       );
     } catch (err) {
       setFormError(friendlyError(err));
@@ -665,8 +679,11 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
             setStartIso(iso);
             setFormError(null);
           }}
-          minimumDate={new Date()}
         />
+        <Text style={styles.help}>
+          A start time that has already passed is fine — the session goes LIVE right away,
+          counting from that time, as long as the recording would still be playing.
+        </Text>
         {schedule.endIso ? (
           <Text style={styles.help}>
             Ends {formatDateTime(schedule.endIso)}
@@ -711,6 +728,9 @@ function SessionsContent({ ctx }: { ctx: AdminContext }) {
             <Text style={styles.previewText}>
               Starts: {formatDateTime(schedule.startIso)}
               {schedule.endIso ? `\nEnds: ${formatDateTime(schedule.endIso)}` : ''}
+              {schedule.verdict?.liveNow
+                ? `\nThis start has already passed — the session will be LIVE right away, playing at the live position (about ${formatDuration(schedule.verdict.elapsedSeconds)} in).`
+                : ''}
             </Text>
           </View>
         ) : null}

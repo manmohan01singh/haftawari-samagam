@@ -882,6 +882,7 @@ export async function goLiveNow(
   video: Video,
   actorId: string,
   channelOverride?: { channelId: string | null; channelTitle: string | null } | null,
+  startedAtIso?: string | null,
 ): Promise<SamagamSession> {
   let v = video;
   if (v.publish_state !== 'published') {
@@ -892,7 +893,12 @@ export async function goLiveNow(
   // older row never learned it — unless the flow's picker chose
   // another channel, which arrives as channelOverride.
   v = await ensureVideoChannel(v, actorId);
-  const startIso = new Date().toISOString();
+  // BACKDATED LIVE (user, 3 Dec 2026): the flows may pass the
+  // moment the samagam actually started ("Samagam started at") —
+  // the session then counts from THAT moment and every viewer
+  // joins at the elapsed position. No choice made → start is
+  // this moment, exactly as before.
+  const startIso = startedAtIso ?? new Date().toISOString();
   const endIso =
     v.duration_seconds != null
       ? new Date(Date.parse(startIso) + v.duration_seconds * 1000).toISOString()

@@ -65,6 +65,7 @@ import {
 } from '../components/AdminUi';
 import { DateTimeField } from '../components/DateTimeField';
 import { formatDateTimeHuman } from '../components/dateTimeFormat';
+import { sessionStartVerdict } from '../sessionStartRule';
 import {
   PresenterPickerSheet,
   PresenterRow,
@@ -162,6 +163,12 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
   // Sheets: Make-live (P0-5), More (P0-3: menu / category / schedule
   // modes), and the shared presenter sheet (P0-4).
   const [liveFor, setLiveFor] = useState<Video | null>(null);
+  // BACKDATED LIVE (user, 3 Dec 2026): the make-live sheet's
+  // optional "Samagam started at" — null means Now (the one-tap
+  // default, unchanged); a past time counts the session from
+  // that moment so everyone joins at the live position.
+  const [liveStartedAtIso, setLiveStartedAtIso] = useState<string | null>(null);
+  const [liveStartError, setLiveStartError] = useState<string | null>(null);
   const [moreFor, setMoreFor] = useState<Video | null>(null);
   const [moreMode, setMoreMode] = useState<'menu' | 'category' | 'schedule'>('menu');
   const [presenterContext, setPresenterContext] = useState<PresenterContext | null>(null);
@@ -235,7 +242,21 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
     return map;
   }, [videos, allSessions, loadedAtMs]);
 
-  const onGoLive = async (video: Video, pick: string) => {
+  const onGoLive = async (video: Video, pick: string, startedAtIso?: string | null) => {
+    // Backdated start (the sheet's "Samagam started at"): allowed
+    // while the recording would still be playing; an already-
+    // finished window is refused before anything is written.
+    const backdateEndIso =
+      startedAtIso && video.duration_seconds != null
+        ? new Date(Date.parse(startedAtIso) + video.duration_seconds * 1000).toISOString()
+        : null;
+    const backdateVerdict = startedAtIso
+      ? sessionStartVerdict(startedAtIso, backdateEndIso, Date.now())
+      : null;
+    if (backdateVerdict?.problem) {
+      setError(backdateVerdict.problem);
+      return;
+    }
     setBusyId(video.id);
     setError(null);
     setNotice(null);
@@ -269,15 +290,24 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
           : pickedChannel
             ? { channelId: pickedChannel.youtubeChannelId, channelTitle: pickedChannel.title }
             : null,
+        startedAtIso ?? null,
       );
       setNotice(
-        `LIVE now: "${video.title}" — it is playing as a session from this moment${
-          isAdminPick
-            ? `, presented as ${ADMIN_PRESENTER_TITLE}`
-            : pickedChannel
-              ? `, presented under ${pickedChannel.title}`
-              : ''
-        }.`,
+        backdateVerdict?.liveNow && startedAtIso
+          ? `LIVE now: "${video.title}" — counting from ${formatDateTime(startedAtIso)}, so everyone joining is at the live position (about ${formatDuration(backdateVerdict.elapsedSeconds)} in)${
+              isAdminPick
+                ? `, presented as ${ADMIN_PRESENTER_TITLE}`
+                : pickedChannel
+                  ? `, presented under ${pickedChannel.title}`
+                  : ''
+            }.`
+          : `LIVE now: "${video.title}" — it is playing as a session from this moment${
+              isAdminPick
+                ? `, presented as ${ADMIN_PRESENTER_TITLE}`
+                : pickedChannel
+                  ? `, presented under ${pickedChannel.title}`
+                  : ''
+            }.`,
       );
       await load();
     } catch (err) {
@@ -398,8 +428,16 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
 
   const onScheduleFromSheet = async (video: Video) => {
     if (sheetBusy) return;
-    if (new Date(sheetStartIso).getTime() <= Date.now()) {
-      setSheetError('Start must be in the future — pick a later date or time.');
+    // Backdated starts are allowed while the session would still
+    // be running (see sessionStartRule) — only an already-
+    // finished window is refused.
+    const sheetEndIso =
+      video.duration_seconds != null
+        ? new Date(Date.parse(sheetStartIso) + video.duration_seconds * 1000).toISOString()
+        : null;
+    const sheetVerdict = sessionStartVerdict(sheetStartIso, sheetEndIso, Date.now());
+    if (sheetVerdict.problem) {
+      setSheetError(sheetVerdict.problem);
       return;
     }
     setSheetBusy(true);
@@ -434,7 +472,9 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
       );
       setMoreFor(null);
       setNotice(
-        `Session scheduled: "${v.title}" starts ${formatDateTime(sheetStartIso)} — it shows as UPCOMING, then NOW PLAYING at that time.`,
+        sheetVerdict.liveNow
+          ? `Session LIVE now: "${v.title}" counts from ${formatDateTime(sheetStartIso)} — everyone joining is at the live position (about ${formatDuration(sheetVerdict.elapsedSeconds)} in).`
+          : `Session scheduled: "${v.title}" starts ${formatDateTime(sheetStartIso)} — it shows as UPCOMING, then NOW PLAYING at that time.`,
       );
       await load();
     } catch (err) {
@@ -661,7 +701,11 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
               title="Go LIVE"
               variant="primary"
               disabled={busy}
-              onPress={() => setLiveFor(video)}
+              onPress={() => {
+                setLiveStartedAtIso(null);
+                setLiveStartError(null);
+                setLiveFor(video);
+              }}
             />
           )}
           {video.publish_state === 'published' ? (
@@ -834,6 +878,59 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
                     ? `It will play now as a session, for its full length (${formatDuration(liveFor.duration_seconds)}), and show as NOW PLAYING.`
                     : 'It will play now as a session and show as NOW PLAYING. Its length is not measured yet — it is measured when the session is created, and a session cannot start until its real length is known.'}
                 </Text>
+                {liveStartedAtIso == null ? (
+                  <Pressable
+                    style={styles.startedAtRow}
+                    onPress={() => {
+                      setLiveStartedAtIso(new Date().toISOString());
+                      setLiveStartError(null);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Samagam started earlier — set its start time"
+                  >
+                    <MaterialIcons name="history" size={18} color={colors.textSecondary} />
+                    <Text style={styles.startedAtText}>
+                      Samagam started earlier — set its start time
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <>
+                    <DateTimeField
+                      label="Samagam started at"
+                      value={liveStartedAtIso}
+                      onChange={(iso) => {
+                        setLiveStartedAtIso(iso);
+                        const endIso =
+                          liveFor.duration_seconds != null
+                            ? new Date(
+                                Date.parse(iso) + liveFor.duration_seconds * 1000,
+                              ).toISOString()
+                            : null;
+                        setLiveStartError(
+                          sessionStartVerdict(iso, endIso, Date.now()).problem,
+                        );
+                      }}
+                    />
+                    <Text style={styles.help}>
+                      {liveFor.duration_seconds != null
+                        ? `Ends ${formatDateTimeHuman(new Date(Date.parse(liveStartedAtIso) + liveFor.duration_seconds * 1000).toISOString())} — the recording's real length. The session counts from the time above, so everyone joining is at the live position.`
+                        : 'The session counts from the time above, so everyone joining is at the live position.'}
+                    </Text>
+                    {liveStartError ? (
+                      <Text style={styles.sheetError}>{liveStartError}</Text>
+                    ) : null}
+                    <Pressable
+                      style={styles.cancelRow}
+                      onPress={() => {
+                        setLiveStartedAtIso(null);
+                        setLiveStartError(null);
+                      }}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.cancelText}>Use Now instead</Text>
+                    </Pressable>
+                  </>
+                )}
                 <PresenterRow
                   pick={effectiveLivePick(liveFor)}
                   video={liveFor}
@@ -843,10 +940,14 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
                 <Pressable
                   style={styles.startLiveButton}
                   onPress={() => {
+                    if (liveStartError) return;
                     const target = liveFor;
                     const pick = effectiveLivePick(target);
+                    const startedAt = liveStartedAtIso;
                     setLiveFor(null);
-                    void onGoLive(target, pick);
+                    setLiveStartedAtIso(null);
+                    setLiveStartError(null);
+                    void onGoLive(target, pick, startedAt);
                   }}
                   accessibilityRole="button"
                   accessibilityLabel="Start LIVE now"
@@ -976,8 +1077,12 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
                     setSheetStartIso(iso);
                     setSheetError(null);
                   }}
-                  minimumDate={new Date()}
                 />
+                <Text style={styles.help}>
+                  A start time that has already passed is fine — the session is LIVE right
+                  away, counting from that time, as long as the recording would still be
+                  playing.
+                </Text>
                 <Text style={styles.help}>
                   {moreFor.duration_seconds != null
                     ? `Ends ${formatDateTimeHuman(new Date(Date.parse(sheetStartIso) + moreFor.duration_seconds * 1000).toISOString())} — the recording's real length.`
@@ -1170,4 +1275,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   startLiveText: { ...typography.chip, color: '#FFFFFF', fontSize: 15 },
   cancelRow: { minHeight: 48, alignItems: 'center', justifyContent: 'center' },
   cancelText: { ...typography.chip, color: colors.textSecondary },
+  startedAtRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: 40,
+  },
+  startedAtText: { ...typography.chip, color: colors.textSecondary },
 });
