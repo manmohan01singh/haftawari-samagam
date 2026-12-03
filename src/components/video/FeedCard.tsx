@@ -14,7 +14,7 @@ import { LiveWatchingMetaText } from '../../features/presence/WatchingCount';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { IkOnkarMark } from '../layout/IkOnkarMark';
 import { useAmbientTint } from '../../features/home/ambient/useAmbientTint';
-import { AmbientBackdrop } from '../../features/home/ambient/AmbientBackdrop';
+import { AmbientBackdrop, AmbientBodyWash } from '../../features/home/ambient/AmbientBackdrop';
 
 interface FeedCardProps {
   data: CardVideoData;
@@ -281,6 +281,7 @@ export const FeedCard = memo(function FeedCard({
       ) : null}
       {thumbnail}
       <View style={[styles.body, ambientTint ? styles.bodyAmbient : null]}>
+        {ambientTint ? <AmbientBodyWash tint={ambientTint} /> : null}
         <Text style={styles.title} numberOfLines={2} ellipsizeMode="tail">
           {data.title}
         </Text>

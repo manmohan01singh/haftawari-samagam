@@ -13,18 +13,23 @@
  *       neutral tint (primary ≈ secondary, no invented hue);
  *       an all-transparent frame and an empty buffer yield null.
  *   A2  toPastel: the most saturated source colours (pure red /
- *       green / blue / magenta) all land with lightness ≥ 0.84
- *       and saturation ≤ 0.42 — soft pastel, never neon.
+ *       green / blue / magenta) all land with lightness ≥ 0.82,
+ *       saturation ≤ 0.43 and WCAG relative luminance ≥ 0.67 —
+ *       soft pastel, never neon (SW v139 retune: mix 0.48, HSL
+ *       lightness floor 0.84, luminance floor 0.68).
  *   A3  Readability budget: for the same worst-case colours,
- *       the pastel blended over the light surface at the text
- *       zone's peak combined alpha keeps WCAG contrast ≥ 7 for
- *       the title text (#0F0F0F standard / #2A2019 cream) and
- *       ≥ 4.5 for the channel/meta text (#606060 / #7C6C58).
+ *       the pastel blended over each light theme's page ground
+ *       at the TITLE zone's peak alpha keeps WCAG contrast ≥ 7
+ *       for the title text (#0F0F0F standard / #2A2019 cream),
+ *       and at the META zone's peak alpha keeps ≥ 4.5 for the
+ *       channel/meta text (#606060 / #7C6C58).
  *   A4  The native decode path, driven for real: base64 vectors
  *       round-trip; a synthetic JPEG (encoded here with
  *       jpeg-js) decodes back to pixels whose analysis finds
- *       the frame's colour families; garbage input yields null,
- *       never a throw.
+ *       the frame's colour families; raw bytes decode via
+ *       pixelsFromJpegBytes; stride sampling shrinks a decoded
+ *       frame to ~24px wide and still analyses; garbage input
+ *       yields null, never a throw.
  *   A5  extractionUrlFor: i.ytimg.com variants rewrite to
  *       mqdefault; data URIs and other hosts pass through.
  *   A6  Wiring (source shape): the preference defaults OFF and
@@ -33,7 +38,19 @@
  *       theme; FeedCard renders the backdrop only with a tint
  *       and makes the body transparent only then (toggle OFF =
  *       the v134 tree); Home passes `ambient` on its cards;
- *       sw.js + buildInfo in lockstep at v135.
+ *       sw.js + buildInfo in lockstep at v139. SW v139 wiring:
+ *       the body wash is a separate body-anchored component
+ *       whose gradient carries the 0.42 / 0.16 zone caps; the
+ *       native extractor no longer touches expo-file-system or
+ *       expo-image-manipulator; the resolver feeds the ambient
+ *       diagnostics counters and Settings → About shows them.
+ *   A7  Visibility floor (SW v139): the audit's four REAL
+ *       thumbnails (scripts/fixtures/ambient/) run through the
+ *       app's own pipeline — decode, stride-sample, analyse,
+ *       pastel — and the composite behind the title (pastel at
+ *       the title zone's peak alpha over the plain surface)
+ *       must land at ΔE 5.5–11 (CIE76): the v135 build measured
+ *       ΔE 1.0–2.4 here, which is why the user could not see it.
  *
  * The visual proof (two differently-tinted cards, thumbnails
  * pixel-identical, dark mode bare, toggle-off identical) runs
@@ -87,9 +104,11 @@ const {
   contrastRatio,
   blendOver,
   extractionUrlFor,
-  AMBIENT_TEXT_ZONE_MAX_ALPHA,
+  relativeLuminance,
+  AMBIENT_TITLE_ZONE_MAX_ALPHA,
+  AMBIENT_META_ZONE_MAX_ALPHA,
 } = math;
-const { base64ToBytes, pixelsFromJpegBase64 } = jpegPixels;
+const { base64ToBytes, pixelsFromJpegBase64, pixelsFromJpegBytes, strideSamplePixels } = jpegPixels;
 
 function frame(w, h, painter) {
   const data = new Uint8Array(w * h * 4);
@@ -175,7 +194,7 @@ function hueNear(h, target, tol) {
 }
 
 // ----------------------------------------------------------------
-// A2 — pastel mapping bounds.
+// A2 — pastel mapping bounds (SW v139 tuning).
 // ----------------------------------------------------------------
 {
   const vivid = [
@@ -193,21 +212,26 @@ function hueNear(h, target, tol) {
     const l = (max + min) / 2;
     const d = max - min;
     const s = d === 0 ? 0 : l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    const lum = relativeLuminance(p);
     check(
       `A2 pastel of rgb(${r},${g},${b}) stays soft`,
-      l >= 0.86 && s <= 0.43,
-      `→ rgb(${p.r},${p.g},${p.b}) L ${l.toFixed(2)} S ${s.toFixed(2)}`,
+      l >= 0.82 && s <= 0.43 && lum >= 0.67,
+      `→ rgb(${p.r},${p.g},${p.b}) L ${l.toFixed(2)} S ${s.toFixed(2)} lum ${lum.toFixed(2)}`,
     );
   }
 }
 
 // ----------------------------------------------------------------
-// A3 — readability budget at the text zone's peak alpha.
+// A3 — readability budget at the two text zones' peak alphas.
+// The blend surface is each theme's page ground — that is what
+// actually sits behind the card body (the body gives up its
+// opaque surface when a tint is live).
 // ----------------------------------------------------------------
 {
   const surfaces = [
-    { name: 'standard light', surface: { r: 255, g: 255, b: 255 }, title: { r: 0x0f, g: 0x0f, b: 0x0f }, meta: { r: 0x60, g: 0x60, b: 0x60 } },
-    { name: 'cream', surface: { r: 255, g: 255, b: 255 }, title: { r: 0x2a, g: 0x20, b: 0x19 }, meta: { r: 0x7c, g: 0x6c, b: 0x58 } },
+    { name: 'standard light', surface: { r: 0xf8, g: 0xf8, b: 0xf8 }, title: { r: 0x0f, g: 0x0f, b: 0x0f }, meta: { r: 0x60, g: 0x60, b: 0x60 } },
+    { name: 'cream', surface: { r: 0xfa, g: 0xf7, b: 0xef }, title: { r: 0x2a, g: 0x20, b: 0x19 }, meta: { r: 0x7c, g: 0x6c, b: 0x58 } },
+    { name: 'plain white', surface: { r: 255, g: 255, b: 255 }, title: { r: 0x0f, g: 0x0f, b: 0x0f }, meta: { r: 0x60, g: 0x60, b: 0x60 } },
   ];
   const vivid = [
     [255, 0, 0],
@@ -216,25 +240,27 @@ function hueNear(h, target, tol) {
     [20, 20, 200],
     [200, 120, 0],
     [0, 150, 60],
+    [120, 10, 10],
   ];
   for (const themeCase of surfaces) {
     let worstTitle = Infinity;
     let worstMeta = Infinity;
     for (const [r, g, b] of vivid) {
       const pastel = toPastel({ r, g, b });
-      const bg = blendOver(pastel, AMBIENT_TEXT_ZONE_MAX_ALPHA, themeCase.surface);
-      worstTitle = Math.min(worstTitle, contrastRatio(themeCase.title, bg));
-      worstMeta = Math.min(worstMeta, contrastRatio(themeCase.meta, bg));
+      const bgTitle = blendOver(pastel, AMBIENT_TITLE_ZONE_MAX_ALPHA, themeCase.surface);
+      const bgMeta = blendOver(pastel, AMBIENT_META_ZONE_MAX_ALPHA, themeCase.surface);
+      worstTitle = Math.min(worstTitle, contrastRatio(themeCase.title, bgTitle));
+      worstMeta = Math.min(worstMeta, contrastRatio(themeCase.meta, bgMeta));
     }
     check(
-      `A3 ${themeCase.name}: title contrast ≥ 7 at peak tint alpha`,
+      `A3 ${themeCase.name}: title contrast ≥ 7 at title-zone peak alpha ${AMBIENT_TITLE_ZONE_MAX_ALPHA}`,
       worstTitle >= 7,
-      `worst ${worstTitle.toFixed(1)}:1`,
+      `worst ${worstTitle.toFixed(2)}:1`,
     );
     check(
-      `A3 ${themeCase.name}: meta contrast ≥ 4.5 at peak tint alpha`,
+      `A3 ${themeCase.name}: meta contrast ≥ 4.5 at meta-zone peak alpha ${AMBIENT_META_ZONE_MAX_ALPHA}`,
       worstMeta >= 4.5,
-      `worst ${worstMeta.toFixed(1)}:1`,
+      `worst ${worstMeta.toFixed(2)}:1`,
     );
   }
 }
@@ -267,6 +293,29 @@ function hueNear(h, target, tol) {
     'A4 decoded tint keeps both colour families in play (primary is blue or red family)',
     tint && (hueNear(hueOf(tint.primary), 220, 35) || hueNear(hueOf(tint.primary), 0, 35)),
     tint ? `primary hue ${hueOf(tint.primary)?.toFixed(0)}` : 'no tint',
+  );
+
+  // SW v139: the native extractor's direct-bytes path — decode
+  // the raw bytes (no base64 round-trip, no manipulator) and
+  // stride-sample the full-size frame down before analysing.
+  const fromBytes = pixelsFromJpegBytes(new Uint8Array(encoded.data));
+  check('A4 raw JPEG bytes decode via pixelsFromJpegBytes', !!fromBytes && fromBytes.width === 24);
+  check('A4 garbage bytes → null, never a throw', pixelsFromJpegBytes(new Uint8Array([1, 2, 3, 4])) === null);
+
+  const big = frame(96, 54, (x) => (x < 48 ? [30, 90, 190, 255] : [240, 225, 195, 255]));
+  const bigEncoded = jpegJs.encode({ width: 96, height: 54, data: big }, 90);
+  const bigDecoded = pixelsFromJpegBytes(new Uint8Array(bigEncoded.data));
+  const sampled = bigDecoded ? strideSamplePixels(bigDecoded, 24) : null;
+  check(
+    'A4 stride sampling shrinks 96px wide → ~24px wide',
+    !!sampled && sampled.pixelCount >= 24 * 10 && sampled.pixelCount <= 26 * 16,
+    sampled ? `${sampled.pixelCount} px` : 'no sample',
+  );
+  const bigTint = sampled ? analysePixels(sampled.data, sampled.pixelCount) : null;
+  check(
+    'A4 stride-sampled frame analyses to the blue family',
+    !!bigTint && hueNear(hueOf(bigTint.primary), 220, 35),
+    bigTint ? `primary hue ${hueOf(bigTint.primary)?.toFixed(0)}` : 'no tint',
   );
 }
 
@@ -316,8 +365,37 @@ function hueNear(h, target, tol) {
     /ambientTint \? \(/.test(card) && /bodyAmbient/.test(card) && /useAmbientTint\(ambient && !isUpNext/.test(card),
   );
   check(
+    'A6 FeedCard renders the body wash inside the body only with a tint',
+    /ambientTint \? <AmbientBodyWash tint=\{ambientTint\} \/>/.test(card),
+  );
+  check(
     'A6 FeedCard never restyles the thumbnail for ambient',
     !/thumbnail[^\n]*ambient/i.test(card),
+  );
+
+  const backdrop = read('src/features/home/ambient/AmbientBackdrop.tsx');
+  check(
+    'A6 body wash carries the zone caps (peak 0.42 title band, ≤0.16 meta band)',
+    /stopOpacity=\{0\.42\}/.test(backdrop) && /stopOpacity=\{0\.16\}/.test(backdrop) && /AmbientBodyWash/.test(backdrop),
+  );
+
+  const nativeExtractor = read('src/features/home/ambient/extractAmbient.ts');
+  check(
+    'A6 native extractor is one-leg (no file-system / manipulator legs)',
+    !/from 'expo-file-system/.test(nativeExtractor) &&
+      !/from 'expo-image-manipulator/.test(nativeExtractor) &&
+      /pixelsFromJpegBytes/.test(nativeExtractor) &&
+      /strideSamplePixels/.test(nativeExtractor),
+  );
+
+  const cache = read('src/features/home/ambient/ambientCache.ts');
+  check(
+    'A6 resolver feeds the ambient diagnostics counters',
+    /noteAmbientReady/.test(cache) && /noteAmbientFailed/.test(cache),
+  );
+  check(
+    'A6 Settings → About shows the ambient diagnostics line',
+    settings.includes('ambientStatsLine') && settings.includes('subscribeAmbientStats'),
   );
 
   const home = read('src/screens/home/HomeScreen.tsx');
@@ -327,9 +405,63 @@ function hueNear(h, target, tol) {
   const sw = read('public/sw.js');
   const buildInfo = read('src/config/buildInfo.ts');
   check(
-    'A6 sw.js + buildInfo in lockstep at v135',
-    sw.includes("haftawari-shell-v135") && buildInfo.includes("haftawari-shell-v135"),
+    'A6 sw.js + buildInfo in lockstep at v139',
+    sw.includes("haftawari-shell-v139") && buildInfo.includes("haftawari-shell-v139"),
   );
+}
+
+// ----------------------------------------------------------------
+// A7 — visibility floor on the audit's real thumbnails.
+// The fixtures are the exact files the 2026-12-04 audit sampled
+// (the hero's custom art + three ytimg frames from the user's
+// Home). Pipeline identical to the app: decode → stride-sample
+// to ~24px → analyse → pastel → blend at the title zone's peak
+// alpha over the plain white surface → CIE76 ΔE vs that surface.
+// ----------------------------------------------------------------
+{
+  function labOf({ r, g, b }) {
+    const f = (v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    const R = f(r);
+    const G = f(g);
+    const B = f(b);
+    let X = (R * 0.4124 + G * 0.3576 + B * 0.1805) / 0.95047;
+    let Y = R * 0.2126 + G * 0.7152 + B * 0.0722;
+    let Z = (R * 0.0193 + G * 0.1192 + B * 0.9505) / 1.08883;
+    const t = (u) => (u > 0.008856 ? Math.cbrt(u) : 7.787 * u + 16 / 116);
+    X = t(X);
+    Y = t(Y);
+    Z = t(Z);
+    return { L: 116 * Y - 16, a: 500 * (X - Y), b: 200 * (Y - Z) };
+  }
+  function deltaE(c1, c2) {
+    const l1 = labOf(c1);
+    const l2 = labOf(c2);
+    return Math.sqrt((l1.L - l2.L) ** 2 + (l1.a - l2.a) ** 2 + (l1.b - l2.b) ** 2);
+  }
+  const WHITE = { r: 255, g: 255, b: 255 };
+  const fixtures = [
+    'simran-sadhna-custom-art.jpg',
+    'simran-sadhna-ytimg.jpg',
+    'takhat-frame.jpg',
+    'sgpc-live-frame.jpg',
+  ];
+  for (const name of fixtures) {
+    const bytes = fs.readFileSync(path.join(repoRoot, 'scripts/fixtures/ambient', name));
+    const px = pixelsFromJpegBytes(new Uint8Array(bytes));
+    const sampled = px ? strideSamplePixels(px, 24) : null;
+    const tint = sampled ? analysePixels(sampled.data, sampled.pixelCount) : null;
+    const dE = tint
+      ? deltaE(blendOver(toPastel(tint.primary), AMBIENT_TITLE_ZONE_MAX_ALPHA, WHITE), WHITE)
+      : 0;
+    check(
+      `A7 ${name}: composite behind title is eye-visible (ΔE 5.5–11)`,
+      !!tint && dE >= 5.5 && dE <= 11,
+      tint ? `ΔE ${dE.toFixed(1)}` : 'no tint',
+    );
+  }
 }
 
 fs.rmSync(outDir, { recursive: true, force: true });

@@ -1,68 +1,60 @@
 /**
- * Ambient tint extraction — NATIVE (SW v135).
+ * Ambient tint extraction — NATIVE (SW v135; simplified v139).
  *
- * Same contract as the web extractor, built from modules the app
- * already ships: the thumbnail is fetched to a local file
- * (expo-file-system; data-URI thumbnails are written out from
- * their base64 payload), shrunk to a 24px-wide JPEG by
- * expo-image-manipulator, and decoded to pixels by the pure-JS
- * jpeg-js codec (jpegPixels.ts) — no new native code, no dev
- * client. Any failure at any step resolves to null: the card
- * simply gets no tint, never an error state.
+ * Same contract as the web extractor, one leg since v139: fetch
+ * the thumbnail's JPEG bytes (a data-URI thumbnail decodes from
+ * its own base64 payload), decode them with the pure-JS jpeg-js
+ * codec, stride-sample the decoded buffer to ~24px wide, and
+ * aggregate with the shared ambientMath. The v135 route —
+ * expo-file-system download + expo-image-manipulator shrink +
+ * decode — carried two native-module legs whose failures were
+ * all swallowed into the same silent "no tint", impossible to
+ * distinguish from a working-but-weak tint (audit
+ * ambient-not-showing-audit-2026-12-04.md, cause 3); the audit
+ * proved jpeg-js decodes the real ytimg bytes directly, so the
+ * legs are gone and native now matches the web path's shape.
+ * Any failure still resolves to null: the card simply gets no
+ * tint, never an error state — but the resolver now counts the
+ * outcome (ambientStats), so a dead pipeline can no longer hide.
  */
-import * as FileSystem from 'expo-file-system/legacy';
-import * as ImageManipulator from 'expo-image-manipulator';
-
 import { analysePixels, extractionUrlFor, type AmbientTint } from './ambientMath';
-import { pixelsFromJpegBase64 } from './jpegPixels';
+import { base64ToBytes, pixelsFromJpegBytes, strideSamplePixels } from './jpegPixels';
 
 const SAMPLE_WIDTH = 24;
+const FETCH_TIMEOUT_MS = 6000;
 
-/** Small stable filename per source URL (djb2 hash, hex). */
-function cacheFileName(url: string): string {
-  let hash = 5381;
-  for (let i = 0; i < url.length; i += 1) {
-    hash = ((hash << 5) + hash + url.charCodeAt(i)) | 0;
-  }
-  return `ambient-${(hash >>> 0).toString(16)}.img`;
-}
-
-async function localUriFor(url: string): Promise<string | null> {
-  const dir = FileSystem.cacheDirectory;
-  if (!dir) return null;
-  const path = `${dir}${cacheFileName(url)}`;
-  try {
-    const info = await FileSystem.getInfoAsync(path);
-    if (info.exists && info.size > 0) return path;
-  } catch {
-    // Fall through and fetch it.
-  }
+async function fetchJpegBytes(url: string): Promise<Uint8Array | null> {
   if (url.startsWith('data:')) {
     const comma = url.indexOf(',');
     if (comma < 0) return null;
-    const base64 = url.slice(comma + 1);
-    await FileSystem.writeAsStringAsync(path, base64, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-    return path;
+    try {
+      return base64ToBytes(url.slice(comma + 1));
+    } catch {
+      return null;
+    }
   }
-  const result = await FileSystem.downloadAsync(extractionUrlFor(url), path);
-  return result.status === 200 ? result.uri : null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(extractionUrlFor(url), { signal: controller.signal });
+    if (!response.ok) return null;
+    const buffer = await response.arrayBuffer();
+    return new Uint8Array(buffer);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function extractAmbientColours(url: string): Promise<AmbientTint | null> {
   try {
-    const localUri = await localUriFor(url);
-    if (!localUri) return null;
-    const shrunk = await ImageManipulator.manipulateAsync(
-      localUri,
-      [{ resize: { width: SAMPLE_WIDTH } }],
-      { compress: 0.7, format: ImageManipulator.SaveFormat.JPEG, base64: true },
-    );
-    if (!shrunk.base64) return null;
-    const pixels = pixelsFromJpegBase64(shrunk.base64);
+    const bytes = await fetchJpegBytes(url);
+    if (!bytes) return null;
+    const pixels = pixelsFromJpegBytes(bytes);
     if (!pixels) return null;
-    return analysePixels(pixels.data, pixels.width * pixels.height);
+    const sampled = strideSamplePixels(pixels, SAMPLE_WIDTH);
+    return analysePixels(sampled.data, sampled.pixelCount);
   } catch {
     return null;
   }

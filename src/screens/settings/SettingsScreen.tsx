@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import {
   Linking,
   Pressable,
@@ -17,6 +17,10 @@ import { WEB_BUILD_VERSION } from '../../config/buildInfo';
 import { useAuth } from '../../features/auth';
 import { useDockInset } from '../../features/playback/useDockInset';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
+import {
+  getAmbientStatsSnapshot,
+  subscribeAmbientStats,
+} from '../../features/home/ambient/ambientStats';
 import { ConfirmModal } from '../../features/library/components/ConfirmModal';
 import { OFFICIAL_CHANNEL_ID } from '../../lib/youtube';
 import { goBackOrTab } from '../../navigation/safeBack';
@@ -109,6 +113,10 @@ export function SettingsScreen({ navigation }: Props) {
   const setVideoScale = usePreferencesStore((s) => s.setVideoScale);
   const ambientHome = usePreferencesStore((s) => s.ambientHome);
   const setAmbientHome = usePreferencesStore((s) => s.setAmbientHome);
+  // SW v139: ambient extraction diagnostics for the About block —
+  // a silent extraction failure must never hide again (audit
+  // ambient-not-showing-audit-2026-12-04.md, cause 3).
+  const ambientStatsLine = useSyncExternalStore(subscribeAmbientStats, getAmbientStatsSnapshot);
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
   // Destructive clears confirm first (deepest-audit fix): they
@@ -558,6 +566,11 @@ export function SettingsScreen({ navigation }: Props) {
                 web builds. Kept in lockstep with public/sw.js by
                 the verify gate (src/config/buildInfo.ts). */}
             <Text style={styles.profileMeta}>Build {WEB_BUILD_VERSION}</Text>
+            {/* SW v139: ambient pipeline health for this app run
+                (tints resolved vs failed) — extraction failures
+                are silent in the UI by design, so this line is
+                the one place a dead pipeline shows itself. */}
+            <Text style={styles.profileMeta}>{ambientStatsLine}</Text>
           </View>
         </View>
         <Text style={styles.aboutNote}>

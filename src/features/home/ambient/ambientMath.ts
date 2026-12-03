@@ -172,13 +172,27 @@ export function analysePixels(data: ArrayLike<number>, pixelCount: number): Ambi
 }
 
 /**
- * The light-mode pastel mapping: mix the colour strongly toward
- * white, then cap saturation and floor the lightness in HSL so
- * even a pure-red thumbnail lands as a soft blush, never a neon
- * wash. This is the ONLY mapping the backdrop renders with.
+ * The light-mode pastel mapping: mix the colour toward white,
+ * then cap saturation and floor the lightness in HSL so even a
+ * pure-red thumbnail lands as a soft blush, never a neon wash.
+ * This is the ONLY mapping the backdrop renders with.
+ *
+ * Strength (SW v139): the v135 tuning (mix 0.77, lightness floor
+ * 0.88) composited to ΔE 1.0–2.4 against the plain surface —
+ * below human perception in a scrolling feed, so the feature
+ * read as absent on the user's phone (audit
+ * ambient-not-showing-audit-2026-12-04.md). The retune: mix 0.48
+ * toward white, HSL lightness floored at 0.84, and a WCAG
+ * luminance floor of 0.68 — deep hues are luminance-poor at
+ * equal HSL lightness, and the luminance floor is what keeps
+ * the darkest realistic pastel (a navy frame) inside the
+ * readability contract. On the audit's real thumbnails the
+ * composite behind the title lands at ΔE 6.0–7.0, while the
+ * contrast battery in scripts/verify-v135-flows.mjs still holds
+ * title ≥ 7:1 and meta ≥ 4.5:1 on both light palettes.
  */
 export function toPastel(rgb: Rgb): Rgb {
-  const MIX = 0.77;
+  const MIX = 0.48;
   let r = rgb.r + (255 - rgb.r) * MIX;
   let g = rgb.g + (255 - rgb.g) * MIX;
   let b = rgb.b + (255 - rgb.b) * MIX;
@@ -202,7 +216,7 @@ export function toPastel(rgb: Rgb): Rgb {
     if (h < 0) h += 360;
   }
   const sCapped = Math.min(s, 0.42);
-  const lFloored = Math.max(l, 0.88);
+  const lFloored = Math.max(l, 0.84);
 
   // HSL → RGB.
   const c = (1 - Math.abs(2 * lFloored - 1)) * sCapped;
@@ -220,7 +234,22 @@ export function toPastel(rgb: Rgb): Rgb {
   r = (rr + m) * 255;
   g = (gg + m) * 255;
   b = (bb + m) * 255;
-  return { r: clamp255(r), g: clamp255(g), b: clamp255(b) };
+  let out: Rgb = { r: clamp255(r), g: clamp255(g), b: clamp255(b) };
+
+  // Luminance floor (SW v139): mix toward white until the
+  // pastel's WCAG relative luminance reaches 0.68. HSL lightness
+  // alone lets a deep navy pastel sit at luminance ~0.55, which
+  // is what broke the cream theme's meta-text contrast at the
+  // stronger v139 alphas; warm pastels are already above the
+  // floor and pass through untouched.
+  for (let i = 0; i < 12 && relativeLuminance(out) < 0.68; i += 1) {
+    out = {
+      r: clamp255(out.r + (255 - out.r) * 0.08),
+      g: clamp255(out.g + (255 - out.g) * 0.08),
+      b: clamp255(out.b + (255 - out.b) * 0.08),
+    };
+  }
+  return out;
 }
 
 /** `rgb(r, g, b)` CSS/RN colour string for a tint colour. */
@@ -256,17 +285,22 @@ export function blendOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
 }
 
 /**
- * The peak effective alpha the backdrop can lay over the card
- * body where the title/channel text sits. The backdrop is built
- * in two zones on purpose: the radial glows live behind the
- * thumbnail and have faded to ~0 before the body starts, and the
- * only tint behind the text is a dedicated body wash capped at
- * 0.20 — so the stacked worst case in the text zone is ~0.20,
- * and this constant carries a small safety margin over it. The
- * harness asserts readability at exactly this alpha, for the
- * most saturated source colours, in both light themes.
+ * The peak effective alphas the backdrop can lay over the card
+ * body where text sits (SW v139). The backdrop is zoned on
+ * purpose: the radial glows and the gap halos reach alpha 0
+ * before the body starts (their gradients are shaped so their
+ * ellipses close above the thumbnail/body boundary and below
+ * the card's last text line), so the ONLY tint behind text is
+ * the dedicated body wash. The wash peaks at 0.42 in the title
+ * band and has fallen to ≤ 0.16 by the channel/meta band — the
+ * meta line is the binding readability constraint (the cream
+ * theme's #7C6C58 on a near-white ground), so the two zones
+ * carry separate caps. The harness asserts readability at
+ * exactly these alphas, for the most saturated source colours,
+ * in both light themes.
  */
-export const AMBIENT_TEXT_ZONE_MAX_ALPHA = 0.24;
+export const AMBIENT_TITLE_ZONE_MAX_ALPHA = 0.42;
+export const AMBIENT_META_ZONE_MAX_ALPHA = 0.16;
 
 /**
  * Smallest thumbnail variant to sample for a YouTube image URL:

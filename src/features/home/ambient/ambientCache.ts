@@ -15,6 +15,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { AmbientTint, Rgb } from './ambientMath';
+import { noteAmbientFailed, noteAmbientReady } from './ambientStats';
 import { extractAmbientColours } from './extractAmbient';
 
 const STORAGE_KEY = 'hs.ambient.tints.v1';
@@ -116,15 +117,26 @@ export function resolveAmbient(url: string): Promise<AmbientTint | null> {
   const promise = (async () => {
     await loadPersistedOnce();
     const afterLoad = memory.get(url);
-    if (afterLoad !== undefined) return afterLoad;
+    if (afterLoad !== undefined) {
+      // A persisted tint counts as ready for the diagnostics
+      // line (ambientStats) — it is a tint this run can paint.
+      if (afterLoad) noteAmbientReady();
+      return afterLoad;
+    }
     await acquireSlot();
     try {
       const tint = await extractAmbientColours(url);
       memory.set(url, tint);
-      if (tint) persistTint(url, tint);
+      if (tint) {
+        persistTint(url, tint);
+        noteAmbientReady();
+      } else {
+        noteAmbientFailed();
+      }
       return tint;
     } catch {
       memory.set(url, null);
+      noteAmbientFailed();
       return null;
     } finally {
       releaseSlot();
