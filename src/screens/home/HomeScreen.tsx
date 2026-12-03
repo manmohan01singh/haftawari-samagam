@@ -56,7 +56,7 @@ import { useMetadataRepaint } from '../../lib/useMetadataRepaint';
 import { openVideoWithDockAwareness } from '../../features/playback/openVideo';
 import { getLiveCached, getLiveFresh, invalidateUploadsFirstPages, subscribeToLiveUpdates } from '../../features/channels/channelCache';
 import { useDockInset } from '../../features/playback/useDockInset';
-import { fetchSavedVideoIds, setVideoSaved } from '../../lib/videos';
+import { fetchSavedVideoIds, resolvePublishedRowId, setVideoSaved } from '../../lib/videos';
 import { FEED_LIST_PERF } from '../../lib/listPerf';
 import {
   getMyJoinedSessionIds,
@@ -250,7 +250,8 @@ const HomeFeedCell = memo(function HomeFeedCell({
   // API-only upload cannot be saved — the same gating Watch uses).
   // For GUESTS the actions no longer vanish (which collapsed the
   // menu to Share + Cancel): they route through the screen-root
-  // auth sheet instead. Uploads get View Channel, matching Watch.
+  // auth sheet instead. Uploads get View Channel + (SW v137) Save
+  // to playlist, matching Watch.
   const isCatalogue = item.kind === 'catalogue';
   const menuActions = useMemo(
     () => [
@@ -278,6 +279,18 @@ const HomeFeedCell = memo(function HomeFeedCell({
             },
           ]
         : [
+            {
+              // SW v137: EVERY card carries Save to playlist (user
+              // order) — uploads resolve their library row at tap
+              // time, and the sheet says so plainly when there is
+              // no row yet. Guests route to the auth sheet, exactly
+              // like the catalogue branch above.
+              key: 'playlist',
+              label: 'Save to playlist',
+              icon: 'playlist-add',
+              onPress: () =>
+                canSave ? onOpenPlaylistItem(item) : onAuthNeededItem('save this samagam to a playlist'),
+            },
             {
               key: 'channel',
               label: 'View Channel',
@@ -365,6 +378,9 @@ export function HomeScreen({ navigation }: Props) {
   const [exhausted, setExhausted] = useState(false);
   const [endReached, setEndReached] = useState(false);
   const [playlistVideoId, setPlaylistVideoId] = useState<string | null>(null);
+  // SW v137: an uploads-leg save target with no library row — the
+  // sheet opens in its not-in-library state instead of not opening.
+  const [playlistMissing, setPlaylistMissing] = useState(false);
   // Home Shorts shelf (catalogue #5, SW v111): a horizontal rail of
   // Shorts in the All feed, fed by the SAME registry-only
   // shortsFeed.fetchShorts pool as the Shorts tab and ordered
@@ -2084,7 +2100,18 @@ export function HomeScreen({ navigation }: Props) {
   );
 
   const handleOpenPlaylistItem = useCallback((item: HomeFeedItem) => {
-    if (item.kind === 'catalogue') setPlaylistVideoId(item.video.id);
+    if (item.kind === 'catalogue') {
+      setPlaylistVideoId(item.video.id);
+      return;
+    }
+    // SW v137: uploads-leg items carry only a YouTube id — resolve
+    // the library row (if the admin has added this recording) so
+    // the save sheet targets the real row; no row → the sheet's
+    // honest not-in-library state.
+    void resolvePublishedRowId(item.meta.youtubeVideoId).then((rowId) => {
+      if (rowId) setPlaylistVideoId(rowId);
+      else setPlaylistMissing(true);
+    });
   }, []);
 
   const handleToggleSaveItem = useCallback(
@@ -2600,10 +2627,14 @@ export function HomeScreen({ navigation }: Props) {
         </View>
       )}
       <AddToPlaylistSheet
-        visible={playlistVideoId != null}
+        visible={playlistVideoId != null || playlistMissing}
         userId={user?.id ?? null}
         videoId={playlistVideoId}
-        onClose={() => setPlaylistVideoId(null)}
+        notInLibrary={playlistMissing}
+        onClose={() => {
+          setPlaylistVideoId(null);
+          setPlaylistMissing(false);
+        }}
       />
       <RequireAuthSheet
         action={authAction}

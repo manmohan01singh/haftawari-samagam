@@ -32,6 +32,10 @@ import { ScreenMessage } from '../../features/library/components/ScreenMessage';
 import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { SwipeableRow } from '../../features/library/components/SwipeableRow';
 import { VideoListRow } from '../../features/library/components/VideoListRow';
+import { CardActionSheet } from '../../components/common/CardActionSheet';
+import { RequireAuthSheet } from '../../components/common/RequireAuthSheet';
+import { AddToPlaylistSheet } from '../../features/library';
+import { resolvePublishedRowId } from '../../lib/videos';
 import { ROW_LIST_PERF } from '../../lib/listPerf';
 
 type Props = NativeStackScreenProps<LibraryRootStackParamList, 'History'>;
@@ -113,6 +117,40 @@ export function HistoryScreen({ navigation }: Props) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  // SW v137: Save-to-playlist from a history row's ⋯. Account rows
+  // always carry their videos row id; device rows resolve theirs
+  // (or land in the sheet's not-in-library state). Guests route to
+  // the standard auth sheet.
+  const [menuTarget, setMenuTarget] = useState<{
+    rowId: string | null;
+    youtubeVideoId: string | null;
+  } | null>(null);
+  const [playlistVideoId, setPlaylistVideoId] = useState<string | null>(null);
+  const [playlistMissing, setPlaylistMissing] = useState(false);
+  const [authAction, setAuthAction] = useState<string | null>(null);
+  const openSaveMenu = useCallback(
+    (target: { rowId: string | null; youtubeVideoId: string | null }) => setMenuTarget(target),
+    [],
+  );
+  const runSaveToPlaylist = useCallback(() => {
+    if (!menuTarget) return;
+    if (!user) {
+      setAuthAction('save this samagam to a playlist');
+      return;
+    }
+    if (menuTarget.rowId) {
+      setPlaylistVideoId(menuTarget.rowId);
+      return;
+    }
+    if (menuTarget.youtubeVideoId) {
+      void resolvePublishedRowId(menuTarget.youtubeVideoId).then((rowId) => {
+        if (rowId) setPlaylistVideoId(rowId);
+        else setPlaylistMissing(true);
+      });
+      return;
+    }
+    setPlaylistMissing(true);
+  }, [menuTarget, user]);
 
   const reloadHistory = history.reload;
   useFocusEffect(
@@ -287,10 +325,13 @@ export function HistoryScreen({ navigation }: Props) {
           actionIcon="close"
           actionLabel="Remove from history"
           onAction={() => removeOne(item)}
+          onMenu={() =>
+            openSaveMenu({ rowId: item.video.id, youtubeVideoId: item.video.youtube_video_id })
+          }
         />
       </SwipeableRow>
     ),
-    [openHistoryVideo, removeOne],
+    [openHistoryVideo, removeOne, openSaveMenu],
   );
 
   const keyExtractor = useCallback(
@@ -375,6 +416,17 @@ export function HistoryScreen({ navigation }: Props) {
             </Text>
           </View>
           <Pressable
+            onPress={() =>
+              openSaveMenu({ rowId: item.videoRowId, youtubeVideoId: item.youtubeVideoId })
+            }
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`More actions for ${item.title}`}
+            style={styles.localRemove}
+          >
+            <MaterialIcons name="more-vert" size={20} color={colors.textSecondary} />
+          </Pressable>
+          <Pressable
             onPress={() => void removeLocal(item)}
             hitSlop={8}
             accessibilityRole="button"
@@ -387,7 +439,7 @@ export function HistoryScreen({ navigation }: Props) {
       </SwipeableRow>
       );
     },
-    [openHistoryVideo, removeLocal, colors, styles, thumbAspect],
+    [openHistoryVideo, removeLocal, colors, styles, thumbAspect, openSaveMenu],
   );
 
   /** The "On this device" heading as a list row (title + Clear +
@@ -552,6 +604,36 @@ export function HistoryScreen({ navigation }: Props) {
         busy={clearing}
         onConfirm={clearAll}
         onCancel={() => setConfirmClear(false)}
+      />
+      <CardActionSheet
+        visible={menuTarget != null}
+        onClose={() => setMenuTarget(null)}
+        actions={[
+          {
+            key: 'playlist',
+            label: 'Save to playlist',
+            icon: 'playlist-add',
+            onPress: runSaveToPlaylist,
+          },
+        ]}
+      />
+      <AddToPlaylistSheet
+        visible={playlistVideoId != null || playlistMissing}
+        userId={user?.id ?? null}
+        videoId={playlistVideoId}
+        notInLibrary={playlistMissing}
+        onClose={() => {
+          setPlaylistVideoId(null);
+          setPlaylistMissing(false);
+        }}
+      />
+      <RequireAuthSheet
+        action={authAction}
+        onDismiss={() => setAuthAction(null)}
+        onSignIn={() => {
+          setAuthAction(null);
+          navigation.navigate('SignIn');
+        }}
       />
     </View>
   );

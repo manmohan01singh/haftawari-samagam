@@ -18,6 +18,9 @@ import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { useWebPullToRefresh } from '../../components/gesture/WebPullToRefresh';
 import { apiCardData, formatDateLine } from '../../components/video/cardData';
 import { useAuth } from '../../features/auth';
+import { RequireAuthSheet } from '../../components/common/RequireAuthSheet';
+import { AddToPlaylistSheet } from '../../features/library';
+import { resolvePublishedRowId } from '../../lib/videos';
 import { useDockInset } from '../../features/playback/useDockInset';
 import { ensureDefaultFollows, readFollowedChannelIds } from '../../features/channel';
 import {
@@ -98,6 +101,18 @@ export function SubscriptionsScreen({ navigation }: Props) {
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const { user, profile } = useAuth();
+  // SW v137: Save-to-playlist sheet state — uploads resolve their
+  // library row at tap time; no row → not-in-library state; a
+  // guest → the standard auth sheet.
+  const [playlistVideoId, setPlaylistVideoId] = useState<string | null>(null);
+  const [playlistMissing, setPlaylistMissing] = useState(false);
+  const [authAction, setAuthAction] = useState<string | null>(null);
+  const openPlaylistFor = useCallback((youtubeVideoId: string) => {
+    void resolvePublishedRowId(youtubeVideoId).then((rowId) => {
+      if (rowId) setPlaylistVideoId(rowId);
+      else setPlaylistMissing(true);
+    });
+  }, []);
   // Funnel repaint tick (SW v112, #12/#41) — see renderItem.
   const funnelTick = useMetadataRepaint();
   const listRef = useRef<FlatList<YouTubeVideoMetadata>>(null);
@@ -506,6 +521,17 @@ export function SubscriptionsScreen({ navigation }: Props) {
               icon: 'share',
               onPress: () => shareVideo(item.title, item.youtubeVideoId),
             },
+            {
+              // SW v137: Save to playlist on subscription uploads
+              // too (user order — every video carries the option).
+              key: 'playlist',
+              label: 'Save to playlist',
+              icon: 'playlist-add',
+              onPress: () =>
+                user
+                  ? openPlaylistFor(item.youtubeVideoId)
+                  : setAuthAction('save this samagam to a playlist'),
+            },
           ]}
         />
       );
@@ -516,7 +542,7 @@ export function SubscriptionsScreen({ navigation }: Props) {
     // repaints the cells when a fresher funnel figure lands.
     // SW v113: liveMetaById joins the deps — the override is
     // rebuilt whenever a live check lands.
-    [channelById, avatarFor, navigation, shareVideo, liveMetaById],
+    [channelById, avatarFor, navigation, shareVideo, liveMetaById, user, openPlaylistFor],
   );
 
   const keyExtractor = useCallback((item: YouTubeVideoMetadata) => item.youtubeVideoId, []);
@@ -775,6 +801,24 @@ export function SubscriptionsScreen({ navigation }: Props) {
           />
         </View>
       )}
+      <AddToPlaylistSheet
+        visible={playlistVideoId != null || playlistMissing}
+        userId={user?.id ?? null}
+        videoId={playlistVideoId}
+        notInLibrary={playlistMissing}
+        onClose={() => {
+          setPlaylistVideoId(null);
+          setPlaylistMissing(false);
+        }}
+      />
+      <RequireAuthSheet
+        action={authAction}
+        onDismiss={() => setAuthAction(null)}
+        onSignIn={() => {
+          setAuthAction(null);
+          navigation.navigate('SignIn');
+        }}
+      />
       <Toast message={toast} />
     </View>
   );

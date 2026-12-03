@@ -404,29 +404,55 @@ export async function removePlaylistItem(playlistId: string, videoId: string): P
   if (error) throw new Error(error.message);
 }
 
+/** The exact message thrown when the video is already a member —
+ *  the save sheet matches on it to heal its checkbox instead of
+ *  surfacing an error for what is really a successful end state. */
+export const PLAYLIST_ALREADY_MEMBER_MESSAGE = 'This recording is already in that playlist.';
+
 /**
- * Append a video to a playlist at the next free position. Throws a
- * plain-language error when the video is already in the playlist
- * (the (playlist_id, video_id) primary key rejects the insert).
+ * Append a video to a playlist at the next free position. Throws
+ * PLAYLIST_ALREADY_MEMBER_MESSAGE when the video is already in the
+ * playlist (the (playlist_id, video_id) primary key rejects the
+ * insert).
+ *
+ * SW v137 (race hardening): two adds landing together — two devices,
+ * or a double-toggle racing a create — can read the SAME max
+ * position and collide on the (playlist_id, position) unique key.
+ * That collision is NOT "already a member": the insert is retried
+ * against a fresh max (bounded), so a parallel add of a DIFFERENT
+ * video can never be misreported as a duplicate membership. The two
+ * 23505s are told apart by the constraint columns PostgREST names in
+ * `details` ("Key (playlist_id, position)=…" vs
+ * "Key (playlist_id, video_id)=…").
  */
 export async function addVideoToPlaylist(playlistId: string, videoId: string): Promise<void> {
   const client = requireSupabase();
-  const { data: last, error: posError } = await client
-    .from('playlist_items')
-    .select('position')
-    .eq('playlist_id', playlistId)
-    .order('position', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (posError) throw new Error(posError.message);
-  const nextPosition = ((last as { position: number } | null)?.position ?? -1) + 1;
-  const { error } = await client
-    .from('playlist_items')
-    .insert({ playlist_id: playlistId, video_id: videoId, position: nextPosition });
-  if (error) {
-    if (error.code === '23505') throw new Error('This recording is already in that playlist.');
+  const MAX_ATTEMPTS = 5;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const { data: last, error: posError } = await client
+      .from('playlist_items')
+      .select('position')
+      .eq('playlist_id', playlistId)
+      .order('position', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (posError) throw new Error(posError.message);
+    const nextPosition = ((last as { position: number } | null)?.position ?? -1) + 1;
+    const { error } = await client
+      .from('playlist_items')
+      .insert({ playlist_id: playlistId, video_id: videoId, position: nextPosition });
+    if (!error) return;
+    if (error.code === '23505') {
+      const details = `${error.details ?? ''} ${error.message ?? ''}`;
+      if (details.includes('position') && !details.includes('video_id')) {
+        // Position collision with a parallel add — retry on a fresh max.
+        continue;
+      }
+      throw new Error(PLAYLIST_ALREADY_MEMBER_MESSAGE);
+    }
     throw new Error(error.message);
   }
+  throw new Error('Could not add the recording — please try again.');
 }
 
 /**

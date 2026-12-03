@@ -16,6 +16,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { EmptyState } from '../../components/common/EmptyState';
+import { RequireAuthSheet } from '../../components/common/RequireAuthSheet';
+import { useAuth } from '../../features/auth';
+import { AddToPlaylistSheet } from '../../features/library';
+import { resolvePublishedRowId } from '../../lib/videos';
 import { goBackOrTab } from '../../navigation/safeBack';
 import { StackTabBar } from '../../components/layout/StackTabBar';
 import { StackHeader } from '../../components/layout/StackHeader';
@@ -78,6 +82,19 @@ const liveSearchCache = new Map<string, { at: number; items: YouTubeVideoMetadat
  * entries saved before they were added, and are simply omitted then.
  */
 export function ChannelScreen({ route, navigation }: Props) {
+  const { user } = useAuth();
+  // SW v137: Save-to-playlist sheet state — an upload resolves its
+  // library row at tap time; no row → the sheet's not-in-library
+  // state; a guest → the standard auth sheet.
+  const [playlistVideoId, setPlaylistVideoId] = useState<string | null>(null);
+  const [playlistMissing, setPlaylistMissing] = useState(false);
+  const [authAction, setAuthAction] = useState<string | null>(null);
+  const openPlaylistFor = useCallback((youtubeVideoId: string) => {
+    void resolvePublishedRowId(youtubeVideoId).then((rowId) => {
+      if (rowId) setPlaylistVideoId(rowId);
+      else setPlaylistMissing(true);
+    });
+  }, []);
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   // TV fix (SW v104): measured explicit height for the banner strip
@@ -318,6 +335,17 @@ export function ChannelScreen({ route, navigation }: Props) {
                 icon: 'share',
                 onPress: () => shareVideo(item.title, item.youtubeVideoId),
               },
+              {
+                // SW v137: Save to playlist on channel uploads too
+                // (user order — every video carries the option).
+                key: 'playlist',
+                label: 'Save to playlist',
+                icon: 'playlist-add',
+                onPress: () =>
+                  user
+                    ? openPlaylistFor(item.youtubeVideoId)
+                    : setAuthAction('save this samagam to a playlist'),
+              },
             ]}
           />
         </View>
@@ -328,7 +356,7 @@ export function ChannelScreen({ route, navigation }: Props) {
     // funnel tick, so when a fresher funnel figure lands the
     // cells re-render through this same callback and repaint
     // with the figure every other surface shows.
-    [channel, navigation, columns, shareVideo, styles],
+    [channel, navigation, columns, shareVideo, styles, user, openPlaylistFor],
   );
 
   const keyExtractor = useCallback((item: YouTubeVideoMetadata) => item.youtubeVideoId, []);
@@ -782,6 +810,24 @@ export function ChannelScreen({ route, navigation }: Props) {
           </Pressable>
         </Pressable>
       </Modal>
+      <AddToPlaylistSheet
+        visible={playlistVideoId != null || playlistMissing}
+        userId={user?.id ?? null}
+        videoId={playlistVideoId}
+        notInLibrary={playlistMissing}
+        onClose={() => {
+          setPlaylistVideoId(null);
+          setPlaylistMissing(false);
+        }}
+      />
+      <RequireAuthSheet
+        action={authAction}
+        onDismiss={() => setAuthAction(null)}
+        onSignIn={() => {
+          setAuthAction(null);
+          navigation.navigate('SignIn');
+        }}
+      />
       <Toast message={toast} />
     </View>
   );

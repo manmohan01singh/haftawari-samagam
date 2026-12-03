@@ -14,6 +14,9 @@ import { goBackOrTab } from '../../navigation/safeBack';
 import { StackHeader } from '../../components/layout/StackHeader';
 import { StackTabBar } from '../../components/layout/StackTabBar';
 import { EmptyState } from '../../components/common/EmptyState';
+import { CardActionSheet } from '../../components/common/CardActionSheet';
+import { RequireAuthSheet } from '../../components/common/RequireAuthSheet';
+import { AddToPlaylistSheet } from '../../features/library';
 import { SessionCard } from '../../features/sessions/components/SessionCard';
 import { SkeletonCard } from '../../components/video/SkeletonCard';
 import { useServerClock } from '../../features/sessions/hooks/useServerClock';
@@ -109,6 +112,19 @@ export function SessionsListScreen({ navigation, route }: Props) {
   // card already opened.
   const { user, isAdmin } = useAuth();
   const presenceKeyHint = user?.id ?? null;
+  // SW v137: Save-to-playlist from a session card's ⋯ — sessions
+  // always carry a real videos row, so the target is the row id
+  // itself; a guest routes to the standard auth sheet.
+  const [menuVideoId, setMenuVideoId] = useState<string | null>(null);
+  const [playlistVideoId, setPlaylistVideoId] = useState<string | null>(null);
+  const [authAction, setAuthAction] = useState<string | null>(null);
+  const handleSaveToPlaylist = useCallback(
+    (videoId: string) => {
+      if (user) setMenuVideoId(videoId);
+      else setAuthAction('save this samagam to a playlist');
+    },
+    [user],
+  );
   // Completed-session join totals (APK v3 item 5): batch-fetched for
   // the completed set. When the totals come from the 0017 definer RPC
   // (totalsVerified) they are TRUE totals, displayed to every viewer;
@@ -503,6 +519,7 @@ export function SessionsListScreen({ navigation, route }: Props) {
         effectiveStatus={status === 'just_ended' ? 'completed' : status}
         nowMs={nowMinute}
         onPress={handlePressSession}
+        onSaveToPlaylist={handleSaveToPlaylist}
         presenceKeyHint={presenceKeyHint}
         totalJoined={
           (status === 'completed' || status === 'just_ended') &&
@@ -520,6 +537,7 @@ export function SessionsListScreen({ navigation, route }: Props) {
     [
       nowMinute,
       handlePressSession,
+      handleSaveToPlaylist,
       presenceKeyHint,
       isAdmin,
       myJoinedIds,
@@ -789,6 +807,35 @@ export function SessionsListScreen({ navigation, route }: Props) {
         />
       )}
       <StackTabBar navigation={navigation} activeTab={null} />
+      <CardActionSheet
+        visible={menuVideoId != null}
+        onClose={() => setMenuVideoId(null)}
+        actions={[
+          {
+            key: 'playlist',
+            label: 'Save to playlist',
+            icon: 'playlist-add',
+            onPress: () => {
+              setPlaylistVideoId(menuVideoId);
+              setMenuVideoId(null);
+            },
+          },
+        ]}
+      />
+      <AddToPlaylistSheet
+        visible={playlistVideoId != null}
+        userId={user?.id ?? null}
+        videoId={playlistVideoId}
+        onClose={() => setPlaylistVideoId(null)}
+      />
+      <RequireAuthSheet
+        action={authAction}
+        onDismiss={() => setAuthAction(null)}
+        onSignIn={() => {
+          setAuthAction(null);
+          navigation.navigate('SignIn');
+        }}
+      />
     </View>
   );
 }

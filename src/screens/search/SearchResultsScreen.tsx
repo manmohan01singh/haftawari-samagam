@@ -15,6 +15,9 @@ import {
   type CardVideoData,
 } from '../../components/video/cardData';
 import { useAuth } from '../../features/auth';
+import { RequireAuthSheet } from '../../components/common/RequireAuthSheet';
+import { AddToPlaylistSheet } from '../../features/library';
+import { resolvePublishedRowId } from '../../lib/videos';
 import { useChannelFollow, useOfficialChannel } from '../../features/channel';
 import { Toast, useToast } from '../../components/common/Toast';
 import { shareContent, shareFeedback } from '../../lib/share';
@@ -136,6 +139,30 @@ export function SearchResultsScreen({ route, navigation }: Props) {
   // and their text lines ran the full 1920 TV width.
   const wideList = windowWidth >= 1024;
   const { user, profile } = useAuth();
+  // SW v137: Save-to-playlist sheet state — a result with a library
+  // row targets it directly; an upload-only result resolves at tap
+  // time; no row → the sheet's not-in-library state; a guest → the
+  // standard auth sheet.
+  const [playlistVideoId, setPlaylistVideoId] = useState<string | null>(null);
+  const [playlistMissing, setPlaylistMissing] = useState(false);
+  const [authAction, setAuthAction] = useState<string | null>(null);
+  const openPlaylistForResult = useCallback(
+    (item: { videoRowId: string | null; youtubeVideoId: string | null }) => {
+      if (item.videoRowId) {
+        setPlaylistVideoId(item.videoRowId);
+        return;
+      }
+      if (item.youtubeVideoId) {
+        void resolvePublishedRowId(item.youtubeVideoId).then((rowId) => {
+          if (rowId) setPlaylistVideoId(rowId);
+          else setPlaylistMissing(true);
+        });
+        return;
+      }
+      setPlaylistMissing(true);
+    },
+    [],
+  );
   const controllerRef = useRef<ReturnType<typeof createSearchController> | null>(null);
   if (controllerRef.current === null) {
     controllerRef.current = createSearchController(300);
@@ -469,6 +496,17 @@ export function SearchResultsScreen({ route, navigation }: Props) {
                 if (item.youtubeVideoId) shareVideo(item.title, item.youtubeVideoId);
               },
             },
+            {
+              // SW v137: Save to playlist on search results too
+              // (user order — every video carries the option).
+              key: 'playlist',
+              label: 'Save to playlist',
+              icon: 'playlist-add',
+              onPress: () =>
+                user
+                  ? openPlaylistForResult(item)
+                  : setAuthAction('save this samagam to a playlist'),
+            },
           ]}
           onPress={() =>
             item.videoRowId
@@ -488,7 +526,7 @@ export function SearchResultsScreen({ route, navigation }: Props) {
         card
       );
     },
-    [channel, channelResult, navigation, shareVideo, statsMap, styles, wideList],
+    [channel, channelResult, navigation, shareVideo, statsMap, styles, wideList, user, openPlaylistForResult],
   );
 
   const keyExtractor = useCallback(
@@ -670,6 +708,20 @@ export function SearchResultsScreen({ route, navigation }: Props) {
                             icon: 'share',
                             onPress: () => shareVideo(item.title, item.youtubeVideoId),
                           },
+                          {
+                            // SW v137: Save to playlist on the channel
+                            // card's latest-video carousel too.
+                            key: 'playlist',
+                            label: 'Save to playlist',
+                            icon: 'playlist-add',
+                            onPress: () =>
+                              user
+                                ? openPlaylistForResult({
+                                    videoRowId: null,
+                                    youtubeVideoId: item.youtubeVideoId,
+                                  })
+                                : setAuthAction('save this samagam to a playlist'),
+                          },
                         ]}
                         onPress={() => navigation.navigate('Watch', { youtubeVideoId: item.youtubeVideoId })}
                       />
@@ -709,7 +761,7 @@ export function SearchResultsScreen({ route, navigation }: Props) {
       ) : null}
     </View>
     ),
-    [allItems.length, carouselCardWidth, channel, channelResult, colors, counts.all, data, didYouMean, filter, filterChips, following, hasExactMatch, latest, legRetrying, navigation, query, remoteCapped, remotePending, retryLeg, setFilter, shareVideo, styles, toggleFollow, youtubeFailed],
+    [allItems.length, carouselCardWidth, channel, channelResult, colors, counts.all, data, didYouMean, filter, filterChips, following, hasExactMatch, latest, legRetrying, navigation, query, remoteCapped, remotePending, retryLeg, setFilter, shareVideo, styles, toggleFollow, youtubeFailed, user, openPlaylistForResult],
   );
 
   const navItems: BottomNavItem[] = [
@@ -924,6 +976,24 @@ export function SearchResultsScreen({ route, navigation }: Props) {
           else if (key === 'Shorts') navigation.navigate('MainTabs', { screen: 'Shorts' });
           else if (key === 'Subscriptions') navigation.navigate('MainTabs', { screen: 'Subscriptions' });
           else navigation.navigate('MainTabs', { screen: 'Library' });
+        }}
+      />
+      <AddToPlaylistSheet
+        visible={playlistVideoId != null || playlistMissing}
+        userId={user?.id ?? null}
+        videoId={playlistVideoId}
+        notInLibrary={playlistMissing}
+        onClose={() => {
+          setPlaylistVideoId(null);
+          setPlaylistMissing(false);
+        }}
+      />
+      <RequireAuthSheet
+        action={authAction}
+        onDismiss={() => setAuthAction(null)}
+        onSignIn={() => {
+          setAuthAction(null);
+          navigation.navigate('SignIn');
         }}
       />
       <Toast message={toast} />

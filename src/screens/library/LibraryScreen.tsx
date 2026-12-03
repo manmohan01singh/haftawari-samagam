@@ -48,6 +48,9 @@ import type {
 } from '../../features/library/types';
 import type { LibraryRootStackParamList } from '../../features/library/screenTypes';
 import { CreatePlaylistSheet } from '../../features/library/components/CreatePlaylistSheet';
+import { AddToPlaylistSheet } from '../../features/library/components/AddToPlaylistSheet';
+import { CardActionSheet } from '../../components/common/CardActionSheet';
+import { resolvePublishedRowId } from '../../lib/videos';
 import { ConfirmModal } from '../../features/library/components/ConfirmModal';
 import { AvatarPickerSheet } from '../../components/avatar/AvatarPickerSheet';
 import { profileAvatarById } from '../../config/avatars';
@@ -143,6 +146,30 @@ export function LibraryScreen({ navigation }: Props) {
   // "sign in" line when the user has watched while signed out.
   const local = useLocalHistory();
   const [createOpen, setCreateOpen] = useState(false);
+  // SW v137: Continue Watching ⋯ → Save to playlist. The target
+  // carries its row id when it has one; upload-only entries resolve
+  // at action time, and no row → the sheet's not-in-library state.
+  const [cwMenuTarget, setCwMenuTarget] = useState<{
+    rowId: string | null;
+    youtubeVideoId: string | null;
+  } | null>(null);
+  const [playlistVideoId, setPlaylistVideoId] = useState<string | null>(null);
+  const [playlistMissing, setPlaylistMissing] = useState(false);
+  const runCwSaveToPlaylist = useCallback(() => {
+    if (!cwMenuTarget) return;
+    if (cwMenuTarget.rowId) {
+      setPlaylistVideoId(cwMenuTarget.rowId);
+      return;
+    }
+    if (cwMenuTarget.youtubeVideoId) {
+      void resolvePublishedRowId(cwMenuTarget.youtubeVideoId).then((rowId) => {
+        if (rowId) setPlaylistVideoId(rowId);
+        else setPlaylistMissing(true);
+      });
+      return;
+    }
+    setPlaylistMissing(true);
+  }, [cwMenuTarget]);
   // Built-in avatar (user order, 29 Nov 2026): the device-local
   // pick from the picker below; it replaces the photo/initial in
   // the hero the moment it is chosen (the store is reactive, so
@@ -647,6 +674,25 @@ export function LibraryScreen({ navigation }: Props) {
                             <View style={[styles.progressFill, { width: `${Math.round(ratio * 100)}%` }]} />
                           </View>
                         ) : null}
+                        {/* SW v137: the rail card's ⋯ — Save to
+                            playlist, the same option every other
+                            card family carries. The rail only
+                            renders for signed-in users, so no
+                            guest branch is needed here. */}
+                        <Pressable
+                          style={styles.cwKebab}
+                          onPress={() =>
+                            setCwMenuTarget({
+                              rowId: item.videoRowId,
+                              youtubeVideoId: item.youtubeVideoId,
+                            })
+                          }
+                          hitSlop={6}
+                          accessibilityRole="button"
+                          accessibilityLabel={`More actions for ${item.title}`}
+                        >
+                          <MaterialIcons name="more-vert" size={18} color="#FFFFFF" />
+                        </Pressable>
                       </View>
                     </Pressable>
                     <Text style={styles.historyTitle} numberOfLines={2}>
@@ -1047,6 +1093,28 @@ export function LibraryScreen({ navigation }: Props) {
       </ScrollView>
 
       <CreatePlaylistSheet visible={createOpen} onCreate={handleCreate} onClose={() => setCreateOpen(false)} />
+      <CardActionSheet
+        visible={cwMenuTarget != null}
+        onClose={() => setCwMenuTarget(null)}
+        actions={[
+          {
+            key: 'playlist',
+            label: 'Save to playlist',
+            icon: 'playlist-add',
+            onPress: runCwSaveToPlaylist,
+          },
+        ]}
+      />
+      <AddToPlaylistSheet
+        visible={playlistVideoId != null || playlistMissing}
+        userId={user?.id ?? null}
+        videoId={playlistVideoId}
+        notInLibrary={playlistMissing}
+        onClose={() => {
+          setPlaylistVideoId(null);
+          setPlaylistMissing(false);
+        }}
+      />
       <AvatarPickerSheet visible={avatarPickerOpen} onClose={() => setAvatarPickerOpen(false)} />
       <ConfirmModal
         visible={pendingRemove !== null}
@@ -1289,6 +1357,17 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   railChevronRight: { right: spacing.sm },
   historyCard: { width: HISTORY_CARD_WIDTH },
   historyThumbWrap: { position: 'relative' },
+  cwKebab: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,0,0,0.55)',
+  },
   historyThumb: {
     width: '100%',
     aspectRatio: layout.thumbnailAspectRatio,

@@ -14,6 +14,7 @@ import {
   addVideoToPlaylist,
   createPlaylist,
   fetchPlaylistsForVideo,
+  PLAYLIST_ALREADY_MEMBER_MESSAGE,
   removePlaylistItem,
 } from '../libraryService';
 import type { PlaylistMembership } from '../types';
@@ -26,6 +27,13 @@ interface AddToPlaylistSheetProps {
   userId: string | null;
   /** The Supabase `videos` row id to add/remove. */
   videoId: string | null;
+  /**
+   * SW v137: the target recording has NO library row (an upload the
+   * admin hasn't added to the library). Membership is an FK to the
+   * videos table, so there is nothing truthful to toggle — the sheet
+   * says exactly that instead of listing checkboxes that would fail.
+   */
+  notInLibrary?: boolean;
   onClose: () => void;
   /** Called after any membership change so callers can refresh. */
   onChanged?: () => void;
@@ -38,7 +46,7 @@ interface AddToPlaylistSheetProps {
  * membership against the live backend. "New playlist" creates one and
  * adds the recording to it in the same flow.
  */
-export function AddToPlaylistSheet({ visible, userId, videoId, onClose, onChanged }: AddToPlaylistSheetProps) {
+export function AddToPlaylistSheet({ visible, userId, videoId, notInLibrary, onClose, onChanged }: AddToPlaylistSheetProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [rows, setRows] = useState<PlaylistMembership[]>([]);
@@ -85,7 +93,18 @@ export function AddToPlaylistSheet({ visible, userId, videoId, onClose, onChange
       );
       onChanged?.();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not update the playlist.');
+      // SW v137 self-heal: an ADD that lands on "already a member"
+      // (a parallel add from another device won the race) is a
+      // SUCCESS state wearing an error's clothes — check the box
+      // and carry on instead of scolding the user.
+      if (!row.containsVideo && e instanceof Error && e.message === PLAYLIST_ALREADY_MEMBER_MESSAGE) {
+        setRows((prev) =>
+          prev.map((r) => (r.playlist.id === row.playlist.id ? { ...r, containsVideo: true } : r)),
+        );
+        onChanged?.();
+      } else {
+        setError(e instanceof Error ? e.message : 'Could not update the playlist.');
+      }
     } finally {
       setBusyId(null);
     }
@@ -133,12 +152,21 @@ export function AddToPlaylistSheet({ visible, userId, videoId, onClose, onChange
             </Pressable>
           </View>
 
-          {!userId || !videoId ? (
+          {!userId ? (
             // Honest signed-out state: previously this fell through to
             // "You have no playlists yet" and a New-playlist flow that
             // could only fail with a sign-in error.
             <Text style={styles.emptyText}>
               Sign in to save recordings to your playlists.
+            </Text>
+          ) : notInLibrary || !videoId ? (
+            // SW v137: signed in, but the recording has no library
+            // row — playlists hold library recordings (the FK is to
+            // the videos table), so there is nothing to toggle yet.
+            <Text style={styles.emptyText}>
+              This recording isn&rsquo;t in the app&rsquo;s library yet, so it can&rsquo;t be
+              saved to a playlist. Recordings in the library — like the samagams on Home — can
+              be saved.
             </Text>
           ) : (
             <>

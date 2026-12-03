@@ -26,6 +26,12 @@ interface VideoListRowProps {
   actionIcon?: 'close' | 'bookmark';
   actionLabel?: string;
   onAction?: () => void;
+  /**
+   * SW v137: optional ⋯ button rendered beside the action button —
+   * History rows use it for the Save-to-playlist flow. Rows that
+   * don't pass it (Saved, Playlist detail) render exactly as before.
+   */
+  onMenu?: () => void;
 }
 
 /**
@@ -43,6 +49,7 @@ export const VideoListRow = memo(function VideoListRow({
   actionIcon,
   actionLabel,
   onAction,
+  onMenu,
 }: VideoListRowProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -101,6 +108,17 @@ export const VideoListRow = memo(function VideoListRow({
           </Text>
         ) : null}
       </View>
+      {onMenu ? (
+        <Pressable
+          style={styles.actionButton}
+          onPress={onMenu}
+          hitSlop={SMALL_ICON_HIT_SLOP}
+          accessibilityRole="button"
+          accessibilityLabel={`More actions for ${video.title}`}
+        >
+          <MaterialIcons name="more-vert" size={20} color={colors.textSecondary} />
+        </Pressable>
+      ) : null}
       {actionIcon && onAction ? (
         <Pressable
           style={styles.actionButton}

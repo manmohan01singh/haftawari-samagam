@@ -85,6 +85,7 @@ import {
   fetchVideoByRowId,
   fetchVideoByYoutubeId,
   recordWatchHistory,
+  resolvePublishedRowId,
   setVideoSaved,
 } from '../../lib/videos';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -815,6 +816,18 @@ export function WatchScreen({ route, navigation }: Props) {
   // the current video's row; an Up Next row's ⋮ menu targets THAT
   // row. One sheet, whichever id is set.
   const [playlistTargetId, setPlaylistTargetId] = useState<string | null>(null);
+  // SW v137: a save target that exists only as a YouTube upload
+  // (no library row) opens the sheet in its not-in-library state.
+  const [playlistMissing, setPlaylistMissing] = useState(false);
+  // SW v137: resolve a YouTube id to its library row for the save
+  // sheet — the row when the admin has added the recording, the
+  // not-in-library state when nobody has.
+  const openPlaylistForYoutubeId = useCallback((youtubeVideoId: string) => {
+    void resolvePublishedRowId(youtubeVideoId).then((rowId) => {
+      if (rowId) setPlaylistTargetId(rowId);
+      else setPlaylistMissing(true);
+    });
+  }, []);
   const { toast, showToast } = useToast();
   useEffect(() => {
     if (adNoteCheckedRef.current || resolved?.source !== 'youtube') return;
@@ -1588,10 +1601,11 @@ export function WatchScreen({ route, navigation }: Props) {
       // Row ⋮ menu (P10 leftover fix): the SAME items as the main
       // ⋮ menu wherever they make sense for another video — Share,
       // Save, Save to playlist, View Channel (CardActionSheet adds
-      // Cancel itself). Save/playlist exist only for catalogue rows
-      // (saved_videos/playlists are FKs to videos rows), exactly as
-      // the main menu omits them for API-only videos; signed-out
-      // taps go to SignIn, mirroring the main menu's gating.
+      // Cancel itself). Save exists only for catalogue rows
+      // (saved_videos is an FK to videos rows); Save to playlist
+      // shows for API-only videos too since SW v137 (it resolves
+      // the row at tap time); signed-out taps go to SignIn,
+      // mirroring the main menu's gating.
       if (item.kind === 'api') {
         const data: CardVideoData = apiCardData(item.meta, officialChannel?.avatarUrl ?? null);
         return (
@@ -1609,6 +1623,17 @@ export function WatchScreen({ route, navigation }: Props) {
                 label: 'Share',
                 icon: 'share',
                 onPress: () => shareItem(item.meta.title, { youtubeVideoId: item.meta.youtubeVideoId }),
+              },
+              {
+                // SW v137: Save to playlist on Up Next uploads too
+                // (user order — the option lives on every video);
+                // the row resolves at tap time.
+                key: 'playlist',
+                label: 'Save to playlist',
+                icon: 'playlist-add',
+                onPress: user
+                  ? () => openPlaylistForYoutubeId(item.meta.youtubeVideoId)
+                  : () => setAuthAction('save this samagam to a playlist'),
               },
               {
                 key: 'channel',
@@ -1666,7 +1691,7 @@ export function WatchScreen({ route, navigation }: Props) {
         />
       );
     },
-    [navigation, officialChannel, showToast, mini, user, upNextSavedIds, onToggleSaveUpNext],
+    [navigation, officialChannel, showToast, mini, user, upNextSavedIds, onToggleSaveUpNext, openPlaylistForYoutubeId],
   );
 
   const keyExtractor = useCallback(
@@ -2577,10 +2602,11 @@ export function WatchScreen({ route, navigation }: Props) {
         </>
       )}
       {/* ⋮ action menu (screenshot 06 •••): only actions that really
-          work here — Share (system sheet), Save + Save to playlist
-          (saved_videos / playlists backends, archive rows + signed-in
-          users; signed-out taps go to SignIn, as the Save icon does),
-          and View Channel. */}
+          work here — Share (system sheet), Save (saved_videos
+          backend, archive rows), Save to playlist (every video
+          since SW v137; uploads resolve their library row at tap
+          time), and View Channel. Signed-out taps go to SignIn, as
+          the Save icon does. */}
       <CardActionSheet
         visible={menuOpen}
         onClose={() => setMenuOpen(false)}
@@ -2594,12 +2620,25 @@ export function WatchScreen({ route, navigation }: Props) {
                   icon: saved ? 'bookmark' : 'bookmark-border',
                   onPress: user ? onToggleSave : () => setAuthAction('save this samagam'),
                 },
+              ]
+            : []),
+          // SW v137: Save to playlist is on the main menu for EVERY
+          // video now (user order) — a row-backed video targets its
+          // row; an upload-only video resolves at tap time and the
+          // sheet reports plainly when it has no library row yet.
+          // (Save above stays row-gated: saved_videos is the same FK,
+          // but it is not this round's ask.)
+          ...(resolved.row || resolved.youtubeVideoId
+            ? [
                 {
                   key: 'playlist',
                   label: 'Save to playlist',
                   icon: 'playlist-add',
                   onPress: user
-                    ? () => setPlaylistTargetId(resolved.row?.id ?? null)
+                    ? () =>
+                        resolved.row
+                          ? setPlaylistTargetId(resolved.row.id)
+                          : openPlaylistForYoutubeId(resolved.youtubeVideoId as string)
                     : () => setAuthAction('save this samagam to a playlist'),
                 },
               ]
@@ -2697,15 +2736,20 @@ export function WatchScreen({ route, navigation }: Props) {
           </View>
         </View>
       </Modal>
-      {/* "Save to playlist" sheet (library stream) — archive rows and
-          signed-in users only, matching the action button's gating.
-          The target is whichever row opened it: the current video
-          (main ⋮ menu) or an Up Next row (its ⋮ menu). */}
+      {/* "Save to playlist" sheet (library stream). The target is
+          whichever video opened it: the current video (main ⋮
+          menu) or an Up Next row (its ⋮ menu) — a library row when
+          one exists, the not-in-library state when the target is
+          an upload nobody has added yet. */}
       <AddToPlaylistSheet
-        visible={playlistTargetId != null}
+        visible={playlistTargetId != null || playlistMissing}
         userId={user?.id ?? null}
         videoId={playlistTargetId}
-        onClose={() => setPlaylistTargetId(null)}
+        notInLibrary={playlistMissing}
+        onClose={() => {
+          setPlaylistTargetId(null);
+          setPlaylistMissing(false);
+        }}
       />
       {/* Guest auth sheet at the SCREEN ROOT (blueprint round 2,
           fault 14): it used to render inside the comments Modal, so

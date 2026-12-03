@@ -67,6 +67,62 @@ export async function fetchVideoByYoutubeId(youtubeVideoId: string): Promise<Vid
   return (data as Video | null) ?? null;
 }
 
+/**
+ * Published-row index: youtube_video_id → videos row id for every
+ * published row (SW v137). Card menus on API-driven surfaces
+ * (channel uploads, search, subscriptions, the Home uploads leg)
+ * carry only a YouTube id, while saves/playlists are FKs to videos
+ * rows — this index is how those menus learn whether a recording
+ * is library-backed (and which row to target) without a query per
+ * card. The published set is small (the admin-curated archive), so
+ * one slim two-column fetch serves every surface. Cached for a
+ * minute with in-flight dedupe (the v136 revalidation spirit: a
+ * stale answer inside the window is acceptable for a menu target;
+ * a row added a moment ago resolves on the next window).
+ */
+const ROW_INDEX_TTL_MS = 60_000;
+let rowIndexCache: { fetchedAt: number; byYoutubeId: Map<string, string> } | null = null;
+let rowIndexInFlight: Promise<Map<string, string>> | null = null;
+
+export async function fetchPublishedRowIndex(): Promise<Map<string, string>> {
+  if (rowIndexCache && Date.now() - rowIndexCache.fetchedAt < ROW_INDEX_TTL_MS) {
+    return rowIndexCache.byYoutubeId;
+  }
+  if (rowIndexInFlight) return rowIndexInFlight;
+  rowIndexInFlight = (async () => {
+    try {
+      const client = requireSupabase();
+      const { data, error } = await client
+        .from('videos')
+        .select('id, youtube_video_id')
+        .eq('publish_state', 'published')
+        .not('youtube_video_id', 'is', null);
+      if (error) throw new Error(error.message);
+      const byYoutubeId = new Map<string, string>();
+      for (const row of (data ?? []) as { id: string; youtube_video_id: string }[]) {
+        byYoutubeId.set(row.youtube_video_id, row.id);
+      }
+      rowIndexCache = { fetchedAt: Date.now(), byYoutubeId };
+      return byYoutubeId;
+    } finally {
+      rowIndexInFlight = null;
+    }
+  })();
+  return rowIndexInFlight;
+}
+
+/** The published videos row id for a YouTube id, or null when the
+ *  recording is not in the app's library (yet). Never throws — a
+ *  failed index fetch answers null so a menu can degrade honestly. */
+export async function resolvePublishedRowId(youtubeVideoId: string): Promise<string | null> {
+  try {
+    const index = await fetchPublishedRowIndex();
+    return index.get(youtubeVideoId) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Other published recordings for the watch page's Up Next list. */
 export async function fetchUpNext(excludeRowId: string | null, limit = 15): Promise<Video[]> {
   const client = requireSupabase();

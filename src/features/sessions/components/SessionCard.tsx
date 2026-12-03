@@ -1,6 +1,7 @@
 import React, { memo, useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
+import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { formatDuration } from '../../../components/video/VideoCard';
 import { formatDateLine, listThumbnailUrl } from '../../../components/video/cardData';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
@@ -42,6 +43,14 @@ interface SessionCardProps {
    * merged with it. Undefined/null = unavailable; no line.
    */
   recordingViews?: number | null;
+  /**
+   * SW v137: when provided, the card grows the ⋯ every other card
+   * family already has, opening the save-to-playlist flow for the
+   * session's recording (sessions always carry a real videos row —
+   * session.video_id — so the target is never unresolved). Receives
+   * the recording's videos row id.
+   */
+  onSaveToPlaylist?: (videoId: string) => void;
 }
 
 /**
@@ -49,7 +58,7 @@ interface SessionCardProps {
  * (radius 12), status badge bottom-right, 2-line title, one grey
  * schedule line. All text comes from the real session + video rows.
  */
-export const SessionCard = memo(function SessionCard({ item, effectiveStatus, nowMs, onPress, presenceKeyHint, totalJoined, recordingViews }: SessionCardProps) {
+export const SessionCard = memo(function SessionCard({ item, effectiveStatus, nowMs, onPress, presenceKeyHint, totalJoined, recordingViews, onSaveToPlaylist }: SessionCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   // TV fix (SW v104): measured explicit height for the thumbnail box.
@@ -155,9 +164,22 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
         ) : null}
       </View>
       <View style={styles.body}>
-        <Text style={styles.title} numberOfLines={2}>
-          {title}
-        </Text>
+        <View style={styles.titleRow}>
+          <Text style={[styles.title, styles.titleFlex]} numberOfLines={2}>
+            {title}
+          </Text>
+          {onSaveToPlaylist ? (
+            <Pressable
+              style={styles.kebab}
+              onPress={() => onSaveToPlaylist(session.video_id)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`More actions for ${title}`}
+            >
+              <MaterialIcons name="more-vert" size={20} color={colors.textSecondary} />
+            </Pressable>
+          ) : null}
+        </View>
         <Text style={styles.schedule} numberOfLines={1}>
           {scheduleLine}
         </Text>
@@ -220,6 +242,9 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   durationText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
   body: { marginTop: spacing.md },
+  titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.xs },
+  titleFlex: { flex: 1 },
+  kebab: { padding: 2, marginTop: 1 },
   title: { ...typography.cardTitle, color: colors.text },
   schedule: {
     ...typography.channelName,
