@@ -13,6 +13,8 @@ import { AdminAvatarRing } from '../common/AdminAvatarRing';
 import { LiveWatchingMetaText } from '../../features/presence/WatchingCount';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { IkOnkarMark } from '../layout/IkOnkarMark';
+import { useAmbientTint } from '../../features/home/ambient/useAmbientTint';
+import { AmbientBackdrop } from '../../features/home/ambient/AmbientBackdrop';
 
 interface FeedCardProps {
   data: CardVideoData;
@@ -49,6 +51,16 @@ interface FeedCardProps {
    * channel). See features/presence/useWatchingCount.
    */
   presenceKeyHint?: string | null;
+  /**
+   * Ambient homepage background (SW v135, user spec 3 Dec 2026):
+   * Home passes this on its feed cards. When the Settings toggle
+   * is ON and the theme is light, the card's section carries a
+   * soft pastel tint extracted from THIS card's thumbnail (behind
+   * the thumbnail and the title/channel area; the thumbnail image
+   * itself is never touched). Off / dark mode / any other screen
+   * renders exactly as before. Feed variant only.
+   */
+  ambient?: boolean;
 }
 
 /**
@@ -71,11 +83,16 @@ export const FeedCard = memo(function FeedCard({
   onChannelPress,
   menuActions,
   presenceKeyHint,
+  ambient = false,
 }: FeedCardProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const isLive = data.broadcastState === 'live';
   const isUpNext = variant === 'upNext';
+  // Ambient tint (SW v135): the hook carries the whole gate
+  // (Settings toggle + light theme); with it off this is null and
+  // the card below renders byte-identically to SW v134.
+  const ambientTint = useAmbientTint(ambient && !isUpNext ? data.thumbnailUrl : null);
   // TV fix (SW v104): measured explicit heights for the thumbnail
   // boxes — aspectRatio alone is ignored by old TV Chromium, which
   // collapsed every card thumbnail on the TV Home feed.
@@ -257,8 +274,13 @@ export const FeedCard = memo(function FeedCard({
       style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
       accessibilityRole="button"
     >
+      {ambientTint ? (
+        <View pointerEvents="none" style={styles.ambientBleed}>
+          <AmbientBackdrop tint={ambientTint} />
+        </View>
+      ) : null}
       {thumbnail}
-      <View style={styles.body}>
+      <View style={[styles.body, ambientTint ? styles.bodyAmbient : null]}>
         <Text style={styles.title} numberOfLines={2} ellipsizeMode="tail">
           {data.title}
         </Text>
@@ -438,6 +460,25 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: spacing.md,
     paddingBottom: spacing.md,
   },
+  // Ambient (SW v135): the tint layer bleeds a little past the
+  // card box vertically — into the 16px page-ground gap below —
+  // so neighbouring cards' atmospheres meet softly instead of
+  // ending at a hard edge. No horizontal bleed: the phone card is
+  // already full-bleed, and side bleed would risk horizontal
+  // overflow of the web scroll container. Purely visual: the
+  // layer is absolutely positioned and never affects layout.
+  ambientBleed: {
+    position: 'absolute',
+    top: -6,
+    left: 0,
+    right: 0,
+    bottom: -22,
+  },
+  // With a tint live, the body's opaque surface gives way so the
+  // tint is what sits behind the title/channel text (the pastel
+  // mapping + capped gradient alpha keep that text's contrast —
+  // see ambientMath and scripts/verify-v135-flows.mjs).
+  bodyAmbient: { backgroundColor: 'transparent' },
   // QA issue 52: reference card titles are ~15-16px, two lines max.
   // Phase 9 W2: values come from the typography.cardTitle token.
   title: { ...typography.cardTitle, color: colors.text },

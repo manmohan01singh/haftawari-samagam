@@ -107,6 +107,8 @@ export function SettingsScreen({ navigation }: Props) {
   const setHostedSpeed = usePreferencesStore((s) => s.setHostedSpeed);
   const videoScale = usePreferencesStore((s) => s.videoScale);
   const setVideoScale = usePreferencesStore((s) => s.setVideoScale);
+  const ambientHome = usePreferencesStore((s) => s.ambientHome);
+  const setAmbientHome = usePreferencesStore((s) => s.setAmbientHome);
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
   // Destructive clears confirm first (deepest-audit fix): they
@@ -365,6 +367,28 @@ export function SettingsScreen({ navigation }: Props) {
               );
             })
           : null}
+        {/* Ambient background (SW v135, user spec 3 Dec 2026):
+            each Home card's section takes a soft pastel tint from
+            its own thumbnail. Light mode only — in the dark theme
+            the tint never renders, on or off (the gate lives in
+            useAmbientTint); the copy says so plainly. */}
+        <View style={styles.row}>
+          <MaterialIcons name="gradient" size={24} color={colors.text} />
+          <View style={styles.profileLines}>
+            <Text style={styles.rowText}>Ambient background (Home)</Text>
+            <Text style={styles.profileMeta}>
+              A soft colour from each video&apos;s own thumbnail glows behind its card on Home.
+              Works in light mode only.
+            </Text>
+          </View>
+          <Switch
+            value={ambientHome}
+            onValueChange={setAmbientHome}
+            accessibilityLabel="Ambient background (Home)"
+            trackColor={{ false: colors.surfaceVariant, true: colors.text }}
+            thumbColor={colors.background}
+          />
+        </View>
         <Text style={styles.sectionLabel}>Playback</Text>
         {/* Autoplay (fault 35): a preference that changes REAL
             behaviour — it governs the Watch/mini players and

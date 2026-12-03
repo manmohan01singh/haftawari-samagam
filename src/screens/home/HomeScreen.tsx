@@ -287,6 +287,7 @@ const HomeFeedCell = memo(function HomeFeedCell({
   return (
     <FeedCard
       data={data}
+      ambient
       saved={saved}
       onPress={() => onPressItem(item)}
       onToggleSave={canSave && isCatalogue ? () => onToggleSaveItem(item) : undefined}
@@ -1927,6 +1928,7 @@ export function HomeScreen({ navigation }: Props) {
     (entry: { sessionId: string; card: CardVideoData }) => (
       <FeedCard
         data={entry.card}
+        ambient
         presenceKeyHint={presenceKeyHint}
         onPress={() => navigation.navigate('SessionWatch', { sessionId: entry.sessionId })}
         onChannelPress={() => {
@@ -2301,6 +2303,7 @@ export function HomeScreen({ navigation }: Props) {
                 <View key={card.key} style={wideCards ? styles.wideCardCap : undefined}>
                 <FeedCard
                   data={card}
+                  ambient
                   presenceKeyHint={presenceKeyHint}
                   onPress={() =>
                     navigation.navigate('SessionWatch', { sessionId: card.key.replace('session-', '') })
@@ -2319,6 +2322,7 @@ export function HomeScreen({ navigation }: Props) {
             <View style={wideCards ? styles.wideCardCap : undefined}>
             <FeedCard
               data={upcomingCardData}
+              ambient
               onPress={() => navigation.navigate('SessionWatch', { sessionId: upcomingSession.id })}
               onChannelPress={() => {
                 if (isAdminPresenter(upcomingCardData.channelId)) return;

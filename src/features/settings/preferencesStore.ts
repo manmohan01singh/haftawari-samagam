@@ -21,6 +21,12 @@ import { create } from 'zustand';
  *   embedders no crop control — so this governs hosted playback
  *   only (player-system fix, 30 Nov 2026: the PWA read as zoomed
  *   and the user asked for this choice in Settings).
+ * - ambientHome: the Home feed's ambient background (SW v135,
+ *   user spec 3 Dec 2026): each Home card's section carries a
+ *   soft pastel tint extracted from that card's own thumbnail.
+ *   Default OFF — the tint renders only when the user turns it
+ *   on, and only in a light theme (the gate lives in
+ *   features/home/ambient/useAmbientTint).
  */
 const STORAGE_KEY = 'haftawari.preferences.v1';
 
@@ -37,14 +43,24 @@ interface PreferencesState {
   hostedSpeed: number;
   /** Hosted-player frame fit: 'fit' = whole video, 'fill' = zoomed. */
   videoScale: VideoScale;
+  /** Home ambient background tint (SW v135). Default OFF. */
+  ambientHome: boolean;
   hydrated: boolean;
   setAutoplay: (value: boolean) => void;
   setHostedSpeed: (value: number) => void;
   setVideoScale: (value: VideoScale) => void;
+  setAmbientHome: (value: boolean) => void;
   hydrate: () => Promise<void>;
 }
 
-function persist(state: { autoplay: boolean; hostedSpeed: number; videoScale: VideoScale }): void {
+interface PersistedPreferences {
+  autoplay: boolean;
+  hostedSpeed: number;
+  videoScale: VideoScale;
+  ambientHome: boolean;
+}
+
+function persist(state: PersistedPreferences): void {
   void AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state)).catch(() => undefined);
 }
 
@@ -61,13 +77,23 @@ function parseVideoScale(value: unknown): VideoScale {
  * had saved OFF — the toggle looked ignored. Native keeps the
  * async hydrate below; players there mount-capture the flag.
  */
-function initialFromWebStorage(): { autoplay: boolean; hostedSpeed: number; videoScale: VideoScale } {
-  const fallback = { autoplay: true, hostedSpeed: 1, videoScale: 'fit' as VideoScale };
+function initialFromWebStorage(): PersistedPreferences {
+  const fallback: PersistedPreferences = {
+    autoplay: true,
+    hostedSpeed: 1,
+    videoScale: 'fit',
+    ambientHome: false,
+  };
   try {
     if (typeof window === 'undefined' || !window.localStorage) return fallback;
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as { autoplay?: unknown; hostedSpeed?: unknown; videoScale?: unknown };
+    const parsed = JSON.parse(raw) as {
+      autoplay?: unknown;
+      hostedSpeed?: unknown;
+      videoScale?: unknown;
+      ambientHome?: unknown;
+    };
     return {
       autoplay: typeof parsed.autoplay === 'boolean' ? parsed.autoplay : fallback.autoplay,
       hostedSpeed:
@@ -75,6 +101,7 @@ function initialFromWebStorage(): { autoplay: boolean; hostedSpeed: number; vide
           ? parsed.hostedSpeed
           : fallback.hostedSpeed,
       videoScale: parseVideoScale(parsed.videoScale),
+      ambientHome: typeof parsed.ambientHome === 'boolean' ? parsed.ambientHome : fallback.ambientHome,
     };
   } catch {
     return fallback;
@@ -87,25 +114,55 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   autoplay: initial.autoplay,
   hostedSpeed: initial.hostedSpeed,
   videoScale: initial.videoScale,
+  ambientHome: initial.ambientHome,
   hydrated: false,
   setAutoplay: (value) => {
     set({ autoplay: value });
-    persist({ autoplay: value, hostedSpeed: get().hostedSpeed, videoScale: get().videoScale });
+    persist({
+      autoplay: value,
+      hostedSpeed: get().hostedSpeed,
+      videoScale: get().videoScale,
+      ambientHome: get().ambientHome,
+    });
   },
   setHostedSpeed: (value) => {
     set({ hostedSpeed: value });
-    persist({ autoplay: get().autoplay, hostedSpeed: value, videoScale: get().videoScale });
+    persist({
+      autoplay: get().autoplay,
+      hostedSpeed: value,
+      videoScale: get().videoScale,
+      ambientHome: get().ambientHome,
+    });
   },
   setVideoScale: (value) => {
     set({ videoScale: value });
-    persist({ autoplay: get().autoplay, hostedSpeed: get().hostedSpeed, videoScale: value });
+    persist({
+      autoplay: get().autoplay,
+      hostedSpeed: get().hostedSpeed,
+      videoScale: value,
+      ambientHome: get().ambientHome,
+    });
+  },
+  setAmbientHome: (value) => {
+    set({ ambientHome: value });
+    persist({
+      autoplay: get().autoplay,
+      hostedSpeed: get().hostedSpeed,
+      videoScale: get().videoScale,
+      ambientHome: value,
+    });
   },
   hydrate: async () => {
     if (get().hydrated) return;
     try {
       const raw = await AsyncStorage.getItem(STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as { autoplay?: unknown; hostedSpeed?: unknown; videoScale?: unknown };
+        const parsed = JSON.parse(raw) as {
+          autoplay?: unknown;
+          hostedSpeed?: unknown;
+          videoScale?: unknown;
+          ambientHome?: unknown;
+        };
         if (typeof parsed.autoplay === 'boolean') set({ autoplay: parsed.autoplay });
         if (typeof parsed.hostedSpeed === 'number' && parsed.hostedSpeed >= 0.25 && parsed.hostedSpeed <= 3) {
           set({ hostedSpeed: parsed.hostedSpeed });
@@ -113,6 +170,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         if (parsed.videoScale === 'fit' || parsed.videoScale === 'fill') {
           set({ videoScale: parsed.videoScale });
         }
+        if (typeof parsed.ambientHome === 'boolean') set({ ambientHome: parsed.ambientHome });
       }
     } catch {
       // Unreadable storage: the defaults stand.
