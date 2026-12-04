@@ -45,6 +45,7 @@ import {
 import {
   ThumbnailCropSheet,
   fullPhotoDataUri,
+  fullPhotoHqDataUri,
   isSixteenNineish,
   resolveCropSource,
   type CropSource,
@@ -505,11 +506,14 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
       const source = await resolveCropSource(result.assets[0]);
       if (isSixteenNineish(source)) {
         const dataUri = await fullPhotoDataUri(source);
+        // SW v146: the HQ twin for the temporary R2 copy — its
+        // failure never fails the save (null = base64 only).
+        const hqDataUri = await fullPhotoHqDataUri(source).catch(() => null);
         const previous = video.thumbnail_url;
         await runRowAction(
           video,
           async () => {
-            await setVideoThumbnail(video.id, dataUri, ctx.userId);
+            await setVideoThumbnail(video.id, dataUri, ctx.userId, hqDataUri);
             return { ...video, thumbnail_url: dataUri };
           },
           `Thumbnail saved: "${video.title}" — your photo was already the right shape (16:9), so no crop was needed.`,
@@ -1141,14 +1145,14 @@ function VideosContent({ ctx }: { ctx: AdminContext }) {
       <ThumbnailCropSheet
         source={cropFor?.source ?? null}
         onCancel={() => setCropFor(null)}
-        onDone={(dataUri) => {
+        onDone={(dataUri, hqDataUri) => {
           const target = cropFor;
           setCropFor(null);
           if (!target) return;
           void runRowAction(
             target.video,
             async () => {
-              await setVideoThumbnail(target.video.id, dataUri, ctx.userId);
+              await setVideoThumbnail(target.video.id, dataUri, ctx.userId, hqDataUri);
               return { ...target.video, thumbnail_url: dataUri };
             },
             `Thumbnail saved — cards for "${target.video.title}" will show your photo.`,

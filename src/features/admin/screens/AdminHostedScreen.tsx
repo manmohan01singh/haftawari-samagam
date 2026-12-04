@@ -25,6 +25,7 @@ import {
 import {
   ThumbnailCropSheet,
   fullPhotoDataUri,
+  fullPhotoHqDataUri,
   isSixteenNineish,
   resolveCropSource,
   type CropSource,
@@ -630,9 +631,11 @@ function ManagePanel({
       const source = await resolveCropSource(result.assets[0]);
       if (isSixteenNineish(source)) {
         const dataUri = await fullPhotoDataUri(source);
+        // SW v146: HQ twin for the temporary R2 copy (null-safe).
+        const hqDataUri = await fullPhotoHqDataUri(source).catch(() => null);
         const previous = video.thumbnail_url;
         await run(async () => {
-          await setVideoThumbnail(video.id, dataUri, ctx.userId);
+          await setVideoThumbnail(video.id, dataUri, ctx.userId, hqDataUri);
         }, `Thumbnail saved: "${video.title}" — your photo was already the right shape (16:9), so no crop was needed.`);
         if (previous) setThumbUndo(previous);
         return;
@@ -1009,10 +1012,10 @@ function ManagePanel({
       <ThumbnailCropSheet
         source={cropSource}
         onCancel={() => setCropSource(null)}
-        onDone={(dataUri) => {
+        onDone={(dataUri, hqDataUri) => {
           setCropSource(null);
           void run(async () => {
-            await setVideoThumbnail(video.id, dataUri, ctx.userId);
+            await setVideoThumbnail(video.id, dataUri, ctx.userId, hqDataUri);
           }, 'Thumbnail saved — cards for this recording will show it everywhere.');
         }}
       />

@@ -1,12 +1,12 @@
 import React, { memo, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { layout, radii, spacing, useTheme, type ThemeColors } from '../../theme';
 import { useAspectHeight } from '../../lib/useAspectHeight';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { formatDuration } from './VideoCard';
 import type { CardVideoData } from './cardData';
+import { ThumbnailImage } from './ThumbnailImage';
 
 interface GridCardProps {
   data: CardVideoData;
@@ -36,8 +36,10 @@ export const GridCard = memo(function GridCard({ data, onPress, menuActions }: G
       <Pressable onPress={onPress} style={({ pressed }) => [styles.card, pressed && styles.cardPressed]} accessibilityRole="button" accessibilityLabel={data.title}>
         <View style={styles.thumbnailWrap} onLayout={thumbAspect.onLayout}>
           {data.thumbnailUrl ? (
-            <Image
-              source={{ uri: data.thumbnailUrl }}
+            <ThumbnailImage
+              uri={data.thumbnailUrl}
+              fallbackUri={data.thumbnailFallbackUrl}
+              hqVideoId={data.hqVideoId}
               style={[styles.thumbnail, thumbAspect.heightStyle]}
               contentFit="cover"
               cachePolicy="memory-disk"

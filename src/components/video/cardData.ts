@@ -12,6 +12,11 @@ import {
   isAdminPresenter,
 } from '../../features/channel/presenter';
 import { formatCount, timeAgo } from '../../lib/format';
+import {
+  isHqThumbUsable,
+  parseHqThumbEntry,
+  type HqThumbEntry,
+} from '../../lib/thumbnailHqLogic';
 import type { Video } from '../../types/database';
 
 /**
@@ -34,6 +39,16 @@ export interface CardVideoData {
   subMetaLine?: string | null;
   /** List-sized thumbnail (never a full-res original in lists). */
   thumbnailUrl: string | null;
+  /**
+   * SW v146: when thumbnailUrl is the temporary HQ copy (R2), this
+   * is the permanent base thumbnail to swap to if the HQ image
+   * errors (object deleted early) — renderers pass both to
+   * ThumbnailImage so a card can never show a broken image.
+   */
+  thumbnailFallbackUrl?: string | null;
+  /** SW v146: the DB video id whose HQ copy thumbnailUrl points
+   *  at (renderers report a failed HQ load against it). */
+  hqVideoId?: string | null;
   durationSeconds: number | null;
   /** The video's OWN YouTube broadcast state, from the API. Archive rows are 'none'. */
   broadcastState: 'none' | 'live' | 'upcoming';
@@ -115,6 +130,41 @@ export function shelfThumbnailUrl(storedUrl: string | null): string | null {
     /^(https:\/\/i\.ytimg\.com\/vi\/[^/]+\/)(?:maxresdefault|sddefault)\.jpg/,
     '$1hqdefault.jpg',
   );
+}
+
+/** The HQ fields a row may carry (migration 0021 — absent on rows
+ *  fetched before it is applied). */
+export interface HqThumbFields {
+  id?: string;
+  thumbnail_hq_url?: string | null;
+  thumbnail_hq_expires_at?: string | null;
+}
+
+/** SW v146: the row's HQ entry when it is usable RIGHT NOW, else
+ *  null. The single preference rule for every surface. */
+export function usableHqThumb(row: HqThumbFields): HqThumbEntry | null {
+  const entry = parseHqThumbEntry(row.thumbnail_hq_url, row.thumbnail_hq_expires_at);
+  return isHqThumbUsable(entry, Date.now()) ? entry : null;
+}
+
+export interface ResolvedThumbnail {
+  url: string | null;
+  fallbackUrl: string | null;
+  hqVideoId: string | null;
+}
+
+/**
+ * SW v146: resolve a stored row's display thumbnail — the HQ copy
+ * (with the list-sized base as its error fallback) while it lives,
+ * otherwise exactly what listThumbnailUrl produced before v146.
+ */
+export function resolveStoredThumbnail(
+  video: HqThumbFields & { youtube_video_id: string | null; thumbnail_url: string | null },
+): ResolvedThumbnail {
+  const base = listThumbnailUrl(video.youtube_video_id, video.thumbnail_url);
+  const hq = usableHqThumb(video);
+  if (hq) return { url: hq.url, fallbackUrl: base, hqVideoId: video.id ?? null };
+  return { url: base, fallbackUrl: null, hqVideoId: null };
 }
 
 /**
@@ -205,10 +255,13 @@ export function supabaseCardData(
   const liveViewers = isLive
     ? (liveMeta?.concurrentViewers ?? funnelLive?.concurrentViewers ?? null)
     : null;
+  const thumb = resolveStoredThumbnail(video);
   return {
     key: `sb-${video.id}`,
     title: video.title,
-    thumbnailUrl: listThumbnailUrl(video.youtube_video_id, video.thumbnail_url),
+    thumbnailUrl: thumb.url,
+    thumbnailFallbackUrl: thumb.fallbackUrl,
+    hqVideoId: thumb.hqVideoId,
     durationSeconds: isLive ? null : video.duration_seconds,
     broadcastState: isLive ? 'live' : 'none',
     // Admin-presented recording (APK v3 item 10): the card says

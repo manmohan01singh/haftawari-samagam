@@ -73,6 +73,7 @@ const youtubePath = transpile('src/lib/youtube.ts', 'youtube.cjs');
 const cataloguePath = transpile('src/lib/catalogueDb.ts', 'catalogueDb.cjs');
 const videosPath = transpile('src/lib/videos.ts', 'videos.cjs');
 const cardDataPath = transpile('src/components/video/cardData.ts', 'cardData.cjs');
+const hqLogicPath = transpile('src/lib/thumbnailHqLogic.ts', 'thumbnailHqLogic.cjs');
 
 // Keys must exist BEFORE youtube.ts reads its env at load.
 process.env.EXPO_PUBLIC_YOUTUBE_API_KEYS = 'key-one,key-two,key-three,key-four';
@@ -127,6 +128,9 @@ Module._load = function (request, parent, isMain) {
   }
   if (request === './catalogueDb' || request.endsWith('/catalogueDb')) {
     return { fetchCatalogueMetasByIds: async () => null, isCatalogueEntryUsable: () => false };
+  }
+  if (request.endsWith('/thumbnailHqLogic')) {
+    return originalLoad.call(this, hqLogicPath, parent, isMain);
   }
   if (request === './supabase' || request.endsWith('/supabase')) {
     return { supabase: fakeSupabase, requireSupabase: () => fakeSupabase, isSupabaseConfigured: true };

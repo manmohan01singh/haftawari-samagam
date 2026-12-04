@@ -3,7 +3,8 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { formatDuration } from '../../../components/video/VideoCard';
-import { formatDateLine, listThumbnailUrl } from '../../../components/video/cardData';
+import { formatDateLine, resolveStoredThumbnail } from '../../../components/video/cardData';
+import { ThumbnailImage } from '../../../components/video/ThumbnailImage';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../../theme';
 import { useAspectHeight } from '../../../lib/useAspectHeight';
 import type { SessionStatus } from '../../../types/database';
@@ -76,9 +77,10 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
   const title = session.title?.trim() || video?.title?.trim() || 'Samagam';
   // List-sized thumbnail (hqdefault) — the stored URL is the full-res
   // original and was being loaded for every card in the list.
-  const thumbnailUrl = video
-    ? listThumbnailUrl(video.youtube_video_id, video.thumbnail_url)
-    : null;
+  // SW v146: the temporary HQ copy (R2) wins while it lives, with
+  // the list-sized base as its error fallback.
+  const thumb = video ? resolveStoredThumbnail(video) : null;
+  const thumbnailUrl = thumb?.url ?? null;
 
   // Completed cards speak the session page's language (audit B9):
   // "Streamed … ago" from the effective end — now derived by the
@@ -136,7 +138,7 @@ export const SessionCard = memo(function SessionCard({ item, effectiveStatus, no
     >
       <View style={styles.thumbnailWrap} onLayout={thumbAspect.onLayout}>
         {thumbnailUrl ? (
-          <Image source={{ uri: thumbnailUrl }} style={[styles.thumbnail, thumbAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" recyclingKey={session.id} />
+          <ThumbnailImage uri={thumbnailUrl} fallbackUri={thumb?.fallbackUrl} hqVideoId={thumb?.hqVideoId} style={[styles.thumbnail, thumbAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" recyclingKey={session.id} />
         ) : (
           // No thumbnail on the row (e.g. a hosted phone recording
           // whose admin has not added one): the brand mark, exactly

@@ -88,11 +88,30 @@ export async function fullPhotoDataUri(source: CropSource): Promise<string> {
   return `data:image/jpeg;base64,${result.base64}`;
 }
 
+/**
+ * SW v146: the high-quality twin of fullPhotoDataUri — 1280w,
+ * q0.85 — for the temporary R2 copy (see thumbnailR2.ts). Same
+ * picture, never a different crop: the full photo at card quality
+ * is what the user picked; only the encode differs.
+ */
+export async function fullPhotoHqDataUri(source: CropSource): Promise<string> {
+  const result = await ImageManipulator.manipulateAsync(
+    source.uri,
+    [{ resize: { width: 1280 } }],
+    { compress: 0.85, format: ImageManipulator.SaveFormat.JPEG, base64: true },
+  );
+  if (!result.base64) throw new Error('Could not process that image.');
+  return `data:image/jpeg;base64,${result.base64}`;
+}
+
 interface ThumbnailCropSheetProps {
   source: CropSource | null;
   onCancel: () => void;
-  /** The finished 640w JPEG data URI (cropped or full photo). */
-  onDone: (dataUri: string) => void;
+  /** The finished 640w JPEG data URI (cropped or full photo),
+   *  plus (SW v146) its 1280w q0.85 HQ twin for the temporary R2
+   *  copy — null when the HQ encode failed, which never fails
+   *  the save itself. */
+  onDone: (dataUri: string, hqDataUri: string | null) => void;
 }
 
 export function ThumbnailCropSheet({ source, onCancel, onDone }: ThumbnailCropSheetProps) {
@@ -141,7 +160,7 @@ function CropInner({
 }: {
   source: CropSource;
   onCancel: () => void;
-  onDone: (dataUri: string) => void;
+  onDone: (dataUri: string, hqDataUri: string | null) => void;
 }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -255,7 +274,22 @@ function CropInner({
         base64: true,
       });
       if (!result.base64) throw new Error('Could not process that image.');
-      onDone(`data:image/jpeg;base64,${result.base64}`);
+      // SW v146: the HQ twin — the SAME crop actions at 1280w /
+      // q0.85 for the temporary R2 copy. Its failure must never
+      // fail the save: hqDataUri simply arrives null.
+      let hqDataUri: string | null = null;
+      try {
+        const hqActions = [...actions.slice(0, -1), { resize: { width: 1280 } }];
+        const hq = await ImageManipulator.manipulateAsync(source.uri, hqActions, {
+          compress: 0.85,
+          format: ImageManipulator.SaveFormat.JPEG,
+          base64: true,
+        });
+        if (hq.base64) hqDataUri = `data:image/jpeg;base64,${hq.base64}`;
+      } catch {
+        hqDataUri = null;
+      }
+      onDone(`data:image/jpeg;base64,${result.base64}`, hqDataUri);
     } catch {
       setError('That photo could not be processed. Try a different photo, or Use full photo.');
       setBusy(null);

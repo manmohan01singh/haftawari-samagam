@@ -84,6 +84,10 @@ const suggestedPath = transpile('src/features/channels/suggested.ts', 'suggested
 const configPath = transpile('src/features/search/config.ts', 'config.cjs');
 const channelsPath = transpile('src/features/channels/channelsService.ts', 'channelsService.cjs');
 const thumbsPath = transpile('src/lib/videoThumbnails.ts', 'videoThumbnails.cjs');
+// SW v146: videoThumbnails merges the HQ store — its modules must
+// sit beside it in the out dir so the relative requires resolve.
+transpile('src/lib/thumbnailHqLogic.ts', 'thumbnailHqLogic.js');
+transpile('src/lib/thumbnailHq.ts', 'thumbnailHq.js');
 
 // ── Fake Supabase: a mutable channels table + videos table ───
 const channelsTable = [

@@ -40,12 +40,28 @@
 //     the cap is refused at signing time (413 FILE_TOO_LARGE); the
 //     HARD check is verify-object, which measures the real object.
 // If R2 secrets are not configured: 503 {error:'R2_NOT_CONFIGURED'}.
+//
+// v4 (SW v146, 2026-12-04) — custom-thumbnail HQ copies. NOT YET
+// DEPLOYED: the deploy waits on the user's parked Supabase access
+// token; the v3 behaviour is what is live until then. v4 adds,
+// scoped STRICTLY to keys under 'hosted/thumbs/':
+//   * presign-put accepts image/jpeg (10 MiB cap) for thumbs keys;
+//   * verify-object recognises the JPEG magic signature for them;
+//   * presign-get {key, expires_seconds?} -> {url, expires_in,
+//     expires_at} — admin-minted presigned GET for a THUMB key only,
+//     expiry capped at 3 days (259200 s, the temporary-thumbnail
+//     model's window). It refuses every non-thumbs key, so it can
+//     never become a backdoor to the private hosted videos.
+//   * delete-object {key} — admin delete of a THUMB key only.
+// Hosted-video behaviour (prefixes, allowlist, caps, multipart) is
+// unchanged from v3.
 
 import { CORS_HEADERS, getCaller, json, writeAudit } from "../_shared/auth.ts";
 import {
   abortMultipart,
   completeMultipart,
   createMultipart,
+  deleteObject,
   getR2Config,
   headObject,
   listMultipartUploads,
@@ -63,8 +79,20 @@ export const MAX_OBJECT_BYTES = 8 * 1024 * 1024 * 1024;
 /** The only media types a hosted original may be. */
 const ALLOWED_CONTENT_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime"]);
 
+/** v4: the custom-thumbnail prefix + its single allowed type/cap. */
+const THUMB_PREFIX = "hosted/thumbs/";
+const THUMB_CONTENT_TYPE = "image/jpeg";
+const THUMB_MAX_BYTES = 10 * 1024 * 1024;
+/** v4: presign-get expiry cap — the temporary model's 3 days. */
+const GET_EXPIRES_CAP = 259200;
+
 function validKey(key: unknown): key is string {
   return typeof key === "string" && key.startsWith("hosted/") && !key.includes("..") && key.length <= 512;
+}
+
+/** v4: a custom-thumbnail key — under the thumbs prefix, .jpg only. */
+function validThumbKey(key: unknown): key is string {
+  return validKey(key) && key.startsWith(THUMB_PREFIX) && key.endsWith(".jpg");
 }
 
 /** Same guard as validKey, for the one action that names a prefix
@@ -94,10 +122,17 @@ function contentTypeAllowed(body: Record<string, unknown>): boolean {
   return ALLOWED_CONTENT_TYPES.has(declaredContentType(body));
 }
 
+/** v4: presign-put's key-aware check — video types anywhere under
+ *  hosted/, image/jpeg ONLY for thumbnail keys. */
+function contentTypeAllowedForKey(body: Record<string, unknown>, key: string): boolean {
+  if (contentTypeAllowed(body)) return true;
+  return declaredContentType(body) === THUMB_CONTENT_TYPE && validThumbKey(key);
+}
+
 /** Advisory signing-time size check; the hard check is verify-object's HEAD. */
-function declaredSizeTooLarge(body: Record<string, unknown>): boolean {
+function declaredSizeTooLarge(body: Record<string, unknown>, cap: number = MAX_OBJECT_BYTES): boolean {
   const size = body.size_bytes;
-  return typeof size === "number" && Number.isFinite(size) && size > MAX_OBJECT_BYTES;
+  return typeof size === "number" && Number.isFinite(size) && size > cap;
 }
 
 // ── Content signature (magic bytes) ─────────────────────────────────
@@ -115,6 +150,11 @@ function hasEbmlHeader(bytes: Uint8Array): boolean {
   return bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
 }
 
+/** v4: JPEG SOI + marker prefix (FF D8 FF). */
+function hasJpegMagic(bytes: Uint8Array): boolean {
+  return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
 /**
  * Does the object's leading bytes match its (HEAD-reported) type?
  * When R2 reports no type, any known video signature is accepted —
@@ -123,6 +163,7 @@ function hasEbmlHeader(bytes: Uint8Array): boolean {
 function signatureMatches(bytes: Uint8Array, actualType: string | null): boolean {
   if (actualType === "video/webm") return hasEbmlHeader(bytes);
   if (actualType === "video/mp4" || actualType === "video/quicktime") return hasFtypBox(bytes);
+  if (actualType === THUMB_CONTENT_TYPE) return hasJpegMagic(bytes);
   return hasFtypBox(bytes) || hasEbmlHeader(bytes);
 }
 
@@ -183,10 +224,51 @@ Deno.serve(async (req: Request) => {
   try {
     switch (action) {
       case "presign-put": {
-        if (!contentTypeAllowed(body)) return json(400, { error: "UNSUPPORTED_MEDIA_TYPE" });
-        if (declaredSizeTooLarge(body)) return json(413, { error: "FILE_TOO_LARGE" });
+        if (!contentTypeAllowedForKey(body, key)) {
+          return json(400, { error: "UNSUPPORTED_MEDIA_TYPE" });
+        }
+        if (declaredSizeTooLarge(body, validThumbKey(key) ? THUMB_MAX_BYTES : MAX_OBJECT_BYTES)) {
+          return json(413, { error: "FILE_TOO_LARGE" });
+        }
         const url = await presignUrl(cfg, "PUT", key, PUT_EXPIRES);
         return json(200, { url, expires_in: PUT_EXPIRES });
+      }
+      case "presign-get": {
+        // v4: mint the temporary thumbnail's public read URL. Thumb
+        // keys ONLY — a hosted video key is refused here even for an
+        // admin, so this action can never sign private video content.
+        if (!validThumbKey(key)) {
+          return json(400, {
+            error: "INVALID_KEY",
+            detail: "presign-get is limited to hosted/thumbs/ keys",
+          });
+        }
+        const requested =
+          typeof body.expires_seconds === "number" && Number.isFinite(body.expires_seconds)
+            ? Math.floor(body.expires_seconds)
+            : GET_EXPIRES_CAP;
+        const expires = Math.min(GET_EXPIRES_CAP, Math.max(60, requested));
+        const url = await presignUrl(cfg, "GET", key, expires);
+        return json(200, {
+          url,
+          expires_in: expires,
+          expires_at: new Date(Date.now() + expires * 1000).toISOString(),
+        });
+      }
+      case "delete-object": {
+        // v4: thumbnail cleanup/replace. Thumb keys ONLY, same reason.
+        if (!validThumbKey(key)) {
+          return json(400, {
+            error: "INVALID_KEY",
+            detail: "delete-object is limited to hosted/thumbs/ keys",
+          });
+        }
+        await deleteObject(cfg, key);
+        await auditQuietly(caller.userId, "thumbnail.object_deleted", {
+          action: "delete-object",
+          key,
+        });
+        return json(200, { ok: true });
       }
       case "create-multipart": {
         if (!contentTypeAllowed(body)) return json(400, { error: "UNSUPPORTED_MEDIA_TYPE" });
@@ -209,13 +291,20 @@ Deno.serve(async (req: Request) => {
         //
         // Hard, server-measured check: the object must actually exist
         // in R2, be within the size cap, and carry an allowed type.
+        // v4: thumbnail keys use the thumb cap and must be JPEG.
+        const isThumb = validThumbKey(key);
         const head = await headObject(cfg, key);
         if (!head) return json(404, { error: "OBJECT_NOT_FOUND" });
-        if (head.sizeBytes > MAX_OBJECT_BYTES) return json(413, { error: "FILE_TOO_LARGE" });
+        if (head.sizeBytes > (isThumb ? THUMB_MAX_BYTES : MAX_OBJECT_BYTES)) {
+          return json(413, { error: "FILE_TOO_LARGE" });
+        }
         const actualType = head.contentType
           ? head.contentType.split(";")[0].trim().toLowerCase()
           : null;
-        if (actualType && !ALLOWED_CONTENT_TYPES.has(actualType)) {
+        if (actualType && isThumb && actualType !== THUMB_CONTENT_TYPE) {
+          return json(400, { error: "UNSUPPORTED_MEDIA_TYPE" });
+        }
+        if (actualType && !isThumb && !ALLOWED_CONTENT_TYPES.has(actualType)) {
           return json(400, { error: "UNSUPPORTED_MEDIA_TYPE" });
         }
         // Content signature: fetch the first 32 bytes (Range GET on a

@@ -36,6 +36,7 @@ import { hostedFileWarnings, parseMp4Layout } from '../../hosted/mp4Layout';
 import {
   ThumbnailCropSheet,
   fullPhotoDataUri,
+  fullPhotoHqDataUri,
   isSixteenNineish,
   resolveCropSource,
   type CropSource,
@@ -223,6 +224,8 @@ function WizardContent({
   // A picked photo is held as a data URI and only saved onto the
   // video row at the commit, like Quick Create did.
   const [thumbPick, setThumbPick] = useState<string | null>(null);
+  // SW v146: the pick's HQ twin (temporary R2 copy), saved with it.
+  const [thumbPickHq, setThumbPickHq] = useState<string | null>(null);
   const [cropSource, setCropSource] = useState<CropSource | null>(null);
   // Presenter: 'original' | 'admin' | a registry channel id
   const [presenterPick, setPresenterPick] = useState<string>('original');
@@ -591,7 +594,7 @@ function WizardContent({
         setTitle(fetched.title);
         setDescription(fetched.description ?? '');
         setDescOpen(!!fetched.description?.trim());
-        setThumbPick(null);
+        setThumbPick(null); setThumbPickHq(null);
         setPresenterPick('original');
         setFetchNotice(
           reused
@@ -613,7 +616,7 @@ function WizardContent({
     if (video && source === 'youtube') {
       // The preview must always be the video the link points to.
       setVideo(null);
-      setThumbPick(null);
+      setThumbPick(null); setThumbPickHq(null);
       // Allow the same text to auto-fetch again after an edit cycle.
       lastFetchInputRef.current = '';
     }
@@ -673,6 +676,7 @@ function WizardContent({
       // apply it straight away through the same pipeline.
       if (isSixteenNineish(pickedSource)) {
         setThumbPick(await fullPhotoDataUri(pickedSource));
+        setThumbPickHq(await fullPhotoHqDataUri(pickedSource).catch(() => null));
         setStepError(null);
         setNotice(
           'Thumbnail added — your photo was already the right shape (16:9), so no crop was needed. Use the original instead, below, if you change your mind.',
@@ -787,7 +791,7 @@ function WizardContent({
         v = await setVideoDescription(v, description, ctx.userId);
       }
       if (thumbPick) {
-        await setVideoThumbnail(v.id, thumbPick, ctx.userId);
+        await setVideoThumbnail(v.id, thumbPick, ctx.userId, thumbPickHq);
         v = { ...v, thumbnail_url: thumbPick };
       }
       // 2 · Presenter: a non-original pick is written to the video
@@ -1269,7 +1273,7 @@ function WizardContent({
                 <AdminButton
                   title="Use the original instead"
                   onPress={() => {
-                    setThumbPick(null);
+                    setThumbPick(null); setThumbPickHq(null);
                   }}
                 />
               ) : null}
@@ -1531,9 +1535,10 @@ function WizardContent({
       <ThumbnailCropSheet
         source={cropSource}
         onCancel={() => setCropSource(null)}
-        onDone={(dataUri) => {
+        onDone={(dataUri, hqDataUri) => {
           setCropSource(null);
           setThumbPick(dataUri);
+          setThumbPickHq(hqDataUri);
           setStepError(null);
         }}
       />

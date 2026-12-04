@@ -186,6 +186,9 @@ loaded['lib/youtubeKeys'] = loadTs(srcPath('src/lib/youtubeKeys.ts'), 'youtubeKe
 loaded['lib/quotaPrune'] = loadTs(srcPath('src/lib/quotaPrune.ts'), 'quotaPrune.js');
 loaded['lib/uuid'] = loadTs(srcPath('src/lib/uuid.ts'), 'uuid.js');
 loaded['sessions/stateMachine'] = loadTs(srcPath('src/features/sessions/stateMachine.ts'), 'stateMachine.js');
+// SW v146: videoThumbnails now also merges the HQ store's fields.
+loaded['thumbnailHqLogic'] = loadTs(srcPath('src/lib/thumbnailHqLogic.ts'), 'thumbnailHqLogic.js');
+loaded['thumbnailHq'] = loadTs(srcPath('src/lib/thumbnailHq.ts'), 'thumbnailHq.js');
 loaded['lib/videoThumbnails'] = loadTs(srcPath('src/lib/videoThumbnails.ts'), 'videoThumbnails.js');
 loaded['lib/catalogueDb'] = loadTs(srcPath('src/lib/catalogueDb.ts'), 'catalogueDb.js');
 

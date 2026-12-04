@@ -7,6 +7,7 @@ import { useAspectHeight } from '../../lib/useAspectHeight';
 import { formatDuration } from './VideoCard';
 import { ICON_HIT_SLOP } from '../../lib/touch';
 import type { CardVideoData } from './cardData';
+import { ThumbnailImage } from './ThumbnailImage';
 import { isAdminPresenter } from '../../features/channel/presenter';
 import { avatarById } from '../../config/avatars';
 import { AdminAvatarRing } from '../common/AdminAvatarRing';
@@ -139,9 +140,11 @@ export const FeedCard = memo(function FeedCard({
         <IkOnkarMark size={44} bare />
       </View>
       {data.thumbnailUrl ? (
-        <Image
+        <ThumbnailImage
           recyclingKey={data.key}
-          source={{ uri: data.thumbnailUrl }}
+          uri={data.thumbnailUrl}
+          fallbackUri={data.thumbnailFallbackUrl}
+          hqVideoId={data.hqVideoId}
           style={[styles.thumbnail, thumbAspect.heightStyle]}
           contentFit="cover"
           cachePolicy="memory-disk"
@@ -232,8 +235,10 @@ export const FeedCard = memo(function FeedCard({
       >
         <View style={styles.upNextThumbWrap} onLayout={upNextAspect.onLayout}>
           {data.thumbnailUrl ? (
-            <Image
-              source={{ uri: data.thumbnailUrl }}
+            <ThumbnailImage
+              uri={data.thumbnailUrl}
+              fallbackUri={data.thumbnailFallbackUrl}
+              hqVideoId={data.hqVideoId}
               style={[styles.upNextThumb, upNextAspect.heightStyle]}
               contentFit="cover"
               cachePolicy="memory-disk"

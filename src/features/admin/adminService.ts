@@ -6,12 +6,14 @@ import {
   primeVideoThumbnail,
   VIDEO_LIST_COLUMNS,
 } from '../../lib/videoThumbnails';
+import { dropVideoThumbnailHq, primeVideoThumbnailHq } from '../../lib/thumbnailHq';
 import {
   fetchChannelById,
   parseYouTubeVideoId,
   validateVideoUrlOrId,
   type YouTubeChannelInfo,
 } from '../../lib/youtube';
+import { uploadThumbnailHq } from './thumbnailR2';
 import { getServerNow } from '../sessions/sessionService';
 import { deriveStatus, sessionControlOf } from '../sessions/stateMachine';
 import type {
@@ -453,6 +455,7 @@ export async function setVideoThumbnail(
   videoId: string,
   thumbnailDataUri: string,
   actorId: string,
+  hqDataUri?: string | null,
 ): Promise<void> {
   const supabase = requireSupabase();
   const { error } = await supabase
@@ -464,7 +467,39 @@ export async function setVideoThumbnail(
   // surface now reads the new thumbnail from the cache instead
   // of re-fetching the data URI.
   primeVideoThumbnail(videoId, thumbnailDataUri);
-  await writeAuditLog(actorId, 'video.set_thumbnail', 'video', videoId, {});
+  // SW v146: the temporary HQ copy (R2). A fresh save first clears
+  // any previous HQ pointer (a stale HQ of the OLD picture must
+  // never outrank the new base64), then — when the caller produced
+  // the 1280w encode — the R2 leg runs and, on success, stores the
+  // fresh presigned URL + expiry. EVERY step soft-fails: until
+  // migration 0021 is pasted the column writes error and are
+  // swallowed, and until r2-upload v4 is deployed the leg reports
+  // 'unavailable' — the base64 save above stands either way.
+  let hqStatus: string = 'cleared';
+  primeVideoThumbnailHq(videoId, null);
+  // supabase-js reports PostgREST failures in the returned error
+  // (it does not throw): a missing-column error here simply means
+  // 0021 is unpasted and the HQ feature stays inert by design.
+  await supabase
+    .from('videos')
+    .update({ thumbnail_hq_url: null, thumbnail_hq_expires_at: null })
+    .eq('id', videoId);
+  if (hqDataUri) {
+    const result = await uploadThumbnailHq(videoId, hqDataUri);
+    hqStatus = result.status;
+    if (result.status === 'stored' && result.entry) {
+      primeVideoThumbnailHq(videoId, result.entry);
+      const { error: setError } = await supabase
+        .from('videos')
+        .update({
+          thumbnail_hq_url: result.entry.url,
+          thumbnail_hq_expires_at: new Date(result.entry.expiresAtMs).toISOString(),
+        })
+        .eq('id', videoId);
+      if (setError) hqStatus = 'stored-unrecorded';
+    }
+  }
+  await writeAuditLog(actorId, 'video.set_thumbnail', 'video', videoId, { hq: hqStatus });
 }
 
 export async function deleteVideo(video: Video, actorId: string): Promise<void> {
@@ -472,6 +507,7 @@ export async function deleteVideo(video: Video, actorId: string): Promise<void> 
   const { error } = await supabase.from('videos').delete().eq('id', video.id);
   if (error) throw error;
   dropVideoThumbnail(video.id);
+  dropVideoThumbnailHq(video.id);
   await writeAuditLog(actorId, 'video.delete', 'video', video.id, {
     youtube_video_id: video.youtube_video_id,
     title: video.title,

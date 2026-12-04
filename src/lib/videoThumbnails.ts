@@ -43,6 +43,7 @@
  */
 
 import { isSupabaseConfigured, requireSupabase } from './supabase';
+import { attachVideoThumbnailHq } from './thumbnailHq';
 
 /** Every `videos` column except `thumbnail_url` and
  *  `description` — the column list for ALL list-shaped queries
@@ -179,11 +180,22 @@ export async function fetchVideoThumbnails(
  */
 export async function attachVideoThumbnails<T extends { id: string }>(
   rows: readonly T[],
-): Promise<(T & { thumbnail_url: string | null })[]> {
+): Promise<
+  (T & {
+    thumbnail_url: string | null;
+    thumbnail_hq_url: string | null;
+    thumbnail_hq_expires_at: string | null;
+  })[]
+> {
   if (rows.length === 0) return [];
   const thumbs = await fetchVideoThumbnails(rows.map((r) => r.id));
-  return rows.map((row) => ({
+  const withBase = rows.map((row) => ({
     ...row,
     thumbnail_url: thumbs.get(row.id) ?? null,
   }));
+  // SW v146: merge the temporary HQ copy's fields from their own
+  // store (separate soft-fail query — see thumbnailHq.ts). Rows
+  // simply gain two more fields; `thumbnail_url` above remains
+  // the permanent base every surface falls back to.
+  return attachVideoThumbnailHq(withBase);
 }

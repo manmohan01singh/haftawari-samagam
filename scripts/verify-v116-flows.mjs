@@ -115,11 +115,13 @@ const catalogueDbStub = {
 };
 const origLoad = Module._load;
 let quotaPruneModule = null;
+let hqLogicModule = null;
 Module._load = function (request, ...rest) {
   if (/(^|\/)catalogueDb$/.test(request)) return catalogueDbStub;
   if (request === 'react-native') return rnStub;
   if (request === '@react-native-async-storage/async-storage') return asyncStorageStub;
   if (quotaPruneModule && /(^|\/)quotaPrune$/.test(request)) return quotaPruneModule;
+  if (hqLogicModule && /(^|\/)lib\/thumbnailHqLogic$/.test(request)) return hqLogicModule;
   if (request === 'zustand') return zustandModule;
   if (request === 'react') return reactModule;
   if (formatModule && /(^|\/)lib\/format$/.test(request)) return formatModule;
@@ -163,6 +165,8 @@ historyJournalModule = loadTs('src/features/library/historyJournal.ts', 'history
 localHistoryModule = loadTs('src/features/library/localHistory.ts', 'localHistory.js');
 const historyGate = loadTs('src/features/playback/historyGate.ts', 'historyGate.js');
 const historyWrite = loadTs('src/features/playback/historyWrite.ts', 'historyWrite.js');
+// SW v146: cardData imports the pure HQ logic module.
+hqLogicModule = loadTs('src/lib/thumbnailHqLogic.ts', 'thumbnailHqLogic.js');
 const cardData = loadTs('src/components/video/cardData.ts', 'cardData.js');
 loadTs('src/features/search/normalize.ts', 'normalize.js');
 loadTs('src/features/search/fuzzy.ts', 'fuzzy.js');

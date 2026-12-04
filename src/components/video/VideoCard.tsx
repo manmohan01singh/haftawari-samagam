@@ -5,6 +5,8 @@ import type { Video } from '../../types/database';
 import { layout, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
 import { useAspectHeight } from '../../lib/useAspectHeight';
 import { UserAvatar } from '../common/UserAvatar';
+import { usableHqThumb } from './cardData';
+import { ThumbnailImage } from './ThumbnailImage';
 
 interface VideoCardProps {
   video: Video;
@@ -41,6 +43,10 @@ export const VideoCard = memo(function VideoCard({
   const styles = useMemo(() => createStyles(colors), [colors]);
   // TV fix (SW v104): measured explicit height for the thumbnail box.
   const thumbAspect = useAspectHeight();
+  // SW v146: prefer the temporary HQ copy (R2) while it lives; the
+  // stored URL this card has always rendered stays as the fallback.
+  const hqThumb = usableHqThumb(video);
+  const thumbUrl = hqThumb ? hqThumb.url : video.thumbnail_url;
   const initial = channelName?.replace('@', '').charAt(0).toUpperCase() ?? null;
   return (
     <Pressable
@@ -51,8 +57,8 @@ export const VideoCard = memo(function VideoCard({
       accessibilityLabel={video.title}
     >
       <View style={styles.thumbnailWrap} onLayout={thumbAspect.onLayout}>
-        {video.thumbnail_url ? (
-          <Image source={{ uri: video.thumbnail_url }} style={[styles.thumbnail, thumbAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" recyclingKey={video.id} />
+        {thumbUrl ? (
+          <ThumbnailImage uri={thumbUrl} fallbackUri={hqThumb ? video.thumbnail_url : null} hqVideoId={hqThumb ? video.id : null} style={[styles.thumbnail, thumbAspect.heightStyle]} contentFit="cover" cachePolicy="memory-disk" recyclingKey={video.id} />
         ) : (
           // No thumbnail (hosted rows before one is uploaded): show
           // the brand mark on the placeholder instead of a black void

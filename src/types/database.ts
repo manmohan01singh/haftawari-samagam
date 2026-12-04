@@ -63,6 +63,15 @@ export interface Video {
   description: string | null;
   category_id: string | null;
   thumbnail_url: string | null;
+  /**
+   * SW v146 (migration 0021): the TEMPORARY high-quality copy of a
+   * custom thumbnail — a presigned R2 GET URL (1280×720 q0.85) minted
+   * for 3 days at thumbnail-save time, plus its expiry. Optional:
+   * rows fetched before 0021 is applied simply lack the keys, and
+   * every surface then behaves exactly as before (base64 only).
+   */
+  thumbnail_hq_url?: string | null;
+  thumbnail_hq_expires_at?: string | null;
   duration_seconds: number | null;
   /** The YouTube channel this recording originally came from
    *  (Part 5 columns; optional — rows fetched before they were
