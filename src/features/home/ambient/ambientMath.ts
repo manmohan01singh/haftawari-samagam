@@ -9,8 +9,11 @@
  * helpers that keep the tint provably behind readable text.
  *
  * The rules the math must hold (the user's locked spec):
- * - the tint is a SOFT, LOW-OPACITY pastel of the thumbnail's own
- *   colours — never neon, never heavily saturated;
+ * - the tint is a SOFT pastel of the thumbnail's own colours —
+ *   never neon, never heavily saturated; the field's opacity is
+ *   zoned (strong around the picture, faded behind the meta
+ *   line) rather than uniformly low — SW v140, see
+ *   AMBIENT_FIELD_PROFILE;
  * - text readability is untouched: the blended background behind
  *   the title/channel text stays light enough that the theme's
  *   near-black text keeps a high contrast ratio (asserted in
@@ -181,18 +184,27 @@ export function analysePixels(data: ArrayLike<number>, pixelCount: number): Ambi
  * 0.88) composited to ΔE 1.0–2.4 against the plain surface —
  * below human perception in a scrolling feed, so the feature
  * read as absent on the user's phone (audit
- * ambient-not-showing-audit-2026-12-04.md). The retune: mix 0.48
- * toward white, HSL lightness floored at 0.84, and a WCAG
- * luminance floor of 0.68 — deep hues are luminance-poor at
- * equal HSL lightness, and the luminance floor is what keeps
- * the darkest realistic pastel (a navy frame) inside the
- * readability contract. On the audit's real thumbnails the
- * composite behind the title lands at ΔE 6.0–7.0, while the
+ * ambient-not-showing-audit-2026-12-04.md). The v139 retune
+ * (mix 0.48, floor 0.84) reached ΔE 6.0–7.0 behind the title —
+ * measurable, but the user still could not see it at a glance
+ * and asked for a different STYLE at best level.
+ *
+ * SW v140: the palette richens again — mix 0.30 toward white,
+ * saturation cap 0.55, HSL lightness floor 0.80 — and the
+ * rendering becomes one continuous colour FIELD (see
+ * AMBIENT_FIELD_PROFILE below) instead of a faint body wash.
+ * The WCAG luminance floor stays 0.68: deep hues are
+ * luminance-poor at equal HSL lightness, and the floor is what
+ * keeps the darkest realistic pastel (a navy frame) inside the
+ * readability contract at the field's meta-band alphas. On the
+ * audit's real thumbnails the composite at the title band's
+ * median lands at ΔE 7.6–9.1 against the plain body, while the
  * contrast battery in scripts/verify-v135-flows.mjs still holds
- * title ≥ 7:1 and meta ≥ 4.5:1 on both light palettes.
+ * title ≥ 7:1 and meta ≥ 4.5:1 on both light palettes, measured
+ * at the profile's real alphas in the actual text bands.
  */
 export function toPastel(rgb: Rgb): Rgb {
-  const MIX = 0.48;
+  const MIX = 0.3;
   let r = rgb.r + (255 - rgb.r) * MIX;
   let g = rgb.g + (255 - rgb.g) * MIX;
   let b = rgb.b + (255 - rgb.b) * MIX;
@@ -215,8 +227,8 @@ export function toPastel(rgb: Rgb): Rgb {
     h *= 60;
     if (h < 0) h += 360;
   }
-  const sCapped = Math.min(s, 0.42);
-  const lFloored = Math.max(l, 0.84);
+  const sCapped = Math.min(s, 0.55);
+  const lFloored = Math.max(l, 0.8);
 
   // HSL → RGB.
   const c = (1 - Math.abs(2 * lFloored - 1)) * sCapped;
@@ -236,12 +248,13 @@ export function toPastel(rgb: Rgb): Rgb {
   b = (bb + m) * 255;
   let out: Rgb = { r: clamp255(r), g: clamp255(g), b: clamp255(b) };
 
-  // Luminance floor (SW v139): mix toward white until the
-  // pastel's WCAG relative luminance reaches 0.68. HSL lightness
-  // alone lets a deep navy pastel sit at luminance ~0.55, which
-  // is what broke the cream theme's meta-text contrast at the
-  // stronger v139 alphas; warm pastels are already above the
-  // floor and pass through untouched.
+  // Luminance floor (SW v139, kept v140): mix toward white
+  // until the pastel's WCAG relative luminance reaches 0.68.
+  // HSL lightness alone lets a deep navy pastel sit at
+  // luminance ~0.55, which is what would break the cream
+  // theme's meta-text contrast at the field's meta-band
+  // alphas; warm pastels are already above the floor and pass
+  // through untouched.
   for (let i = 0; i < 12 && relativeLuminance(out) < 0.68; i += 1) {
     out = {
       r: clamp255(out.r + (255 - out.r) * 0.08),
@@ -285,22 +298,73 @@ export function blendOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
 }
 
 /**
- * The peak effective alphas the backdrop can lay over the card
- * body where text sits (SW v139). The backdrop is zoned on
- * purpose: the radial glows and the gap halos reach alpha 0
- * before the body starts (their gradients are shaped so their
- * ellipses close above the thumbnail/body boundary and below
- * the card's last text line), so the ONLY tint behind text is
- * the dedicated body wash. The wash peaks at 0.42 in the title
- * band and has fallen to ≤ 0.16 by the channel/meta band — the
- * meta line is the binding readability constraint (the cream
- * theme's #7C6C58 on a near-white ground), so the two zones
- * carry separate caps. The harness asserts readability at
- * exactly these alphas, for the most saturated source colours,
- * in both light themes.
+ * The ambient colour FIELD profile (SW v140) — the alpha of the
+ * card's pastel field at each fraction of the backdrop's bleed
+ * box (0 = 6px above the thumbnail, 1 = 22px below the card's
+ * bottom edge; the box spans crown strip, thumbnail, body and
+ * the inter-card gap). ONE continuous gradient, YouTube
+ * Ambient-Mode style: strong at the crown and around the
+ * thumbnail, still strong across the title band, then a shaped
+ * fall so the channel/meta band sits deep in the fade (the meta
+ * line is the binding readability constraint — the cream theme's
+ * #7C6C58 on a near-white ground), a slight re-gather at the
+ * card's bottom edge, and a smooth tail through the gap to the
+ * plain theme ground, where the next card's own crown takes
+ * over. No stop pair is a hard edge: every transition is a
+ * linear ramp, the steepest being the ~6px fall into the meta
+ * band in the text-free margin between title and avatar row.
+ *
+ * Fractions are geometry-derived for the phone feed card
+ * (thumbnail 16:9; body = 12 + title + 10 + 40 + 12): across
+ * 360–412px widths and 1–2-line titles the thumbnail/body
+ * boundary lands at 0.60–0.63, the title band inside
+ * 0.63–0.78 and the meta band inside 0.77–0.91. The radial
+ * richness layers in the backdrop close above 0.60, so behind
+ * text the field is this profile alone and the contrast battery
+ * (scripts/verify-v135-flows.mjs) can assert readability at the
+ * profile's REAL alphas in each geometry's actual text bands.
  */
-export const AMBIENT_TITLE_ZONE_MAX_ALPHA = 0.42;
-export const AMBIENT_META_ZONE_MAX_ALPHA = 0.16;
+export const AMBIENT_FIELD_PROFILE: readonly (readonly [number, number])[] = [
+  [0.0, 0.9],
+  [0.1, 0.88],
+  [0.4, 0.82],
+  [0.598, 0.72],
+  [0.633, 0.68],
+  [0.66, 0.64],
+  [0.7, 0.58],
+  [0.74, 0.48],
+  [0.755, 0.12],
+  [0.83, 0.11],
+  [0.9, 0.1],
+  [0.937, 0.16],
+  [0.97, 0.1],
+  [1.0, 0.0],
+];
+
+/** The field's alpha at a bleed-box fraction (piecewise-linear). */
+export function ambientFieldAlphaAt(fraction: number): number {
+  const stops = AMBIENT_FIELD_PROFILE;
+  if (fraction <= stops[0][0]) return stops[0][1];
+  for (let i = 1; i < stops.length; i += 1) {
+    if (fraction <= stops[i][0]) {
+      const [f0, a0] = stops[i - 1];
+      const [f1, a1] = stops[i];
+      return a0 + (a1 - a0) * ((fraction - f0) / (f1 - f0));
+    }
+  }
+  return 0;
+}
+
+/**
+ * The profile's peak alphas inside the reference text bands —
+ * the title band tops out at 0.68 (at the 360px boundary stop)
+ * and the meta band never exceeds 0.12 in any phone geometry.
+ * Kept as named constants because the readability contract is
+ * stated in their terms; the harness derives the same numbers
+ * from AMBIENT_FIELD_PROFILE per geometry and asserts both.
+ */
+export const AMBIENT_TITLE_ZONE_MAX_ALPHA = 0.68;
+export const AMBIENT_META_ZONE_MAX_ALPHA = 0.12;
 
 /**
  * Smallest thumbnail variant to sample for a YouTube image URL:

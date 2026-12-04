@@ -13,16 +13,26 @@
  *       neutral tint (primary ≈ secondary, no invented hue);
  *       an all-transparent frame and an empty buffer yield null.
  *   A2  toPastel: the most saturated source colours (pure red /
- *       green / blue / magenta) all land with lightness ≥ 0.82,
- *       saturation ≤ 0.43 and WCAG relative luminance ≥ 0.67 —
- *       soft pastel, never neon (SW v139 retune: mix 0.48, HSL
- *       lightness floor 0.84, luminance floor 0.68).
- *   A3  Readability budget: for the same worst-case colours,
- *       the pastel blended over each light theme's page ground
- *       at the TITLE zone's peak alpha keeps WCAG contrast ≥ 7
- *       for the title text (#0F0F0F standard / #2A2019 cream),
- *       and at the META zone's peak alpha keeps ≥ 4.5 for the
- *       channel/meta text (#606060 / #7C6C58).
+ *       green / blue / magenta) all land with HSL lightness
+ *       ≥ 0.79, saturation ≤ 0.60 and WCAG relative luminance
+ *       ≥ 0.67 — a rich but soft pastel, never neon (SW v140
+ *       retune: mix 0.30, saturation cap 0.55, HSL lightness
+ *       floor 0.80, luminance floor 0.68; the final saturation
+ *       is measured AFTER the luminance lift, whose mix toward
+ *       white can re-raise HSL saturation at high lightness —
+ *       the luminance floor is the binding softness guard).
+ *   A3  Readability budget, measured with the REAL field
+ *       profile (SW v140): for four phone geometries (412/360px
+ *       × 1/2-line titles) the title and meta band fractions are
+ *       derived from the card's actual layout constants, the
+ *       profile's peak alpha inside each band is sampled from
+ *       AMBIENT_FIELD_PROFILE itself, and for the worst-case
+ *       colours the pastel blended over each light theme's page
+ *       ground at those alphas must keep WCAG contrast ≥ 7 for
+ *       the title text (#0F0F0F standard / #2A2019 cream) and
+ *       ≥ 4.5 for the channel/meta text (#606060 / #7C6C58).
+ *       The exported zone caps must equal the profile's derived
+ *       band maxima (0.68 title / 0.12 meta).
  *   A4  The native decode path, driven for real: base64 vectors
  *       round-trip; a synthetic JPEG (encoded here with
  *       jpeg-js) decodes back to pixels whose analysis finds
@@ -38,19 +48,26 @@
  *       theme; FeedCard renders the backdrop only with a tint
  *       and makes the body transparent only then (toggle OFF =
  *       the v134 tree); Home passes `ambient` on its cards;
- *       sw.js + buildInfo in lockstep at v139. SW v139 wiring:
- *       the body wash is a separate body-anchored component
- *       whose gradient carries the 0.42 / 0.16 zone caps; the
- *       native extractor no longer touches expo-file-system or
- *       expo-image-manipulator; the resolver feeds the ambient
- *       diagnostics counters and Settings → About shows them.
- *   A7  Visibility floor (SW v139): the audit's four REAL
+ *       sw.js + buildInfo in lockstep at v140. SW v140 wiring:
+ *       ONE continuous field — the backdrop's linear gradient
+ *       is built from AMBIENT_FIELD_PROFILE and the separate
+ *       body-wash component is gone; the native extractor no
+ *       longer touches expo-file-system or expo-image-manipulator;
+ *       the resolver feeds the ambient diagnostics counters and
+ *       Settings → About shows them.
+ *   A7  Visibility floor (SW v140): the audit's four REAL
  *       thumbnails (scripts/fixtures/ambient/) run through the
  *       app's own pipeline — decode, stride-sample, analyse,
- *       pastel — and the composite behind the title (pastel at
- *       the title zone's peak alpha over the plain surface)
- *       must land at ΔE 5.5–11 (CIE76): the v135 build measured
- *       ΔE 1.0–2.4 here, which is why the user could not see it.
+ *       pastel — and the composite at the title band's MEDIAN
+ *       profile alpha (412px 2-line geometry) over the plain
+ *       white body must land at ΔE ≥ 7 (CIE76), with the hero
+ *       art and the SGPC frame at ≥ 8; a synthetic deep-blue
+ *       frame (the SGPC live graphic's family) must reach
+ *       ΔE ≥ 8.5 with a clearly blue composite (b − r ≥ 12),
+ *       and its crown composite in the inter-card gap must
+ *       reach ΔE ≥ 10 against the page ground. The v135 build
+ *       measured ΔE 1.0–2.4 here and v139 6.0–7.0 — both read
+ *       as absent or a whisper on the user's phone.
  *
  * The visual proof (two differently-tinted cards, thumbnails
  * pixel-identical, dark mode bare, toggle-off identical) runs
@@ -105,6 +122,8 @@ const {
   blendOver,
   extractionUrlFor,
   relativeLuminance,
+  AMBIENT_FIELD_PROFILE,
+  ambientFieldAlphaAt,
   AMBIENT_TITLE_ZONE_MAX_ALPHA,
   AMBIENT_META_ZONE_MAX_ALPHA,
 } = math;
@@ -194,7 +213,7 @@ function hueNear(h, target, tol) {
 }
 
 // ----------------------------------------------------------------
-// A2 — pastel mapping bounds (SW v139 tuning).
+// A2 — pastel mapping bounds (SW v140 tuning).
 // ----------------------------------------------------------------
 {
   const vivid = [
@@ -215,19 +234,59 @@ function hueNear(h, target, tol) {
     const lum = relativeLuminance(p);
     check(
       `A2 pastel of rgb(${r},${g},${b}) stays soft`,
-      l >= 0.82 && s <= 0.43 && lum >= 0.67,
+      l >= 0.79 && s <= 0.6 && lum >= 0.67,
       `→ rgb(${p.r},${p.g},${p.b}) L ${l.toFixed(2)} S ${s.toFixed(2)} lum ${lum.toFixed(2)}`,
     );
   }
 }
 
 // ----------------------------------------------------------------
-// A3 — readability budget at the two text zones' peak alphas.
+// A3 — readability budget with the REAL field profile (SW v140).
 // The blend surface is each theme's page ground — that is what
-// actually sits behind the card body (the body gives up its
-// opaque surface when a tint is live).
+// actually sits behind the card (the body gives up its opaque
+// surface when a tint is live). Band fractions are derived
+// from the card's real layout constants (bleed −6/+22 around
+// thumbnail 16:9 + body 12 + title + 10 + 40 + 12) for four
+// phone geometries, and the alphas asserted against are the
+// profile's own peak inside each geometry's actual bands —
+// not a flat zone assumption.
 // ----------------------------------------------------------------
+const GEOMETRY = (width, titleLines) => {
+  const thumb = (width * 9) / 16;
+  const body = 12 + titleLines * 22 + 10 + 40 + 12;
+  const bleed = 6 + thumb + body + 22;
+  const y = (px) => (6 + px) / bleed;
+  return {
+    name: `${width}px/${titleLines}-line`,
+    titleBand: [y(thumb + 12), y(thumb + 12 + titleLines * 22)],
+    metaBand: [y(thumb + 12 + titleLines * 22 + 10), y(thumb + 12 + titleLines * 22 + 10 + 40)],
+  };
+};
+const GEOMETRIES = [GEOMETRY(412, 2), GEOMETRY(412, 1), GEOMETRY(360, 2), GEOMETRY(360, 1)];
+const bandPeak = ([a, b]) => {
+  let m = 0;
+  for (let f = a; f <= b; f += 0.001) m = Math.max(m, ambientFieldAlphaAt(f));
+  return m;
+};
 {
+  // The exported zone caps must be the profile's derived maxima.
+  const derivedTitle = Math.max(...GEOMETRIES.map((g) => bandPeak(g.titleBand)));
+  const derivedMeta = Math.max(...GEOMETRIES.map((g) => bandPeak(g.metaBand)));
+  check(
+    'A3 zone caps equal the profile-derived band maxima',
+    Math.abs(derivedTitle - AMBIENT_TITLE_ZONE_MAX_ALPHA) < 0.011 &&
+      Math.abs(derivedMeta - AMBIENT_META_ZONE_MAX_ALPHA) < 0.011,
+    `derived title ${derivedTitle.toFixed(2)} / meta ${derivedMeta.toFixed(2)}`,
+  );
+  check(
+    'A3 profile shape: crown strong, meta deep in the fade, tail ends at 0',
+    ambientFieldAlphaAt(0) >= 0.85 &&
+      ambientFieldAlphaAt(0.633) >= 0.6 &&
+      AMBIENT_META_ZONE_MAX_ALPHA <= 0.13 &&
+      ambientFieldAlphaAt(1) === 0,
+    `crown ${ambientFieldAlphaAt(0).toFixed(2)}, boundary ${ambientFieldAlphaAt(0.633).toFixed(2)}`,
+  );
+
   const surfaces = [
     { name: 'standard light', surface: { r: 0xf8, g: 0xf8, b: 0xf8 }, title: { r: 0x0f, g: 0x0f, b: 0x0f }, meta: { r: 0x60, g: 0x60, b: 0x60 } },
     { name: 'cream', surface: { r: 0xfa, g: 0xf7, b: 0xef }, title: { r: 0x2a, g: 0x20, b: 0x19 }, meta: { r: 0x7c, g: 0x6c, b: 0x58 } },
@@ -238,30 +297,34 @@ function hueNear(h, target, tol) {
     [0, 0, 255],
     [255, 0, 255],
     [20, 20, 200],
+    [16, 32, 120],
+    [24, 52, 166],
     [200, 120, 0],
     [0, 150, 60],
     [120, 10, 10],
   ];
-  for (const themeCase of surfaces) {
-    let worstTitle = Infinity;
-    let worstMeta = Infinity;
-    for (const [r, g, b] of vivid) {
-      const pastel = toPastel({ r, g, b });
-      const bgTitle = blendOver(pastel, AMBIENT_TITLE_ZONE_MAX_ALPHA, themeCase.surface);
-      const bgMeta = blendOver(pastel, AMBIENT_META_ZONE_MAX_ALPHA, themeCase.surface);
-      worstTitle = Math.min(worstTitle, contrastRatio(themeCase.title, bgTitle));
-      worstMeta = Math.min(worstMeta, contrastRatio(themeCase.meta, bgMeta));
+  for (const geo of GEOMETRIES) {
+    const aTitle = bandPeak(geo.titleBand);
+    const aMeta = bandPeak(geo.metaBand);
+    for (const themeCase of surfaces) {
+      let worstTitle = Infinity;
+      let worstMeta = Infinity;
+      for (const [r, g, b] of vivid) {
+        const pastel = toPastel({ r, g, b });
+        worstTitle = Math.min(worstTitle, contrastRatio(themeCase.title, blendOver(pastel, aTitle, themeCase.surface)));
+        worstMeta = Math.min(worstMeta, contrastRatio(themeCase.meta, blendOver(pastel, aMeta, themeCase.surface)));
+      }
+      check(
+        `A3 ${geo.name} ${themeCase.name}: title ≥ 7 at band peak α ${aTitle.toFixed(2)}`,
+        worstTitle >= 7,
+        `worst ${worstTitle.toFixed(2)}:1`,
+      );
+      check(
+        `A3 ${geo.name} ${themeCase.name}: meta ≥ 4.5 at band peak α ${aMeta.toFixed(2)}`,
+        worstMeta >= 4.5,
+        `worst ${worstMeta.toFixed(2)}:1`,
+      );
     }
-    check(
-      `A3 ${themeCase.name}: title contrast ≥ 7 at title-zone peak alpha ${AMBIENT_TITLE_ZONE_MAX_ALPHA}`,
-      worstTitle >= 7,
-      `worst ${worstTitle.toFixed(2)}:1`,
-    );
-    check(
-      `A3 ${themeCase.name}: meta contrast ≥ 4.5 at meta-zone peak alpha ${AMBIENT_META_ZONE_MAX_ALPHA}`,
-      worstMeta >= 4.5,
-      `worst ${worstMeta.toFixed(2)}:1`,
-    );
   }
 }
 
@@ -365,8 +428,8 @@ function hueNear(h, target, tol) {
     /ambientTint \? \(/.test(card) && /bodyAmbient/.test(card) && /useAmbientTint\(ambient && !isUpNext/.test(card),
   );
   check(
-    'A6 FeedCard renders the body wash inside the body only with a tint',
-    /ambientTint \? <AmbientBodyWash tint=\{ambientTint\} \/>/.test(card),
+    'A6 FeedCard renders NO separate body wash (the v140 field is one layer)',
+    !/AmbientBodyWash/.test(card),
   );
   check(
     'A6 FeedCard never restyles the thumbnail for ambient',
@@ -375,8 +438,14 @@ function hueNear(h, target, tol) {
 
   const backdrop = read('src/features/home/ambient/AmbientBackdrop.tsx');
   check(
-    'A6 body wash carries the zone caps (peak 0.42 title band, ≤0.16 meta band)',
-    /stopOpacity=\{0\.42\}/.test(backdrop) && /stopOpacity=\{0\.16\}/.test(backdrop) && /AmbientBodyWash/.test(backdrop),
+    'A6 backdrop is ONE field built from AMBIENT_FIELD_PROFILE (no body-wash component)',
+    /AMBIENT_FIELD_PROFILE\.map/.test(backdrop) && /LinearGradient/.test(backdrop) && !/AmbientBodyWash/.test(backdrop),
+  );
+  check(
+    'A6 field profile is a single ramp: crown → fade → gap tail at 0',
+    AMBIENT_FIELD_PROFILE[0][1] >= 0.85 &&
+      AMBIENT_FIELD_PROFILE[AMBIENT_FIELD_PROFILE.length - 1][1] === 0 &&
+      AMBIENT_FIELD_PROFILE.every(([f], i, arr) => i === 0 || f > arr[i - 1][0]),
   );
 
   const nativeExtractor = read('src/features/home/ambient/extractAmbient.ts');
@@ -405,8 +474,8 @@ function hueNear(h, target, tol) {
   const sw = read('public/sw.js');
   const buildInfo = read('src/config/buildInfo.ts');
   check(
-    'A6 sw.js + buildInfo in lockstep at v139',
-    sw.includes("haftawari-shell-v139") && buildInfo.includes("haftawari-shell-v139"),
+    'A6 sw.js + buildInfo in lockstep at v140',
+    sw.includes("haftawari-shell-v140") && buildInfo.includes("haftawari-shell-v140"),
   );
 }
 
@@ -442,26 +511,58 @@ function hueNear(h, target, tol) {
     return Math.sqrt((l1.L - l2.L) ** 2 + (l1.a - l2.a) ** 2 + (l1.b - l2.b) ** 2);
   }
   const WHITE = { r: 255, g: 255, b: 255 };
+  const GROUND = { r: 0xf8, g: 0xf8, b: 0xf8 };
+  // The title band's MEDIAN profile alpha in the reference
+  // geometry (412px, 2-line title) — the alpha the band's
+  // middle row actually carries, which is what screenshot
+  // sampling of the band sees.
+  const geo412 = GEOMETRY(412, 2);
+  const titleMedianAlpha = ambientFieldAlphaAt((geo412.titleBand[0] + geo412.titleBand[1]) / 2);
   const fixtures = [
-    'simran-sadhna-custom-art.jpg',
-    'simran-sadhna-ytimg.jpg',
-    'takhat-frame.jpg',
-    'sgpc-live-frame.jpg',
+    ['simran-sadhna-custom-art.jpg', 8],
+    ['simran-sadhna-ytimg.jpg', 7],
+    ['takhat-frame.jpg', 7],
+    ['sgpc-live-frame.jpg', 8],
   ];
-  for (const name of fixtures) {
+  for (const [name, floor] of fixtures) {
     const bytes = fs.readFileSync(path.join(repoRoot, 'scripts/fixtures/ambient', name));
     const px = pixelsFromJpegBytes(new Uint8Array(bytes));
     const sampled = px ? strideSamplePixels(px, 24) : null;
     const tint = sampled ? analysePixels(sampled.data, sampled.pixelCount) : null;
     const dE = tint
-      ? deltaE(blendOver(toPastel(tint.primary), AMBIENT_TITLE_ZONE_MAX_ALPHA, WHITE), WHITE)
+      ? deltaE(blendOver(toPastel(tint.primary), titleMedianAlpha, WHITE), WHITE)
       : 0;
     check(
-      `A7 ${name}: composite behind title is eye-visible (ΔE 5.5–11)`,
-      !!tint && dE >= 5.5 && dE <= 11,
-      tint ? `ΔE ${dE.toFixed(1)}` : 'no tint',
+      `A7 ${name}: title-band composite is eye-visible (ΔE ≥ ${floor})`,
+      !!tint && dE >= floor,
+      tint ? `ΔE ${dE.toFixed(1)} at α ${titleMedianAlpha.toFixed(2)}` : 'no tint',
     );
   }
+
+  // The acid test: a deep-blue frame in the SGPC live graphic's
+  // family must read CLEARLY blue on its title band, and its
+  // crown must tint the inter-card gap against the page ground.
+  const blueFrame = new Uint8Array(24 * 14 * 4);
+  for (let i = 0; i < 24 * 14; i += 1) {
+    blueFrame[i * 4] = 24;
+    blueFrame[i * 4 + 1] = 52;
+    blueFrame[i * 4 + 2] = 166;
+    blueFrame[i * 4 + 3] = 255;
+  }
+  const blueTint = analysePixels(blueFrame, 24 * 14);
+  const bluePastel = blueTint ? toPastel(blueTint.primary) : null;
+  const blueComp = bluePastel ? blendOver(bluePastel, titleMedianAlpha, WHITE) : null;
+  check(
+    'A7 deep-blue frame: title band clearly blue (ΔE ≥ 8.5, b − r ≥ 12)',
+    !!blueComp && deltaE(blueComp, WHITE) >= 8.5 && blueComp.b - blueComp.r >= 12,
+    blueComp ? `ΔE ${deltaE(blueComp, WHITE).toFixed(1)}, b−r ${blueComp.b - blueComp.r}` : 'no tint',
+  );
+  const crownComp = bluePastel ? blendOver(bluePastel, ambientFieldAlphaAt(0.003), GROUND) : null;
+  check(
+    'A7 deep-blue frame: crown tints the inter-card gap (ΔE ≥ 10 vs ground)',
+    !!crownComp && deltaE(crownComp, GROUND) >= 10,
+    crownComp ? `ΔE ${deltaE(crownComp, GROUND).toFixed(1)} at α ${ambientFieldAlphaAt(0.003).toFixed(2)}` : 'no tint',
+  );
 }
 
 fs.rmSync(outDir, { recursive: true, force: true });

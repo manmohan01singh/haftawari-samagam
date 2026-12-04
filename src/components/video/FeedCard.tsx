@@ -14,7 +14,7 @@ import { LiveWatchingMetaText } from '../../features/presence/WatchingCount';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { IkOnkarMark } from '../layout/IkOnkarMark';
 import { useAmbientTint } from '../../features/home/ambient/useAmbientTint';
-import { AmbientBackdrop, AmbientBodyWash } from '../../features/home/ambient/AmbientBackdrop';
+import { AmbientBackdrop } from '../../features/home/ambient/AmbientBackdrop';
 
 interface FeedCardProps {
   data: CardVideoData;
@@ -281,7 +281,6 @@ export const FeedCard = memo(function FeedCard({
       ) : null}
       {thumbnail}
       <View style={[styles.body, ambientTint ? styles.bodyAmbient : null]}>
-        {ambientTint ? <AmbientBodyWash tint={ambientTint} /> : null}
         <Text style={styles.title} numberOfLines={2} ellipsizeMode="tail">
           {data.title}
         </Text>
@@ -461,13 +460,16 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: spacing.md,
     paddingBottom: spacing.md,
   },
-  // Ambient (SW v135): the tint layer bleeds a little past the
-  // card box vertically — into the 16px page-ground gap below —
-  // so neighbouring cards' atmospheres meet softly instead of
-  // ending at a hard edge. No horizontal bleed: the phone card is
-  // already full-bleed, and side bleed would risk horizontal
-  // overflow of the web scroll container. Purely visual: the
-  // layer is absolutely positioned and never affects layout.
+  // Ambient (SW v135; field architecture SW v140): the tint
+  // layer bleeds a little past the card box vertically — 6px
+  // above the thumbnail (the card's crown in the gap) and 22px
+  // below, through the 16px page-ground gap — so the card's
+  // colour field owns its whole section and neighbouring fields
+  // hand over softly instead of ending at a hard edge. No
+  // horizontal bleed: the phone card is already full-bleed, and
+  // side bleed would risk horizontal overflow of the web scroll
+  // container. Purely visual: the layer is absolutely
+  // positioned and never affects layout.
   ambientBleed: {
     position: 'absolute',
     top: -6,
@@ -475,10 +477,11 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     right: 0,
     bottom: -22,
   },
-  // With a tint live, the body's opaque surface gives way so the
-  // tint is what sits behind the title/channel text (the pastel
-  // mapping + capped gradient alpha keep that text's contrast —
-  // see ambientMath and scripts/verify-v135-flows.mjs).
+  // With a tint live, the body's opaque surface gives way so
+  // the field is what sits behind the title/channel text (the
+  // pastel mapping + the field profile's zoned alphas keep that
+  // text's contrast — see ambientMath and
+  // scripts/verify-v135-flows.mjs).
   bodyAmbient: { backgroundColor: 'transparent' },
   // QA issue 52: reference card titles are ~15-16px, two lines max.
   // Phase 9 W2: values come from the typography.cardTitle token.
