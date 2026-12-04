@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Pressable, ScrollView, SectionList, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Animated, Easing, FlatList, Pressable, ScrollView, SectionList, StyleSheet, Text, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -362,6 +362,92 @@ export function HomeScreen({ navigation }: Props) {
   // stage fallback width); the grid cards already size by
   // column and the phone layout is untouched.
   const wideCards = windowWidth >= 1024;
+  // SW v143 (user, 4 Dec 2026): on Home the header block (app bar +
+  // chips row) HIDES when the feed scrolls deeper and RETURNS the
+  // moment it scrolls back toward the top — standard YouTube-app
+  // behaviour. The block stays IN FLOW and its height animates to
+  // zero, so the feed reclaims the space smoothly (no jump, no
+  // overlay, no inset change). Wide/TV layouts (>= 1024, the
+  // v131/v132 keyboard/focus surface) keep a STATIC header: a
+  // collapsing bar would fight remote focus there. The bottom nav
+  // never hides (MainTabs/BottomNav are untouched by this).
+  const headerHideEnabled = windowWidth < 1024;
+  // useState-held (not a ref) so the interpolations below read
+  // it without tripping react-hooks/refs — the value is stable
+  // for the screen's life, exactly like a ref-held one.
+  const [headerAnim] = useState(() => new Animated.Value(0));
+  const [headerHidden, setHeaderHidden] = useState(false);
+  const headerHiddenRef = useRef(false);
+  // Natural height of the header block, measured by onLayout below
+  // (the estimate only covers the first frames: header + ~48 chips).
+  const [headerBlockH, setHeaderBlockH] = useState(() => layout.headerHeight + insets.top + 48);
+  const setHeaderHiddenBoth = useCallback((hidden: boolean) => {
+    if (headerHiddenRef.current === hidden) return;
+    headerHiddenRef.current = hidden;
+    setHeaderHidden(hidden);
+  }, []);
+  useEffect(() => {
+    Animated.timing(headerAnim, {
+      toValue: headerHidden ? 1 : 0,
+      duration: 200,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [headerAnim, headerHidden]);
+  // A resize into a wide/TV layout restores a hidden header.
+  useEffect(() => {
+    if (!headerHideEnabled) setHeaderHiddenBoth(false);
+  }, [headerHideEnabled, setHeaderHiddenBoth]);
+  const lastFeedYRef = useRef(0);
+  // Cheap by construction: reads one number per throttled scroll
+  // event, touches state only when the shown/hidden side flips.
+  const handleFeedScrollForHeader = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const y = e.nativeEvent.contentOffset.y;
+      const last = lastFeedYRef.current;
+      lastFeedYRef.current = y;
+      if (!headerHideEnabled) return;
+      // At (or pulled above) the top the header is always shown.
+      if (y <= 48) {
+        setHeaderHiddenBoth(false);
+        return;
+      }
+      const dy = y - last;
+      if (dy > 8 && y > 140) setHeaderHiddenBoth(true);
+      else if (dy < -8) setHeaderHiddenBoth(false);
+    },
+    [headerHideEnabled, setHeaderHiddenBoth],
+  );
+  const headerClipStyle = useMemo(
+    () => ({
+      height: headerAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [headerBlockH, 0],
+      }),
+      overflow: 'hidden' as const,
+    }),
+    [headerAnim, headerBlockH],
+  );
+  const headerSlideStyle = useMemo(
+    () => ({
+      transform: [
+        {
+          translateY: headerAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, -headerBlockH],
+          }),
+        },
+      ],
+    }),
+    [headerAnim, headerBlockH],
+  );
+  const handleHeaderBlockLayout = useCallback(
+    (e: { nativeEvent: { layout: { height: number } } }) => {
+      const h = e.nativeEvent.layout.height;
+      setHeaderBlockH((prev) => (Math.abs(prev - h) > 0.5 ? h : prev));
+    },
+    [],
+  );
   useScrollToTop(feedRef);
   const channel = useOfficialChannel();
   const { channels, loading: channelsLoading } = useActiveChannels();
@@ -1349,12 +1435,16 @@ export function HomeScreen({ navigation }: Props) {
   const handleSelectChip = useCallback(
     (chip: string) => {
       if (chip === selectedChip) return;
+      // SW v143: a chip change always brings the header back — the
+      // new filter starts from a clean top, header shown.
+      setHeaderHiddenBoth(false);
+      lastFeedYRef.current = 0;
       // No setLoading(true) here anymore: startFeed's
       // keepPreviousData path decides what shows (cache / current
       // list / skeleton only when the screen is truly empty).
       setSelectedChip(chip);
     },
-    [selectedChip],
+    [selectedChip, setHeaderHiddenBoth],
   );
 
   const avatarUrl = channel?.avatarUrl ?? null;
@@ -2385,21 +2475,30 @@ export function HomeScreen({ navigation }: Props) {
 
   return (
     <View style={styles.container}>
-      <View style={styles.headerBlock}>
-        <AppHeader
-          onSearchPress={() => navigation.navigate('Search')}
-          onAccountPress={() => navigation.navigate('Account')}
-          avatarUrl={profile?.avatar_url ?? null}
-          avatarInitial={initial}
-        />
-        {/* Phase 11: the topic chips row sits directly under the
-            header (the YouTube pattern from the user's screenshot)
-            and is the feed's ONE filter row. It replaces the old
-            Home/Subs/Live segment row on this screen: Subscriptions
-            stays in the bottom tab bar, and the Live chip is a real
-            feed filter (every channel's live broadcast). */}
-        <ChipsRow chips={[...HOME_CHIPS]} selected={selectedChip} onSelect={handleSelectChip} />
-      </View>
+      {/* SW v143: the header block rides inside the collapse clip —
+          its height animates to 0 on a deep scroll (see the v143
+          block above) while the inner slide carries the bar + chips
+          up and out. On wide/TV layouts the anim value never leaves
+          0, so the block renders at its natural height, static. */}
+      <Animated.View style={headerClipStyle}>
+        <Animated.View style={headerSlideStyle} onLayout={handleHeaderBlockLayout}>
+          <View style={styles.headerBlock}>
+            <AppHeader
+              onSearchPress={() => navigation.navigate('Search')}
+              onAccountPress={() => navigation.navigate('Account')}
+              avatarUrl={profile?.avatar_url ?? null}
+              avatarInitial={initial}
+            />
+            {/* Phase 11: the topic chips row sits directly under the
+                header (the YouTube pattern from the user's screenshot)
+                and is the feed's ONE filter row. It replaces the old
+                Home/Subs/Live segment row on this screen: Subscriptions
+                stays in the bottom tab bar, and the Live chip is a real
+                feed filter (every channel's live broadcast). */}
+            <ChipsRow chips={[...HOME_CHIPS]} selected={selectedChip} onSelect={handleSelectChip} />
+          </View>
+        </Animated.View>
+      </Animated.View>
 
       {notConfigured ? (
         <EmptyState
@@ -2425,6 +2524,8 @@ export function HomeScreen({ navigation }: Props) {
           // real grid of sessions instead of one giant card.
           <FlatList
             ref={sessionsGridListRef}
+            onScroll={handleFeedScrollForHeader}
+            scrollEventThrottle={16}
             key={`sessions-grid-${columns}`}
             data={sessionRows}
             keyExtractor={(row) => row.key}
@@ -2475,6 +2576,8 @@ export function HomeScreen({ navigation }: Props) {
         ) : (
           <SectionList
             ref={sessionsSectionListRef}
+            onScroll={handleFeedScrollForHeader}
+            scrollEventThrottle={16}
             onScrollToIndexFailed={() => {
               // Catalogue #11 fallback: if the anchored location
               // cannot be measured (empty first section), land on
@@ -2580,6 +2683,14 @@ export function HomeScreen({ navigation }: Props) {
           {ptr.indicator}
           <FlatList
             {...ptr.listProps}
+            onScroll={(e) => {
+              // Compose, never replace: the web pull-to-refresh
+              // tracker keeps its own onScroll (spread above), and
+              // the v143 header hide rides the same events.
+              ptr.listProps.onScroll?.(e);
+              handleFeedScrollForHeader(e);
+            }}
+            scrollEventThrottle={16}
             key={`cols-${columns}`}
             numColumns={columns}
             columnWrapperStyle={columns > 1 ? styles.gridRow : undefined}

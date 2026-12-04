@@ -111,7 +111,7 @@ function buildHtml(mp4Src: string, plateSrc: string): string {
     '<!DOCTYPE html><html><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">' +
     '<style>html,body{margin:0;padding:0;background:transparent;height:100%;overflow:hidden}' +
-    'canvas{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain}</style>' +
+    'canvas{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;object-position:50% 100%}</style>' +
     '</head><body><canvas id="stage" width="540" height="960"></canvas><script>' +
     script +
     '</script></body></html>'

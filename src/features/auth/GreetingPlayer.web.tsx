@@ -68,6 +68,12 @@ const FULL_STYLE: React.CSSProperties = {
   width: '100%',
   height: '100%',
   objectFit: 'contain',
+  // SW v143: bottom-anchor the contained frame — with plain
+  // centred contain the 9:16 frame floated ~40 px above the
+  // overlay region's bottom edge (the v142 overshoot); the
+  // frame's bottom now IS the region's bottom edge, which the
+  // overlay parks a few px above the nav bar's top line.
+  objectPosition: '50% 100%',
   backgroundColor: 'transparent',
 };
 

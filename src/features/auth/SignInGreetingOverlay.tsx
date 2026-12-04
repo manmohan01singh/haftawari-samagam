@@ -42,7 +42,22 @@ import { GreetingPlayer } from './GreetingPlayer';
  *    video's bottom line. Width stays full-bleed; the player
  *    contains the 720×1280 clip inside the reduced height
  *    with its proportions untouched.
+ *  - Bottom edge, corrected (SW v143, the user's verdict on
+ *    v142): v142 OVERSHOT — the region ended at the nav line
+ *    but the clip is contain-fitted and CENTRED inside it,
+ *    so the frame (and the sevadar) floated ~40 px above the
+ *    line. Now the players bottom-anchor the frame
+ *    (object-position 50% 100%) and the region ends a small
+ *    GREETING_NAV_GAP above the nav's top line: the video's
+ *    own bottom edge sits just above the bar, a few px of
+ *    clearance only, and the sevadar stands right at the
+ *    nav line instead of floating.
  */
+/** SW v143: the few-px clearance between the video's bottom
+ *  edge and the nav bar's top line — the smallest margin that
+ *  keeps the bar fully clear (user: "just above, a small gap
+ *  only"). */
+const GREETING_NAV_GAP = 4;
 const FADE_MS = 260;
 const SAFETY_TIMEOUT_MS = 16000;
 
@@ -53,7 +68,7 @@ export function SignInGreetingOverlay() {
   // The exact height BottomNav occupies: its content height
   // plus the same floored bottom inset the bar applies to
   // itself (BottomNav.tsx: Math.max(insets.bottom, 12)).
-  const navReserve = layout.bottomNavHeight + Math.max(insets.bottom, 12);
+  const navReserve = layout.bottomNavHeight + Math.max(insets.bottom, 12) + GREETING_NAV_GAP;
   const [opacity] = useState(() => new Animated.Value(0));
   // The sequence currently on screen (0 = nothing showing) and
   // the last sequence fully handled. Visibility is DERIVED at
@@ -138,8 +153,8 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    // `bottom` is set inline to the bottom-nav reserve (SW
-    // v142) — see navReserve in the component.
+    // `bottom` is set inline to the bottom-nav reserve plus
+    // the v143 few-px gap — see navReserve in the component.
     zIndex: 9999,
     elevation: 9999,
     backgroundColor: 'transparent',

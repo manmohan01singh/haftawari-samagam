@@ -1,5 +1,5 @@
 import React, { memo, useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet } from 'react-native';
 import { BlurView } from 'expo-blur';
 
 import { useTheme } from '../../theme';
@@ -74,30 +74,26 @@ export const BarBlurBackground = memo(function BarBlurBackground({
 
   const tintStyle = useMemo(
     () => ({
-      backgroundColor: advanced
-        ? colors.headerBlockBackground
-        : isDark
-          ? 'rgba(15,15,15,0.85)'
-          : 'rgba(255,255,255,0.68)',
+      backgroundColor:
+        variant === 'nav'
+          ? // SW v143 (user re-confirmed twice, 4 Dec 2026): the
+            // bottom nav is GLASS again — the fix-round-4 solid slab
+            // is reversed on his explicit word. Readability, the
+            // reason round 4 went solid, is protected by the tint:
+            // the theme's bar tone (headerBlockBackground — 0.88
+            // light/dark, 0.92 cream) instead of the header's
+            // lighter 0.68, so the labels sit on a decisively-toned
+            // frost while content still washes through softly
+            // behind them ("not much but blur").
+            colors.headerBlockBackground
+          : advanced
+            ? colors.headerBlockBackground
+            : isDark
+              ? 'rgba(15,15,15,0.85)'
+              : 'rgba(255,255,255,0.68)',
     }),
-    [advanced, colors, isDark],
+    [advanced, colors, isDark, variant],
   );
-
-  // The NAV bar is SOLID (fix round 4, Chat 2 #3/#50/N7): even at
-  // 0.96 the backdrop blur kept washing the text labels out over
-  // bright thumbnails and Shorts. Readability won over glass for
-  // the bar that carries words — the header keeps its glass.
-  if (variant === 'nav') {
-    return (
-      <View
-        style={[
-          StyleSheet.absoluteFill,
-          { backgroundColor: advanced ? colors.background : isDark ? '#0F0F0F' : '#FFFFFF' },
-        ]}
-        pointerEvents="none"
-      />
-    );
-  }
 
   return (
     <BlurView
