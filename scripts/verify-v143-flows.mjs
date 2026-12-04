@@ -39,9 +39,9 @@ check('H11 state flips only through the ref-guarded setter', home.includes('head
 const overlay = read('src/features/auth/SignInGreetingOverlay.tsx');
 const playerWeb = read('src/features/auth/GreetingPlayer.web.tsx');
 const playerNative = read('src/features/auth/GreetingPlayer.tsx');
-check('G1 greeting reserve includes the few-px gap', overlay.includes('GREETING_NAV_GAP = 4') && overlay.includes('Math.max(insets.bottom, 12) + GREETING_NAV_GAP'));
-check('G2 web player bottom-anchors the frame', playerWeb.includes("objectPosition: '50% 100%'"));
-check('G3 native canvas bottom-anchors the frame', playerNative.includes('object-position:50% 100%'));
+check('G1 greeting overlay full-screen, nav reserve retired (SW v145)', !overlay.includes('GREETING_NAV_GAP') && !overlay.includes('navReserve') && overlay.includes('bottom: 0'));
+check('G2 web player centres the frame (SW v145)', playerWeb.includes("objectPosition: '50% 50%'"));
+check('G3 native canvas centres the frame (SW v145)', playerNative.includes('object-position:50% 50%'));
 
 console.log(`\nverify-v143-flows: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

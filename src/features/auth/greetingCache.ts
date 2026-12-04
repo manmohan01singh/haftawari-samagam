@@ -14,7 +14,12 @@ import { greetingAssetUrl } from '../../config/greeting';
  * worker's same-origin stale-while-revalidate route caches the
  * files after the first fetch.)
  */
-const CACHE_DIR = `${FileSystem.cacheDirectory ?? ''}greeting/`;
+// SW v145: the directory carries the clip generation — the
+// v2 greeting replaced v1 under the SAME file names, so a
+// device that warmed the v1 files must not serve them
+// forever; the old `greeting/` dir is simply abandoned (OS
+// cache storage, reclaimed by the system).
+const CACHE_DIR = `${FileSystem.cacheDirectory ?? ''}greeting-v2/`;
 const FILES = ['signin-greeting.mp4', 'greeting-bg.jpg'] as const;
 
 let inflight: Promise<void> | null = null;

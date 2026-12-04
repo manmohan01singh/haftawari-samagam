@@ -9,7 +9,9 @@
  * STORAGE: the processed files live in Cloudflare R2 — uploaded
  * 2026-12-04 to the private `haftawari-hosted` bucket under
  * `hosted/greeting/` (via the r2-upload Edge Function,
- * server-verified). A public bucket (`haftawari-public`, r2.dev)
+ * server-verified). SW v145 swapped the assets to the v2 clip
+ * (full-body centred composition) under the SAME file names,
+ * in public/greeting/ and in R2 alike. A public bucket (`haftawari-public`, r2.dev)
  * is the intended public home; the moment it exists, set
  * GREETING_CLOUDFLARE_BASE to its base URL (e.g.
  * 'https://pub-xxxx.r2.dev') and playback switches to Cloudflare

@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { layout } from '../../theme';
 import { useAuth } from './AuthContext';
 import { useGreetingStore } from './greetingStore';
 import { GreetingPlayer } from './GreetingPlayer';
@@ -32,43 +30,23 @@ import { GreetingPlayer } from './GreetingPlayer';
  *    sign-in, no toggle requested).
  *  - Standalone: it does not touch PlaybackHost, the mini
  *    player, presence, ambient or playlists.
- *  - Bottom edge (SW v142, the user's device verdict on
- *    v141): the video region ENDS exactly at the TOP of the
- *    bottom navigation bar — the root's bottom inset is the
- *    bar's own height (layout.bottomNavHeight, labels
- *    included, plus the same floored safe-area inset
- *    BottomNav applies), so the sevadar never runs down over
- *    the nav and the bar stays fully visible below the
- *    video's bottom line. Width stays full-bleed; the player
- *    contains the 720×1280 clip inside the reduced height
- *    with its proportions untouched.
- *  - Bottom edge, corrected (SW v143, the user's verdict on
- *    v142): v142 OVERSHOT — the region ended at the nav line
- *    but the clip is contain-fitted and CENTRED inside it,
- *    so the frame (and the sevadar) floated ~40 px above the
- *    line. Now the players bottom-anchor the frame
- *    (object-position 50% 100%) and the region ends a small
- *    GREETING_NAV_GAP above the nav's top line: the video's
- *    own bottom edge sits just above the bar, a few px of
- *    clearance only, and the sevadar stands right at the
- *    nav line instead of floating.
+ *  - Placement (SW v145, the user's order on the v2 clip):
+ *    CENTRED over the page. The v142/v143 bottom-anchored
+ *    framing (the video ending just above the bottom nav)
+ *    is retired: the v2 clip is a full-body CENTRED
+ *    composition (720×1280), designed to come over the page
+ *    in the middle. The overlay spans the FULL screen again
+ *    and the players centre the contained frame in both
+ *    axes (object-position 50% 50%), so the sevadar stands
+ *    in the centre of the page, full frame visible, with
+ *    the page behind unchanged.
  */
-/** SW v143: the few-px clearance between the video's bottom
- *  edge and the nav bar's top line — the smallest margin that
- *  keeps the bar fully clear (user: "just above, a small gap
- *  only"). */
-const GREETING_NAV_GAP = 4;
 const FADE_MS = 260;
 const SAFETY_TIMEOUT_MS = 16000;
 
 export function SignInGreetingOverlay() {
   const seq = useGreetingStore((s) => s.seq);
   const { user } = useAuth();
-  const insets = useSafeAreaInsets();
-  // The exact height BottomNav occupies: its content height
-  // plus the same floored bottom inset the bar applies to
-  // itself (BottomNav.tsx: Math.max(insets.bottom, 12)).
-  const navReserve = layout.bottomNavHeight + Math.max(insets.bottom, 12) + GREETING_NAV_GAP;
   const [opacity] = useState(() => new Animated.Value(0));
   // The sequence currently on screen (0 = nothing showing) and
   // the last sequence fully handled. Visibility is DERIVED at
@@ -129,7 +107,7 @@ export function SignInGreetingOverlay() {
 
   return (
     <Animated.View
-      style={[styles.root, { opacity, bottom: navReserve }]}
+      style={[styles.root, { opacity }]}
       testID="signin-greeting-overlay"
       accessibilityLabel="Sign-in greeting"
     >
@@ -153,8 +131,9 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    // `bottom` is set inline to the bottom-nav reserve plus
-    // the v143 few-px gap — see navReserve in the component.
+    // SW v145: full-screen again — the centred v2 frame is
+    // centred by the players inside the whole screen.
+    bottom: 0,
     zIndex: 9999,
     elevation: 9999,
     backgroundColor: 'transparent',
