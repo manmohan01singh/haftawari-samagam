@@ -2774,12 +2774,14 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // Web pull-to-refresh wrapper: fills the feed area under the
   // header block; the indicator anchors to it.
   ptrWrap: { flex: 1 },
-  // Translucent now: AppHeader carries the blur material; the chips
-  // row below it sits on the same near-white translucent tone so the
-  // whole top block reads as one glass bar (no solid white slab).
-  // Phase 13: theme-aware via the headerBlockBackground token — the
-  // hard-coded white rendered as a white band in dark mode.
-  headerBlock: { backgroundColor: colors.headerBlockBackground },
+  // SOLID now (SW v147, user reversal 4 Dec 2026): the whole top
+  // block — AppHeader's solid material plus the chips row below it —
+  // sits on the theme's solid background tone (white / #0F0F0F /
+  // cream), one opaque bar with no translucency. (The glass era —
+  // AppHeader's blur + this block's headerBlockBackground tint —
+  // ended with his "blur hata ke solid white kar de" order; the
+  // v143 collapse animation around this block is unchanged.)
+  headerBlock: { backgroundColor: colors.background },
   sessionsRow: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -555,9 +555,10 @@ export function SubscriptionsScreen({ navigation }: Props) {
   const header = useMemo(
     () => (
     <View style={styles.headerZone}>
-      {/* Blur material behind the rail + heading zone (user request,
-          27 Nov 2026: the selected-channel header should carry the
-          same glass blur as the app bars). */}
+      {/* Bar material behind the rail + heading zone — the same
+          SOLID tone as the app bars since SW v147 (this zone carried
+          the glass blur from 27 Nov 2026 until the user's reversal,
+          4 Dec 2026). */}
       <BarBlurBackground />
       {!user ? (
         <Text style={styles.guestNote}>

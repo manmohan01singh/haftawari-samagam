@@ -38,13 +38,14 @@ interface BottomNavProps {
   onPress: (key: string) => void;
   /**
    * Overlay mode (used by MainTabs): the bar is positioned absolutely
-   * over the screen content so content scrolls UNDER it and the blur
-   * material (BarBlurBackground) has something to blur — in-flow, a
-   * backdrop blur samples only the bar's own background and the
-   * effect is invisible. Callers in overlay mode must give their
-   * scroll content bottom padding ≥ the bar height. Non-overlay
-   * callers (StackTabBar, Search) keep the in-flow layout with the
-   * same translucent blur-tinted material.
+   * over the screen content. (Historically this existed so the blur
+   * material had content under it to blur; SW v147 made the bars
+   * SOLID on the user's order, so overlay mode now only fixes the
+   * bar's placement — content no longer shows through it either
+   * way.) Callers in overlay mode must give their scroll content
+   * bottom padding ≥ the bar height. Non-overlay callers
+   * (StackTabBar, Search) keep the in-flow layout with the same
+   * solid material.
    */
   overlay?: boolean;
 }
@@ -223,9 +224,10 @@ function NavAvatarImage({
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   bar: {
     height: layout.bottomNavHeight,
-    // No solid background: BarBlurBackground (translucent white +
-    // backdrop blur) is the bar's material now (user request,
-    // 27 Nov 2026). Geometry from round 2 is unchanged.
+    // BarBlurBackground (despite the historical name) is the bar's
+    // SOLID background layer — the theme's background tone (SW
+    // v147; the blur era ended on the user's order, 4 Dec 2026).
+    // Geometry from round 2 is unchanged.
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
     overflow: 'hidden',

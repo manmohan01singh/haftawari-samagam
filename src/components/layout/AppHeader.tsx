@@ -145,8 +145,10 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.lg,
-    // Translucent blur material (BarBlurBackground), same as the
-    // bottom bar — no solid fill (user request, 27 Nov 2026).
+    // SOLID material (BarBlurBackground — the name is historical;
+    // SW v147 removed the blur on the user's order, 4 Dec 2026):
+    // the bar's fill is the theme's solid background tone, same
+    // as the bottom bar.
     overflow: 'hidden',
   },
   brand: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexShrink: 1 },
