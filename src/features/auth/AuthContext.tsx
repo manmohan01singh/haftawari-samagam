@@ -10,6 +10,7 @@ import React, {
 import type { Session, User } from '@supabase/supabase-js';
 import { authCallbackInfo, isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { authLinkErrorMessage } from './authHelpers';
+import { requestSignInGreeting } from './greetingStore';
 import {
   extractMetadataProfile,
   mergeProfileWithMetadata,
@@ -135,6 +136,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     ),
   );
   const profileForUser = useRef<string | null>(null);
+  // Sign-in greeting landing gate (SW v141): armed at most once
+  // per page load, and only for the FIRST session establishment
+  // when the landing URL carried auth-callback session params
+  // (Google OAuth return / signup confirmation). A silent
+  // restore has no such params; a recovery landing and a failed
+  // callback are excluded; token refreshes arrive long after
+  // the gate has closed. In-page explicit sign-ins arm the
+  // greeting at their own call sites instead.
+  const greetingGateRef = useRef(false);
+  const maybeGreetLanding = useCallback((next: Session | null) => {
+    // Wait for the first actual session: an early null event
+    // (e.g. INITIAL_SESSION racing the URL exchange) must not
+    // close the gate before the landing session arrives. The
+    // getSession resolution below is the backstop that closes
+    // it on ordinary loads.
+    if (greetingGateRef.current || !next) return;
+    greetingGateRef.current = true;
+    if (
+      authCallbackInfo.hasSessionParams &&
+      authCallbackInfo.type !== 'recovery' &&
+      !authCallbackInfo.error
+    ) {
+      requestSignInGreeting();
+    }
+  }, []);
 
   const clearPasswordRecovery = useCallback(() => setPasswordRecovery(false), []);
 
@@ -208,6 +234,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (event === 'PASSWORD_RECOVERY') {
         setPasswordRecovery(true);
       }
+      if (event === 'SIGNED_IN') maybeGreetLanding(next);
       setSession(next);
       profileForUser.current = next?.user.id ?? null;
       if (next?.user) {
@@ -234,6 +261,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .getSession()
       .then(({ data }) => {
         if (!active) return;
+        maybeGreetLanding(data.session);
+        // Backstop close: the initial session lookup has
+        // resolved, so no landing session is still in flight;
+        // later SIGNED_IN events in this page load belong to
+        // in-page flows that arm the greeting themselves.
+        greetingGateRef.current = true;
         setSession(data.session);
         profileForUser.current = data.session?.user.id ?? null;
         if (data.session?.user) void loadProfile(data.session.user);
@@ -247,7 +280,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       active = false;
       subscription.subscription.unsubscribe();
     };
-  }, [loadProfile]);
+  }, [loadProfile, maybeGreetLanding]);
 
   const signOut = useCallback(async () => {
     if (!supabase) return;

@@ -18,6 +18,7 @@ import { goBackOrTab } from '../../navigation/safeBack';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { useAuth } from '../../features/auth/AuthContext';
 import { GoogleSignInButton } from '../../features/auth/components/GoogleSignInButton';
+import { requestSignInGreeting } from '../../features/auth/greetingStore';
 import { OrDivider } from '../../features/auth/components/OrDivider';
 import { authRedirectUrl, friendlyAuthError, MIN_PASSWORD_LENGTH } from '../../features/auth/authHelpers';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -133,6 +134,9 @@ export function SignUpScreen({ navigation }: Props) {
         return;
       }
       if (data.session) {
+        // Signed in straight away — arm the Fateh greeting
+        // (SW v141), same as an explicit sign-in.
+        requestSignInGreeting();
         leaveOnce();
       } else {
         setNeedsConfirmation(true);

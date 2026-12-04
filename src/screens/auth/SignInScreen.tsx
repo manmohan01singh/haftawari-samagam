@@ -18,6 +18,7 @@ import { goBackOrTab } from '../../navigation/safeBack';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { useAuth } from '../../features/auth/AuthContext';
 import { GoogleSignInButton } from '../../features/auth/components/GoogleSignInButton';
+import { requestSignInGreeting } from '../../features/auth/greetingStore';
 import { OrDivider } from '../../features/auth/components/OrDivider';
 import { authRedirectUrl, friendlyAuthError, type AuthErrorKind } from '../../features/auth/authHelpers';
 import { radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -117,6 +118,9 @@ export function SignInScreen({ navigation }: Props) {
     } finally {
       setBusy(false);
     }
+    // Explicit sign-in succeeded — arm the Fateh greeting
+    // (SW v141); the overlay plays it over the landing page.
+    requestSignInGreeting();
     leaveOnce();
   };
 

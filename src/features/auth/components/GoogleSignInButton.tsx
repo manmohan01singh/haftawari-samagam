@@ -4,6 +4,7 @@ import Constants from 'expo-constants';
 import { makeRedirectUri } from 'expo-auth-session';
 import * as WebBrowser from 'expo-web-browser';
 import { supabase } from '../../../lib/supabase';
+import { requestSignInGreeting } from '../greetingStore';
 import {
   authLinkErrorMessage,
   authRedirectUrl,
@@ -147,6 +148,9 @@ export function GoogleSignInButton({ onError }: GoogleSignInButtonProps) {
         setBusy(false);
         return;
       }
+      // Explicit sign-in succeeded — arm the Fateh greeting
+      // (SW v141); the overlay plays it over the landing page.
+      requestSignInGreeting();
       // Signed in: AuthContext hears SIGNED_IN and the navigator
       // swaps to the main tabs; this screen unmounts with it.
       setBusy(false);

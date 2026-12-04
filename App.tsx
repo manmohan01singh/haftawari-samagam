@@ -21,6 +21,7 @@ import { registerServiceWorker } from './src/lib/registerServiceWorker';
 import { PwaBanners } from './src/components/pwa/PwaBanners';
 import { AppErrorBoundary } from './src/components/common/AppErrorBoundary';
 import { PlaybackHost } from './src/components/video/PlaybackHost';
+import { SignInGreetingOverlay } from './src/features/auth/SignInGreetingOverlay';
 
 import { usePlaybackStore } from './src/features/playback/playbackStore';
 
@@ -162,6 +163,14 @@ function ThemedNavigation() {
           without the mini player rather than dying with it. */}
       <AppErrorBoundary fallback={null}>
         <PlaybackHost navigationRef={navigationRef} />
+      </AppErrorBoundary>
+      {/* Sign-in greeting (SW v141): its own boundary too — a
+          failure in the greeting can never take the app down;
+          the overlay renders nothing unless an explicit
+          sign-in armed it. Mounted after PlaybackHost so it
+          paints above the mini player. */}
+      <AppErrorBoundary fallback={null}>
+        <SignInGreetingOverlay />
       </AppErrorBoundary>
       <StatusBar style={isDark ? 'light' : 'dark'} />
     </NavigationContainer>

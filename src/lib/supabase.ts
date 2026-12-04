@@ -45,10 +45,25 @@ export interface AuthCallbackInfo {
   error: string | null;
   errorCode: string | null;
   errorDescription: string | null;
+  /**
+   * True when the landing URL carried session material
+   * (`access_token` or `code`): this page load IS an auth
+   * callback landing (Google OAuth return, email confirmation),
+   * not a silent session restore. SW v141: AuthContext's
+   * greeting gate reads this to tell an explicit sign-in
+   * landing apart from a restore, which carries no params.
+   */
+  hasSessionParams: boolean;
 }
 
 function snapshotAuthCallback(): AuthCallbackInfo {
-  const empty: AuthCallbackInfo = { type: null, error: null, errorCode: null, errorDescription: null };
+  const empty: AuthCallbackInfo = {
+    type: null,
+    error: null,
+    errorCode: null,
+    errorDescription: null,
+    hasSessionParams: false,
+  };
   if (typeof window === 'undefined' || !window.location) return empty;
   try {
     const params = new URLSearchParams();
@@ -62,6 +77,7 @@ function snapshotAuthCallback(): AuthCallbackInfo {
       error: params.get('error'),
       errorCode: params.get('error_code'),
       errorDescription: params.get('error_description'),
+      hasSessionParams: params.has('access_token') || params.has('code'),
     };
   } catch {
     return empty;
