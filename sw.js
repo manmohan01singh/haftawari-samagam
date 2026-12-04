@@ -24,7 +24,7 @@
  * never a loop. The SKIP_WAITING message handler is kept for older
  * app bundles that still send it.
  */
-const CACHE_VERSION = 'haftawari-shell-v140';
+const CACHE_VERSION = 'haftawari-shell-v141';
 /* The web build is served under a base path (experiments.baseUrl, e.g.
  * GitHub Pages /haftawari-samagam/). Shell paths stay relative to this
  * worker's own URL — root-absolute paths would 404 under a subpath. */
@@ -72,6 +72,28 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
 
   if (isNetworkOnly(url)) return;
+
+  // Sign-in greeting assets on the public Cloudflare bucket
+  // (SW v141): cross-origin, so the same-origin route below
+  // would skip them — cache-first in a DEDICATED cache that
+  // survives shell-version bumps, so repeat sign-ins play
+  // instantly and offline sign-ins still greet. Same-origin
+  // greeting files are covered by the SWR route below.
+  if (url.hostname.endsWith('.r2.dev') && url.pathname.includes('signin-greeting')) {
+    event.respondWith(
+      caches.open('greeting-assets-v1').then((cache) =>
+        cache.match(request).then((cached) => {
+          if (cached) return cached;
+          return fetch(request).then((response) => {
+            if (response.ok) cache.put(request, response.clone());
+            return response;
+          });
+        }),
+      ),
+    );
+    return;
+  }
+
   if (url.origin !== self.location.origin) return;
 
   // Navigations: network-first, cached shell only as offline fallback.
