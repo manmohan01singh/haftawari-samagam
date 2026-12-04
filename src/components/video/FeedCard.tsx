@@ -58,13 +58,14 @@ interface FeedCardProps {
   presenceKeyHint?: string | null;
   /**
    * Ambient homepage background (SW v135, user spec 3 Dec 2026;
-   * true-glow architecture SW v142): Home passes this on its
-   * feed cards. When the Settings toggle is ON and the theme is
-   * light, the card carries a soft blurred GLOW of its own
-   * thumbnail around the whole card (behind the thumbnail and
-   * the title/channel area; the thumbnail image itself is never
-   * touched). Off / dark mode / any other screen renders exactly
-   * as before. Feed variant only.
+   * true-glow architecture SW v142; lightened radial-dissolve
+   * rebuild SW v144): Home passes this on its feed cards. When
+   * the Settings toggle is ON and the theme is light, the card
+   * carries a soft blurred GLOW of its own thumbnail around
+   * the whole card (behind the thumbnail and the title/channel
+   * area; the thumbnail image itself is never touched). Off /
+   * dark mode / any other screen renders exactly as before.
+   * Feed variant only.
    */
   ambient?: boolean;
 }
@@ -111,9 +112,12 @@ export const FeedCard = memo(function FeedCard({
   // (feed, sessions grid, search) gets the right geometry.
   const { width: windowWidth } = useWindowDimensions();
   const [cardWidth, setCardWidth] = React.useState(0);
+  const [cardHeight, setCardHeight] = React.useState(0);
   const onCardLayout = useCallback((e: LayoutChangeEvent) => {
     const w = e.nativeEvent.layout.width;
     if (w > 0) setCardWidth((prev) => (Math.abs(prev - w) < 1 ? prev : w));
+    const h = e.nativeEvent.layout.height;
+    if (h > 0) setCardHeight((prev) => (Math.abs(prev - h) < 1 ? prev : h));
   }, []);
   const glowLive = ambientEnabled && ambient && !isUpNext && !!data.thumbnailUrl;
   const glowSideBleed =
@@ -322,6 +326,8 @@ export const FeedCard = memo(function FeedCard({
               thumbAspect.height ??
               (cardWidth > 0 ? cardWidth / layout.thumbnailAspectRatio : 0)
             }
+            boxWidth={cardWidth + glowSideBleed * 2}
+            boxHeight={cardHeight + AMBIENT_GLOW_BLEED.top + AMBIENT_GLOW_BLEED.bottom}
           />
         </View>
       ) : null}
@@ -506,14 +512,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: spacing.md,
     paddingBottom: spacing.md,
   },
-  // Ambient glow box (SW v142): wraps the card with the
-  // AMBIENT_GLOW_BLEED margins (offsets applied inline — the
-  // side bleed is geometry-dependent). The glow layer inside
-  // (AmbientBackdrop) is clipped to this box and shaped by
-  // page-ground fades, so the aura owns the crown strip, the
-  // inter-card gap and (on grids) the side gutters without a
-  // visible edge anywhere. Purely visual: absolutely
-  // positioned, never affects layout.
+  // Ambient glow box (SW v142; dissolve SW v144): wraps the
+  // card with the AMBIENT_GLOW_BLEED margins (offsets applied
+  // inline — the side bleed is geometry-dependent). The glow
+  // layer inside (AmbientBackdrop) is clipped to this box and
+  // shaped by the radial dissolve, so the aura owns the crown
+  // strip, the inter-card gap and (on grids) the side gutters
+  // while reaching zero at every box edge — no visible edge
+  // anywhere. Purely visual: absolutely positioned, never
+  // affects layout.
   ambientGlowBox: {
     position: 'absolute',
   },

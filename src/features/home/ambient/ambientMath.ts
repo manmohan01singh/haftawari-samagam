@@ -18,6 +18,25 @@
  *   the true-glow direction himself. The pastel survives as
  *   the FALLBACK blob colour for when an image cannot
  *   load/blur — soft radial, never a rectangle;
+ * - SW v144: the v142 glow still read as a DARK SHADOW with a
+ *   strict strip line at its boundary, and its live CSS-filter
+ *   layers were the Home feed's dominant scroll cost (ablation
+ *   profile: 30 long tasks / 2,765 ms with the glow, 1 / 64 ms
+ *   without). The glow is now LIGHTENED (a white wash baked
+ *   into the web pre-render, AMBIENT_GLOW_WASH_ALPHA; a ground-
+ *   ward opacity on native) so it can only ever read as a soft
+ *   light halo, and its falloff is a pair of separable
+ *   smoothstep edge fades (AMBIENT_GLOW_EDGE_STOPS) that reach
+ *   zero at every edge of the glow box — no partial bottom
+ *   fade, no slope-break ramp, no boundary a scroll position
+ *   can expose. On web the fades are baked into the asset's
+ *   pixels as blends toward the page ground (a CSS mask over
+ *   the layer, and an alpha-textured layer under the bars'
+ *   backdrop-filter, both measured as expensive as the filter
+ *   was — the shipped asset is opaque and unmasked); on
+ *   native the same profile is painted as two ground-colour
+ *   gradient overlays, whose composite multiplies out to the
+ *   same product;
  * - text readability is untouched: behind the title/channel
  *   text the card body sits at AMBIENT_BODY_SURFACE_ALPHA of
  *   the theme surface over the glow, a bound chosen so even
@@ -295,10 +314,11 @@ export function blendOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
 }
 
 /**
- * The ambient GLOW architecture (SW v142) — the constants both
- * platform backdrops (AmbientBackdrop.tsx native,
- * AmbientBackdrop.web.tsx) build from, so the verify harness
- * asserts what is actually painted.
+ * The ambient GLOW architecture (SW v142; falloff + lightness
+ * rebuilt SW v144) — the constants both platform backdrops
+ * (AmbientBackdrop.tsx native, AmbientBackdrop.web.tsx) build
+ * from, so the verify harness asserts what is actually
+ * painted.
  *
  * Geometry: the glow box wraps the card with a bleed on every
  * side (AMBIENT_GLOW_BLEED) so the halo lives in the crown
@@ -311,17 +331,29 @@ export function blendOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
  * aura, and what shows around the card is the image's blurred
  * interior — saturated, true-coloured, edgeless.
  *
- * Shaping: the page ground is a FLAT colour on both light
- * themes, so four ground-coloured fade overlays (one per box
- * edge, AMBIENT_GLOW_FADES) painted over the glow are
- * indistinguishable from a mask — the glow reaches full
- * ground exactly at the box's top edge and gutters, and
- * settles part-way across the bottom tail, where the next
- * card's own crown glow paints over the rest (list order is
- * paint order, so hand-over between neighbours is clean and
- * no seam can form). No rectangle, no cutoff, anywhere.
+ * Shaping (SW v144): separable smoothstep edge fades. The
+ * glow's visibility is the PRODUCT of a horizontal factor and
+ * a vertical factor; each factor is 1 through the interior
+ * and falls along a smoothstep (zero slope at both ends — no
+ * Mach band) to EXACTLY 0 at its pair of glow-box edges. The
+ * v142 shaping — four linear ground-fade strips, the bottom
+ * one deliberately ending at 0.55 ground on the theory that
+ * the next card's crown would cover the hand-over — left a
+ * strict strip line wherever the neighbour did not cover (a
+ * non-glow element, an unloaded glow, the shelf), and its
+ * linear ramps put a slope break mid-fade that the eye reads
+ * as a cut edge. A fade that reaches zero at its own box's
+ * edges, with no slope break anywhere, has no boundary for
+ * any scroll position to expose, whether or not a neighbour
+ * glows.
+ *
+ * Lightness (SW v144): the wash/opacity below bounds how dark
+ * the glow can ever get — its darkest pixel is the thumbnail
+ * mixed 40% toward white (web bake) — so over the light
+ * grounds it reads as a soft light halo, never the dark
+ * shadow the user rejected in v142.
  */
-export const AMBIENT_GLOW_BLEED = { top: 18, bottom: 30, side: 12 } as const;
+export const AMBIENT_GLOW_BLEED = { top: 24, bottom: 40, side: 16 } as const;
 
 /** The glow image's frame grows past the thumbnail by this
  *  many px on every side (relative to the card). */
@@ -331,11 +363,13 @@ export const AMBIENT_GLOW_EXPAND = 80;
  *  web build uses the same number as its CSS blur). */
 export const AMBIENT_GLOW_BLUR_PX = 48;
 
-/** Saturation / brightness lift on the web glow image (the
- *  native blur keeps the image as-is; both stay true to the
- *  thumbnail's colours — this only counters the slight
- *  dulling a heavy blur gives dark frames). */
-export const AMBIENT_GLOW_WEB_FILTER = `blur(${AMBIENT_GLOW_BLUR_PX}px) saturate(1.45) brightness(1.06)`;
+/** (SW v144 removed the web glow's live CSS filter constant:
+ *  a full-size filtered layer per card was the Home feed's
+ *  dominant scroll cost, and even a CSS mask over the layer
+ *  re-rastered on scroll — the web glow is now a pre-rendered
+ *  asset with its blur AND its edge fades baked in; see
+ *  glowImage.web.ts. The native blur keeps AMBIENT_GLOW_BLUR_PX
+ *  as a load-time transform.) */
 
 /**
  * The body calm: with the glow on, the card body paints the
@@ -349,40 +383,71 @@ export const AMBIENT_GLOW_WEB_FILTER = `blur(${AMBIENT_GLOW_BLUR_PX}px) saturate
 export const AMBIENT_BODY_SURFACE_ALPHA = 0.96;
 
 /**
- * The ground-fade overlays, one per glow-box edge. `start` /
- * `end` are fractions of the box's height (top/bottom) or
- * width (side); `from` / `to` are the page-ground alpha at
- * those fractions. The bottom fade deliberately ends at 0.55,
- * not 1: the tail's last stretch runs under the next card,
- * whose own crown glow covers the hand-over — fading it to
- * full ground first would double-fade the seam zone.
+ * The edge-fade profile (SW v144): ONE fade run, shared by
+ * all four glow-box edges and both platforms. `offset` is
+ * the fraction along a run — 0 at the box edge, 1 where the
+ * fade completes into the interior — and `ground` is the
+ * ground/erase alpha there: 1 at the edge (the glow is fully
+ * dissolved), falling along a sampled smoothstep (zero slope
+ * at both ends, so neither the edge nor the completion point
+ * can Mach-band into a visible line) to 0 at the run's end.
+ * The glow's visibility near an edge is 1 − ground; with one
+ * run per axis, total visibility is the product of the two
+ * axes' factors. Both backdrops build from this one table
+ * (web: baked into the asset's pixels as ground-colour
+ * gradients; native: two ground-colour gradient overlays),
+ * so what the harness asserts here is what both paint.
  */
-export const AMBIENT_GLOW_FADES = {
-  top: { start: 0, end: 0.075, from: 1, to: 0 },
-  bottom: { start: 0.88, end: 1, from: 0, to: 0.55 },
-  side: { start: 0, end: 0.09, from: 1, to: 0 },
-} as const;
+export const AMBIENT_GLOW_EDGE_STOPS = [
+  { offset: 0, ground: 1 },
+  { offset: 0.2, ground: 0.896 },
+  { offset: 0.4, ground: 0.648 },
+  { offset: 0.6, ground: 0.352 },
+  { offset: 0.8, ground: 0.104 },
+  { offset: 1, ground: 0 },
+] as const;
 
-export type AmbientGlowEdge = keyof typeof AMBIENT_GLOW_FADES;
+/** Ground/erase alpha at a fade-run fraction (piecewise-
+ *  linear over AMBIENT_GLOW_EDGE_STOPS; clamped outside). */
+export function glowEdgeGroundAt(fraction: number): number {
+  const stops = AMBIENT_GLOW_EDGE_STOPS;
+  if (fraction <= stops[0].offset) return stops[0].ground;
+  for (let i = 1; i < stops.length; i += 1) {
+    if (fraction <= stops[i].offset) {
+      const a = stops[i - 1];
+      const b = stops[i];
+      const t = (fraction - a.offset) / (b.offset - a.offset);
+      return a.ground + (b.ground - a.ground) * t;
+    }
+  }
+  return stops[stops.length - 1].ground;
+}
 
 /**
- * Page-ground alpha of an edge's fade overlay at a glow-box
- * fraction (piecewise-linear over the edge's strip; 0 outside
- * it on the card side, `from` at the box edge). For the bottom
- * edge the fraction is measured from the box top like the
- * others; its strip is [start, 1].
+ * The fade runs — how far into the box each edge's fade
+ * reaches before the glow is at full strength. Horizontal:
+ * a fraction of the box/frame width, on each side. Top: a
+ * fixed reach in px (the crown is short; the fade completes
+ * just under the thumbnail's top). Bottom: a fraction of the
+ * box/frame height — the long tail through the card body and
+ * the inter-card gap, where the aura dissolves on its way
+ * down.
  */
-export function glowGroundAlphaAt(edge: AmbientGlowEdge, fraction: number): number {
-  const f = AMBIENT_GLOW_FADES[edge];
-  if (edge === 'bottom') {
-    if (fraction <= f.start) return f.from;
-    if (fraction >= f.end) return f.to;
-    return f.from + (f.to - f.from) * ((fraction - f.start) / (f.end - f.start));
-  }
-  if (fraction <= f.start) return f.from;
-  if (fraction >= f.end) return f.to;
-  return f.from + (f.to - f.from) * ((fraction - f.start) / (f.end - f.start));
-}
+export const AMBIENT_GLOW_EDGE_RUN_X_FRACTION = 0.22;
+export const AMBIENT_GLOW_EDGE_RUN_TOP_PX = 96;
+export const AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION = 0.36;
+
+/**
+ * The lightness bound (SW v144): the web glow asset is baked
+ * with this much WHITE mixed over the blurred thumbnail, and
+ * the native glow image renders at AMBIENT_GLOW_NATIVE_OPACITY
+ * over the page ground — two forms of the same bound. Either
+ * way the glow's darkest possible pixel sits far above the
+ * mid-tones, so on the light grounds the aura reads as a soft
+ * light halo, never a dark shadow.
+ */
+export const AMBIENT_GLOW_WASH_ALPHA = 0.4;
+export const AMBIENT_GLOW_NATIVE_OPACITY = 0.65;
 
 /** `#RRGGBB` + alpha → `rgba(r, g, b, a)`; non-hex input is
  *  returned unchanged (callers pass theme tokens, all hex). */

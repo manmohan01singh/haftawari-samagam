@@ -34,11 +34,14 @@
  *       image, unmapped, so raw pixels are the honest worst
  *       case) composited under that body on BOTH light
  *       palettes, title contrast must stay ≥ 7:1 and meta
- *       ≥ 4.5:1. Plus the fade-shape law: glowGroundAlphaAt
- *       reaches full ground at the glow box's top/side edges,
- *       settles to 0.55 (never a hard 1) across the bottom
- *       tail, and is monotonic on every edge — no cutoff can
- *       exist. Plus withAlpha's hex → rgba mapping.
+ *       ≥ 4.5:1. Plus the fade-shape law (SW v144 separable
+ *       edge fades): glowEdgeGroundAt is full ground at the
+ *       box edge, falls monotonically along a smoothstep
+ *       (slow at both ends — no slope break to Mach-band),
+ *       and reaches EXACTLY 0 at the run's end, so the glow's
+ *       visibility reaches exactly 0 at every glow-box edge
+ *       and no cutoff or strip can exist at any scroll
+ *       position. Plus withAlpha's hex → rgba mapping.
  *   A4  The native decode path, driven for real: base64
  *       vectors round-trip; a synthetic JPEG (encoded here
  *       with jpeg-js) decodes back to pixels whose analysis
@@ -58,14 +61,18 @@
  *       body only while the glow is live, measures its own
  *       width for the side bleed, and never restyles the
  *       thumbnail; the native backdrop blurs the thumbnail
- *       image itself (expo-image blurRadius) with ground fades
- *       from AMBIENT_GLOW_FADES and a radial pastel fallback;
- *       the web backdrop uses the CSS glow filter + the same
- *       fades; ambientMath no longer exports the v140 field
+ *       image itself (expo-image blurRadius) under the
+ *       separable ground fades from AMBIENT_GLOW_EDGE_STOPS,
+ *       lightened by AMBIENT_GLOW_NATIVE_OPACITY, with a
+ *       radial pastel fallback; the web backdrop paints the
+ *       PRE-RENDERED glow asset (glowImage.web.ts — blur and
+ *       the same edge fades baked into its pixels as ground
+ *       blends, the asset opaque; no live CSS filter, no
+ *       mask); ambientMath no longer exports the v140 field
  *       profile; the resolver notes per-URL and its early
  *       return counts cache serves; ambientStats dedupes per
  *       URL; Home passes `ambient` on its cards; sw.js +
- *       buildInfo in lockstep at v142.
+ *       buildInfo in lockstep at v144.
  *   A7  Colour truth of the fallback: the audit's four REAL
  *       thumbnails (scripts/fixtures/ambient/) run through the
  *       app's own pipeline — decode, stride-sample, analyse,
@@ -83,7 +90,7 @@
  * AND desktop sizes, colours true, no hard edges, thumbnails
  * pixel-identical, dark mode + toggle-off bare) runs
  * separately in a real browser against the production
- * export — see ~/workspace/v142/.
+ * export — see ~/workspace/v144/.
  *
  * Run:  node scripts/verify-v135-flows.mjs   (exit 1 on any FAIL)
  */
@@ -136,9 +143,14 @@ const {
   AMBIENT_GLOW_BLEED,
   AMBIENT_GLOW_EXPAND,
   AMBIENT_GLOW_BLUR_PX,
-  AMBIENT_GLOW_FADES,
+  AMBIENT_GLOW_EDGE_STOPS,
+  AMBIENT_GLOW_EDGE_RUN_X_FRACTION,
+  AMBIENT_GLOW_EDGE_RUN_TOP_PX,
+  AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION,
+  AMBIENT_GLOW_WASH_ALPHA,
+  AMBIENT_GLOW_NATIVE_OPACITY,
   AMBIENT_BODY_SURFACE_ALPHA,
-  glowGroundAlphaAt,
+  glowEdgeGroundAt,
   withAlpha,
 } = math;
 const { base64ToBytes, pixelsFromJpegBase64, pixelsFromJpegBytes, strideSamplePixels } = jpegPixels;
@@ -309,36 +321,52 @@ function hueDiff(h1, h2) {
     check(`A3 ${pal.name}: meta ≥ 4.5:1 over the worst glow pixel`, worstMeta >= 4.5, `worst ${worstMeta.toFixed(2)}:1`);
   }
 
-  // Fade shape: full ground at the top + side box edges, the
-  // bottom tail settling at 0.55, monotonic everywhere — the
-  // "no cutoff line anywhere" law, in the same function both
-  // backdrops paint from.
-  const mono = (edge, from, to, dir) => {
-    let prev = glowGroundAlphaAt(edge, from);
-    for (let f = from; f <= to; f += 0.005) {
-      const v = glowGroundAlphaAt(edge, f);
-      if (dir > 0 ? v < prev - 1e-9 : v > prev + 1e-9) return false;
+  // Fade shape (SW v144): separable smoothstep edge fades —
+  // full ground AT the box edge, EXACTLY clear at the run's
+  // end, monotonic between, and SLOW at both ends (a
+  // smoothstep's zero end-slopes are what keep the fade from
+  // Mach-banding into a visible line). This is the "no strip
+  // line anywhere" law, in the same table + function both
+  // backdrops paint from; the v142 linear strips (bottom
+  // stopping at 0.55 ground) are gone.
+  let monoDown = true;
+  {
+    let prev = glowEdgeGroundAt(0);
+    for (let f = 0; f <= 1.0001; f += 0.005) {
+      const v = glowEdgeGroundAt(f);
+      if (v > prev + 1e-9) monoDown = false;
       prev = v;
     }
-    return true;
-  };
+  }
   check(
-    'A3 top fade: full ground at the box edge → 0 by its strip end, monotonic',
-    glowGroundAlphaAt('top', 0) === 1 &&
-      glowGroundAlphaAt('top', AMBIENT_GLOW_FADES.top.end) === 0 &&
-      mono('top', 0, AMBIENT_GLOW_FADES.top.end, -1),
+    'A3 edge fade: full ground at the box edge, EXACTLY clear at the run end, monotonic',
+    glowEdgeGroundAt(0) === 1 && glowEdgeGroundAt(1) === 0 && monoDown &&
+      AMBIENT_GLOW_EDGE_STOPS[0].offset === 0 &&
+      AMBIENT_GLOW_EDGE_STOPS[0].ground === 1 &&
+      AMBIENT_GLOW_EDGE_STOPS[AMBIENT_GLOW_EDGE_STOPS.length - 1].offset === 1 &&
+      AMBIENT_GLOW_EDGE_STOPS[AMBIENT_GLOW_EDGE_STOPS.length - 1].ground === 0,
   );
   check(
-    'A3 side fade: full ground at the gutter edge → 0, monotonic',
-    glowGroundAlphaAt('side', 0) === 1 &&
-      glowGroundAlphaAt('side', AMBIENT_GLOW_FADES.side.end) === 0 &&
-      mono('side', 0, AMBIENT_GLOW_FADES.side.end, -1),
+    'A3 edge fade: smoothstep shape — symmetric midpoint, gentle at both ends (no slope break)',
+    Math.abs(glowEdgeGroundAt(0.5) - 0.5) < 0.01 &&
+      glowEdgeGroundAt(0.2) >= 0.85 &&
+      glowEdgeGroundAt(0.8) <= 0.15,
+    `ground(0.2)=${glowEdgeGroundAt(0.2).toFixed(3)}, ground(0.5)=${glowEdgeGroundAt(0.5).toFixed(3)}, ground(0.8)=${glowEdgeGroundAt(0.8).toFixed(3)}`,
   );
   check(
-    'A3 bottom fade: clear through the gap, settles at 0.55 at the box edge, monotonic',
-    glowGroundAlphaAt('bottom', AMBIENT_GLOW_FADES.bottom.start) === 0 &&
-      Math.abs(glowGroundAlphaAt('bottom', 1) - 0.55) < 1e-9 &&
-      mono('bottom', AMBIENT_GLOW_FADES.bottom.start, 1, 1),
+    'A3 edge fade runs: horizontal 0.1–0.35 of width, top 64–128px, bottom 0.25–0.5 of height',
+    AMBIENT_GLOW_EDGE_RUN_X_FRACTION > 0.1 &&
+      AMBIENT_GLOW_EDGE_RUN_X_FRACTION < 0.35 &&
+      AMBIENT_GLOW_EDGE_RUN_TOP_PX >= 64 &&
+      AMBIENT_GLOW_EDGE_RUN_TOP_PX <= 128 &&
+      AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION > 0.25 &&
+      AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION < 0.5,
+    `runX=${AMBIENT_GLOW_EDGE_RUN_X_FRACTION}, runTop=${AMBIENT_GLOW_EDGE_RUN_TOP_PX}px, runBottom=${AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION}`,
+  );
+  check(
+    'A3 lightness bound: wash ≥ 0.35 toward white (web bake), native opacity ≤ 0.7 — the glow cannot read as a dark shadow',
+    AMBIENT_GLOW_WASH_ALPHA >= 0.35 && AMBIENT_GLOW_NATIVE_OPACITY <= 0.7,
+    `wash=${AMBIENT_GLOW_WASH_ALPHA}, nativeOpacity=${AMBIENT_GLOW_NATIVE_OPACITY}`,
   );
   check(
     'A3 glow geometry: bleeds + expand + blur in the aura band',
@@ -493,26 +521,42 @@ function hueDiff(h1, h2) {
       /extractionUrlFor\(thumbnailUrl\)/.test(backdrop),
   );
   check(
-    'A6 native backdrop shapes the glow with ground fades + a radial pastel fallback',
-    /AMBIENT_GLOW_FADES/.test(backdrop) && /RadialGradient/.test(backdrop) && /groundColor/.test(backdrop),
+    'A6 native backdrop shapes the glow with the separable ground fades + a radial pastel fallback',
+    /AMBIENT_GLOW_EDGE_STOPS/.test(backdrop) &&
+      /LinearGradient/.test(backdrop) &&
+      /groundColor/.test(backdrop) &&
+      /AMBIENT_GLOW_NATIVE_OPACITY/.test(backdrop),
   );
 
   const backdropWeb = read('src/features/home/ambient/AmbientBackdrop.web.tsx');
   check(
-    'A6 web backdrop uses the CSS glow filter on the image + the same fades',
-    /AMBIENT_GLOW_WEB_FILTER/.test(backdropWeb) &&
-      /extractionUrlFor\(thumbnailUrl\)/.test(backdropWeb) &&
-      /AMBIENT_GLOW_FADES/.test(backdropWeb) &&
+    'A6 web backdrop paints the pre-rendered glow asset (fades baked in — no mask, no live filter)',
+    /resolveGlowImage/.test(backdropWeb) &&
+      !/maskImage/.test(backdropWeb) &&
+      !/filter:/.test(backdropWeb) &&
       /data-ambient-glow/.test(backdropWeb),
+  );
+  check(
+    'A6 web backdrop carries NO ground-fade strips (the v142 strip-line mechanism is gone)',
+    !/fade-top/.test(backdropWeb) && !/fade-bottom/.test(backdropWeb) && !/AMBIENT_GLOW_FADES/.test(backdropWeb),
+  );
+  const glowImageSrc = read('src/features/home/ambient/glowImage.web.ts');
+  check(
+    'A6 the web bake blends the shared edge fades into the asset pixels toward the ground (opaque)',
+    !/destination-out/.test(glowImageSrc) &&
+      /AMBIENT_GLOW_EDGE_STOPS/.test(glowImageSrc) &&
+      /AMBIENT_GLOW_WASH_ALPHA/.test(glowImageSrc) &&
+      /image\/jpeg/.test(glowImageSrc),
   );
 
   const mathSrc = read('src/features/home/ambient/ambientMath.ts');
   check(
     'A6 ambientMath exports the glow architecture and NOT the v140 field',
     /AMBIENT_GLOW_BLEED/.test(mathSrc) &&
-      /AMBIENT_GLOW_FADES/.test(mathSrc) &&
-      /glowGroundAlphaAt/.test(mathSrc) &&
-      !/AMBIENT_FIELD_PROFILE/.test(mathSrc),
+      /AMBIENT_GLOW_EDGE_STOPS/.test(mathSrc) &&
+      /glowEdgeGroundAt/.test(mathSrc) &&
+      !/AMBIENT_FIELD_PROFILE/.test(mathSrc) &&
+      !/AMBIENT_GLOW_FADES/.test(mathSrc),
   );
 
   const nativeExtractor = read('src/features/home/ambient/extractAmbient.ts');
@@ -542,8 +586,8 @@ function hueDiff(h1, h2) {
   const sw = read('public/sw.js');
   const buildInfo = read('src/config/buildInfo.ts');
   check(
-    'A6 sw.js + buildInfo in lockstep at v142',
-    sw.includes("haftawari-shell-v142") && buildInfo.includes("haftawari-shell-v142"),
+    'A6 sw.js + buildInfo in lockstep at v144',
+    sw.includes("haftawari-shell-v144") && buildInfo.includes("haftawari-shell-v144"),
   );
 }
 

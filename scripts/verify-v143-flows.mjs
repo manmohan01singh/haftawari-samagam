@@ -20,7 +20,7 @@ check('W1 version lockstep v143', sw.includes("CACHE_VERSION = 'haftawari-shell-
 const bar = read('src/components/layout/BarBlurBackground.tsx');
 check('B1 nav variant renders a BlurView (no solid early return)', !bar.includes("if (variant === 'nav')"));
 check('B2 nav tint is the theme bar tone (headerBlockBackground)', bar.includes("variant === 'nav'") && bar.includes('colors.headerBlockBackground'));
-check('B3 blur intensity unchanged (48)', bar.includes('intensity={48}'));
+check('B3 blur intensities: header 48, nav lightened to 26 (SW v144)', bar.includes('BAR_BLUR_INTENSITY = 48') && bar.includes('NAV_BLUR_INTENSITY = 26') && bar.includes("variant === 'nav' ? NAV_BLUR_INTENSITY : BAR_BLUR_INTENSITY"));
 check('B4 dimezis Android blur kept', bar.includes('experimentalBlurMethod="dimezisBlurView"'));
 
 const home = read('src/screens/home/HomeScreen.tsx');

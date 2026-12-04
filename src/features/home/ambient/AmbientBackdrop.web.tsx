@@ -1,33 +1,54 @@
 /**
- * AmbientBackdrop — WEB (SW v142) — the glow layer itself.
+ * AmbientBackdrop — WEB (SW v142; rebuilt SW v144) — the glow
+ * layer itself.
  *
- * The same architecture as the native backdrop (see
- * AmbientBackdrop.tsx): the card's own thumbnail image,
- * enlarged and heavily blurred BEHIND the card inside the
- * glow box, shaped by page-ground fade overlays so no edge or
- * cutoff exists anywhere. On web the glow is a plain <img>
- * with a CSS filter (blur + a mild saturation/brightness lift
- * — AMBIENT_GLOW_WEB_FILTER), which the GPU composites
- * cheaply; the fades are CSS linear-gradient strips built
- * from the same AMBIENT_GLOW_FADES data the native SVG uses
- * and the harness asserts.
+ * SW v144 REBUILD, on the user's v142 verdict (the glow read
+ * as a DARK SHADOW with a strict strip line at its edge) and
+ * the v144 scroll profile. The measured ladder (identical
+ * throttled scripted scrolls, long tasks / total):
+ *   v142 live CSS-filter glow layer .... 30 / 2,765 ms
+ *   pre-blurred asset + CSS mask ....... 17 / 1,296 ms
+ *   pre-blurred asset, mask removed ....  0 / 0 ms
+ *   glow display:none (floor) ..........  1 / 64 ms
+ * So the painted layer is now a PLAIN <img> — no filter, no
+ * mask — whose texture is the PRE-RENDERED glow asset
+ * (glowImage.web.ts): the thumbnail baked once per URL +
+ * geometry into a small data URL, already blurred, already
+ * lifted and washed toward white (a LIGHT, airy halo that
+ * cannot read as a dark shadow), and already dissolved at
+ * every edge — the separable smoothstep fades are blended
+ * into the asset's pixels toward the page ground, reaching
+ * exactly zero visibility at the glow box's edges (where the
+ * asset's pixels are the ground colour itself), so no strip,
+ * cut line or seam exists for any scroll position or
+ * neighbour to expose. The asset is OPAQUE on purpose: the
+ * profile showed the bars' backdrop-filter re-rendering
+ * expensively against big ALPHA layers, while an opaque
+ * texture takes the compositor's fast path everywhere.
  *
- * FALLBACK: if the image fails, the extracted pastel paints
- * a soft radial-gradient blob; no tint either → no glow.
- * Never a hard-edged rectangle (v140's failure).
+ * GEOMETRY: the glow image's frame is anchored to the
+ * thumbnail (grown AMBIENT_GLOW_EXPAND past it at the top and
+ * sides) and now reaches all the way DOWN to the glow box's
+ * bottom edge, so the baked bottom fade — not the frame's
+ * edge — is what ends the aura in the inter-card gap.
+ *
+ * FALLBACK: if the asset cannot be baked (a host whose pixels
+ * a canvas may not read), the extracted pastel paints a soft
+ * radial blob (its own gradient reaches zero at its edges);
+ * no tint either → no glow. Never a hard-edged rectangle.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 import {
   AMBIENT_GLOW_BLEED,
+  AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION,
+  AMBIENT_GLOW_EDGE_RUN_TOP_PX,
+  AMBIENT_GLOW_EDGE_RUN_X_FRACTION,
   AMBIENT_GLOW_EXPAND,
-  AMBIENT_GLOW_FADES,
-  AMBIENT_GLOW_WEB_FILTER,
-  extractionUrlFor,
   toPastel,
-  withAlpha,
   type AmbientTint,
 } from './ambientMath';
+import { resolveGlowImage, whenScrollQuiet, type GlowBakeGeometry } from './glowImage';
 
 export interface AmbientBackdropProps {
   tint: AmbientTint | null;
@@ -35,6 +56,11 @@ export interface AmbientBackdropProps {
   groundColor: string;
   sideBleed: number;
   thumbHeight: number;
+  /** The glow box's full size (card + bleeds), measured by
+   *  FeedCard — the glow frame and its baked fades derive
+   *  from it. */
+  boxWidth: number;
+  boxHeight: number;
 }
 
 export function AmbientBackdrop({
@@ -43,23 +69,57 @@ export function AmbientBackdrop({
   groundColor,
   sideBleed,
   thumbHeight,
+  boxWidth,
+  boxHeight,
 }: AmbientBackdropProps) {
-  const [imgState, setImgState] = useState<{ url: string; ready: boolean; failed: boolean }>({
-    url: thumbnailUrl,
-    ready: false,
-    failed: false,
-  });
-  const imgReady = imgState.url === thumbnailUrl && imgState.ready;
-  const imgFailed = imgState.url === thumbnailUrl && imgState.failed;
-  const showGlow = (imgReady && !imgFailed) || (imgFailed && !!tint);
+  // The glow frame, in container coordinates: anchored to the
+  // thumbnail at the top/sides, reaching the box's bottom.
+  const frameW = boxWidth - sideBleed * 2 + AMBIENT_GLOW_EXPAND * 2;
+  const frameH = boxHeight - AMBIENT_GLOW_BLEED.top + AMBIENT_GLOW_EXPAND;
+  const geomKey = `${Math.round(frameW)}x${Math.round(frameH)}|${sideBleed}|${groundColor}`;
 
-  if (thumbHeight <= 0) return null;
+  // The baked asset, keyed by URL + geometry (a recycled cell
+  // must never paint another card's halo).
+  const [assetResult, setAssetResult] = useState<{
+    key: string;
+    src: string | null;
+  } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const geom: GlowBakeGeometry = {
+      frameW,
+      frameH,
+      groundColor,
+      leftX: AMBIENT_GLOW_EXPAND - sideBleed,
+      rightX: frameW - (AMBIENT_GLOW_EXPAND - sideBleed),
+      topY: AMBIENT_GLOW_EXPAND - AMBIENT_GLOW_BLEED.top,
+      runX: frameW * AMBIENT_GLOW_EDGE_RUN_X_FRACTION,
+      runTop: AMBIENT_GLOW_EDGE_RUN_TOP_PX,
+      runBottom: frameH * AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION,
+    };
+    void resolveGlowImage(thumbnailUrl, geom)
+      .then(async (src) => {
+        // Hold the paint-in until scrolling is quiet, so a
+        // glow layer never first-paints inside a scroll frame
+        // either (SW v144 — the bake gate's other half).
+        if (src) await whenScrollQuiet();
+        return src;
+      })
+      .then((src) => {
+        if (!cancelled) setAssetResult({ key: `${thumbnailUrl}|${geomKey}`, src });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [thumbnailUrl, frameW, frameH, sideBleed, groundColor, geomKey]);
 
-  const fades = AMBIENT_GLOW_FADES;
-  const ground = (alpha: number) => withAlpha(groundColor, alpha);
-  const pastel = tint ? toPastel(tint.primary) : null;
-  const pastelRgba = (alpha: number) =>
-    pastel ? `rgba(${pastel.r}, ${pastel.g}, ${pastel.b}, ${alpha})` : 'rgba(0, 0, 0, 0)';
+  if (thumbHeight <= 0 || boxWidth <= 0 || boxHeight <= 0) return null;
+
+  const assetSrc =
+    assetResult && assetResult.key === `${thumbnailUrl}|${geomKey}` ? assetResult.src : undefined;
+  const assetReady = typeof assetSrc === 'string';
+  const assetFailed = assetSrc === null;
+  const showGlow = assetReady || (assetFailed && !!tint);
 
   const containerStyle: React.CSSProperties = {
     position: 'absolute',
@@ -69,12 +129,42 @@ export function AmbientBackdrop({
     bottom: 0,
     overflow: 'hidden',
     opacity: showGlow ? 1 : 0,
-    transition: 'opacity 450ms ease',
+    // NO fade-in transition (SW v144): the v142-era 450 ms
+    // opacity fade was the glow's last scroll cost — during
+    // any real scroll a mounting card is always mid-fade, and
+    // the animating layer kept the bars' backdrop-filter (and
+    // the scroll compositing generally) on the expensive path
+    // (ablation: transition killed → 0 long tasks; with it,
+    // up to 36 / 2,667 ms, run-dependent). The halo is light
+    // and soft; it simply appears when its asset is ready.
     pointerEvents: 'none',
   };
 
+  const pastel = tint ? toPastel(tint.primary) : null;
+  const pastelRgba = (alpha: number) =>
+    pastel ? `rgba(${pastel.r}, ${pastel.g}, ${pastel.b}, ${alpha})` : 'rgba(0, 0, 0, 0)';
+
   const children: React.ReactNode[] = [];
-  if (imgFailed && pastel) {
+  if (assetReady) {
+    children.push(
+      React.createElement('img', {
+        key: 'glow-asset',
+        'data-ambient-glow-img': '1',
+        src: assetSrc,
+        alt: '',
+        draggable: false,
+        style: {
+          position: 'absolute',
+          left: sideBleed - AMBIENT_GLOW_EXPAND,
+          top: AMBIENT_GLOW_BLEED.top - AMBIENT_GLOW_EXPAND,
+          width: frameW,
+          height: frameH,
+          pointerEvents: 'none',
+          userSelect: 'none',
+        } as React.CSSProperties,
+      }),
+    );
+  } else if (assetFailed && pastel) {
     children.push(
       React.createElement('div', {
         key: 'blob',
@@ -85,81 +175,6 @@ export function AmbientBackdrop({
           right: 0,
           bottom: 0,
           background: `radial-gradient(ellipse 95% 62% at 50% 24%, ${pastelRgba(0.55)} 0%, ${pastelRgba(0.2)} 55%, ${pastelRgba(0)} 100%)`,
-        } as React.CSSProperties,
-      }),
-    );
-  } else {
-    children.push(
-      React.createElement('img', {
-        key: 'glow',
-        'data-ambient-glow-img': '1',
-        src: extractionUrlFor(thumbnailUrl),
-        alt: '',
-        draggable: false,
-        onLoad: () => setImgState({ url: thumbnailUrl, ready: true, failed: false }),
-        onError: () => setImgState({ url: thumbnailUrl, ready: false, failed: true }),
-        style: {
-          position: 'absolute',
-          left: sideBleed - AMBIENT_GLOW_EXPAND,
-          right: sideBleed - AMBIENT_GLOW_EXPAND,
-          top: AMBIENT_GLOW_BLEED.top - AMBIENT_GLOW_EXPAND,
-          height: thumbHeight + AMBIENT_GLOW_EXPAND * 2,
-          objectFit: 'cover',
-          filter: AMBIENT_GLOW_WEB_FILTER,
-          pointerEvents: 'none',
-          userSelect: 'none',
-        } as React.CSSProperties,
-      }),
-    );
-  }
-
-  const fadeBase: React.CSSProperties = { position: 'absolute', pointerEvents: 'none' };
-  children.push(
-    React.createElement('div', {
-      key: 'fade-top',
-      style: {
-        ...fadeBase,
-        top: 0,
-        left: 0,
-        right: 0,
-        height: `${fades.top.end * 100}%`,
-        background: `linear-gradient(to bottom, ${ground(fades.top.from)}, ${ground(fades.top.to)})`,
-      } as React.CSSProperties,
-    }),
-    React.createElement('div', {
-      key: 'fade-bottom',
-      style: {
-        ...fadeBase,
-        top: `${fades.bottom.start * 100}%`,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        background: `linear-gradient(to bottom, ${ground(fades.bottom.from)}, ${ground(fades.bottom.to)})`,
-      } as React.CSSProperties,
-    }),
-  );
-  if (sideBleed > 0) {
-    children.push(
-      React.createElement('div', {
-        key: 'fade-left',
-        style: {
-          ...fadeBase,
-          top: 0,
-          bottom: 0,
-          left: 0,
-          width: `${fades.side.end * 100}%`,
-          background: `linear-gradient(to right, ${ground(fades.side.from)}, ${ground(fades.side.to)})`,
-        } as React.CSSProperties,
-      }),
-      React.createElement('div', {
-        key: 'fade-right',
-        style: {
-          ...fadeBase,
-          top: 0,
-          bottom: 0,
-          right: 0,
-          width: `${fades.side.end * 100}%`,
-          background: `linear-gradient(to left, ${ground(fades.side.from)}, ${ground(fades.side.to)})`,
         } as React.CSSProperties,
       }),
     );

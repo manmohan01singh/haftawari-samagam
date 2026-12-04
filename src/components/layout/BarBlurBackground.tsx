@@ -30,9 +30,14 @@ import { useTheme } from '../../theme';
  *
  * Performance: the blur is STATIC (fixed intensity, no animation,
  * no scroll-linked updates) — but a backdrop-filter must still be
- * re-composited for every scroll frame under BOTH bars, and cost
+ * re-composited for every scroll frame under the bar, and cost
  * grows steeply with radius. Intensity 48 (perf3) keeps the same
- * milky look at materially lower cost.
+ * milky look at materially lower cost. The bottom nav — the one
+ * bar content actually scrolls UNDER — runs lighter still
+ * (NAV_BLUR_INTENSITY, SW v144): the v144 ablation profile put
+ * the bars' combined backdrop cost at ~0 once the ambient glow
+ * stopped repainting beneath them, but the radius cut is also
+ * the user's own readability order (below).
  *
  * Phase 12: the material is theme-aware — in dark mode the tint is
  * near-black (#0F0F0F, the dark background token) and the BlurView
@@ -49,6 +54,20 @@ import { useTheme } from '../../theme';
  * washes through, but the bar's own tone wins. Light stays at the
  * measured 0.68, pixel-identical to before.
  */
+/**
+ * Blur intensities (expo-blur units; on web the radius is
+ * intensity × 0.2 px). The header keeps 48. The NAV runs at 26
+ * (SW v144, the user's direct order on the v143 glass: "it
+ * should not be that much blur… the text on the nav bar should
+ * also be visible") — a light frost: content still washes
+ * through softly, but the smear that made the bar read foggy
+ * is gone, and with the tint below unchanged the labels —
+ * siblings painted ABOVE this layer, never blurred themselves
+ * — sit crisp on the bar's own tone.
+ */
+export const BAR_BLUR_INTENSITY = 48;
+export const NAV_BLUR_INTENSITY = 26;
+
 export const BarBlurBackground = memo(function BarBlurBackground({
   variant = 'bar',
 }: {
@@ -97,7 +116,7 @@ export const BarBlurBackground = memo(function BarBlurBackground({
 
   return (
     <BlurView
-      intensity={48}
+      intensity={variant === 'nav' ? NAV_BLUR_INTENSITY : BAR_BLUR_INTENSITY}
       tint={isDark ? 'dark' : 'light'}
       experimentalBlurMethod="dimezisBlurView"
       style={[StyleSheet.absoluteFill, tintStyle]}
