@@ -15,6 +15,18 @@
  *
  * In-memory only, per app run: a relaunch starts from zero,
  * which is exactly the window a diagnostic check cares about.
+ *
+ * SW v142: counting is PER URL, deduplicated. The v139/v140
+ * counters were fed only from the resolver's extraction path,
+ * so a tint served from the memory map or the persisted cache
+ * — the common case once the feed has been scrolled — never
+ * counted, and the About line read "0 tints ready, 0 failed"
+ * while tints were visibly rendering (the user's own v140 web
+ * check). Now every serve path notes its URL (resolver early
+ * return, persisted hit, fresh extraction, and the hook's
+ * cache-hit serve in useAmbientTint) and each URL moves a
+ * counter at most once per run, so the line reflects how many
+ * distinct thumbnails this run can actually paint.
  */
 
 export interface AmbientStats {
@@ -23,6 +35,8 @@ export interface AmbientStats {
 }
 
 const stats: AmbientStats = { ready: 0, failed: 0 };
+const countedReady = new Set<string>();
+const countedFailed = new Set<string>();
 const listeners = new Set<() => void>();
 let snapshot = '';
 
@@ -31,15 +45,23 @@ function refreshSnapshot(): void {
 }
 refreshSnapshot();
 
-/** Record one resolved tint (extraction or persisted cache). */
-export function noteAmbientReady(): void {
+/** Record one resolved tint (extraction or any cache serve). */
+export function noteAmbientReady(url?: string): void {
+  if (url) {
+    if (countedReady.has(url)) return;
+    countedReady.add(url);
+  }
   stats.ready += 1;
   refreshSnapshot();
   for (const listener of listeners) listener();
 }
 
-/** Record one extraction that produced no tint. */
-export function noteAmbientFailed(): void {
+/** Record one thumbnail that produced no tint. */
+export function noteAmbientFailed(url?: string): void {
+  if (url) {
+    if (countedFailed.has(url)) return;
+    countedFailed.add(url);
+  }
   stats.failed += 1;
   refreshSnapshot();
   for (const listener of listeners) listener();

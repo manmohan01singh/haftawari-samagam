@@ -12,7 +12,9 @@ import type { GreetingPlayerProps } from './greetingPlayerTypes';
  *  <video> composites the sevadar over the page behind. The
  *  clip was keyed OFFLINE from a difference matte against the
  *  clip's own static background plate (the source background
- *  never moves), so edges are clean with no green fringe.
+ *  never moves). SW v142 re-baked that matte — alpha eroded
+ *  ~2 px and edge pixels despilled/decontaminated — after
+ *  the user saw a green rim on his phone in v141.
  *
  *  CANVAS (iOS Safari — no alpha WebM in <video>): realtime
  *  keying of the badge-removed GREEN master MP4. This is NOT
@@ -145,17 +147,43 @@ export function GreetingPlayer({ onEnded, onError, onPlaying }: GreetingPlayerPr
         const dg = src[i + 1] - platePx[i + 1];
         const db = src[i + 2] - platePx[i + 2];
         const d = Math.max(dr < 0 ? -dr : dr, dg < 0 ? -dg : dg, db < 0 ? -db : db);
-        // Ramp matches the offline matte, widened for H.264 noise.
-        let a = (d - 14) / 22;
+        // SW v142 fringe fix (the user's phone verdict on
+        // v141: a green line around the sevadar's edges). The
+        // v141 ramp let a faint low-alpha rim survive, and
+        // the un-blend coloured it green. Now: a slightly
+        // higher floor, then a remap that zeroes the bottom
+        // of the alpha ramp (the rim band — the runtime
+        // equivalent of the offline matte's erosion), then
+        // the same un-blend, then a despill on every
+        // not-fully-opaque pixel (the sevadar wears no green,
+        // so a recovered green above max(r, b) is plate
+        // contamination by construction). The native
+        // player's embedded keyer carries the identical math.
+        let a = (d - 16) / 24;
         if (a <= 0) {
           dst[i + 3] = 0;
           continue;
         }
         if (a > 1) a = 1;
+        a = a <= 0.22 ? 0 : (a - 0.22) / 0.78;
+        if (a <= 0) {
+          dst[i + 3] = 0;
+          continue;
+        }
         const inv = 1 - a;
-        dst[i] = Math.min(255, Math.max(0, (src[i] - inv * platePx[i]) / a));
-        dst[i + 1] = Math.min(255, Math.max(0, (src[i + 1] - inv * platePx[i + 1]) / a));
-        dst[i + 2] = Math.min(255, Math.max(0, (src[i + 2] - inv * platePx[i + 2]) / a));
+        let r = (src[i] - inv * platePx[i]) / a;
+        let g = (src[i + 1] - inv * platePx[i + 1]) / a;
+        let b = (src[i + 2] - inv * platePx[i + 2]) / a;
+        r = Math.min(255, Math.max(0, r));
+        g = Math.min(255, Math.max(0, g));
+        b = Math.min(255, Math.max(0, b));
+        if (a < 1) {
+          const gCap = Math.max(r, b) + 8;
+          if (g > gCap) g = gCap;
+        }
+        dst[i] = r;
+        dst[i + 1] = g;
+        dst[i + 2] = b;
         dst[i + 3] = a * 255;
       }
       const ctx = canvas.getContext('2d');

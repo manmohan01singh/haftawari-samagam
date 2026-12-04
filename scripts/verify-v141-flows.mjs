@@ -38,7 +38,16 @@
  *       the muted-retry audio fallback.
  *   P2  the native player is the WebView canvas route with
  *       transparent background + device-cache warming.
- *   W1  sw.js + buildInfo agree on haftawari-shell-v141.
+ *   W1  sw.js + buildInfo agree on haftawari-shell-v142.
+ *   O3  (SW v142) the overlay's bottom edge sits exactly at
+ *       the top of the bottom nav: the root's bottom inset is
+ *       layout.bottomNavHeight + the floored safe-area inset,
+ *       mirroring BottomNav's own formula.
+ *   P3  (SW v142) both canvas keyers carry the fringe fix:
+ *       the (d − 16) / 24 ramp, the 0.22 low-alpha remap and
+ *       the max(r, b) + 8 despill — identical math, web and
+ *       native. (The baked WebM was re-processed offline with
+ *       the matching erosion + despill — see ~/workspace/v142/.)
  *   W2  sw.js cache-firsts r2.dev greeting assets in the
  *       dedicated greeting-assets cache.
  *
@@ -130,12 +139,18 @@ check('P1 web alpha + canvas matte + muted retry', webPlayer.includes("greetingA
 const nativePlayer = read('src/features/auth/GreetingPlayer.tsx');
 check('P2 native WebView canvas route + cache', nativePlayer.includes('WebView') &&
   nativePlayer.includes('ensureGreetingCached') && nativePlayer.includes("backgroundColor: 'transparent'"));
+check('O3 overlay bottom edge = top of the bottom nav (SW v142)',
+  overlay.includes('layout.bottomNavHeight + Math.max(insets.bottom, 12)') &&
+  overlay.includes('bottom: navReserve') && overlay.includes('useSafeAreaInsets'));
+check('P3 both keyers carry the v142 fringe fix (ramp + remap + despill)',
+  webPlayer.includes('(d - 16) / 24') && webPlayer.includes('0.22') && webPlayer.includes('gCap') &&
+  nativePlayer.includes('(d - 16) / 24') && nativePlayer.includes('0.22') && nativePlayer.includes('gCap'));
 
 // ── SW lockstep ──────────────────────────────────────────────
 const sw = read('public/sw.js');
 const buildInfo = read('src/config/buildInfo.ts');
-check('W1 version lockstep v141', sw.includes("CACHE_VERSION = 'haftawari-shell-v141'") &&
-  buildInfo.includes("WEB_BUILD_VERSION = 'haftawari-shell-v141'"));
+check('W1 version lockstep v142', sw.includes("CACHE_VERSION = 'haftawari-shell-v142'") &&
+  buildInfo.includes("WEB_BUILD_VERSION = 'haftawari-shell-v142'"));
 check('W2 sw r2.dev greeting cache-first', sw.includes("url.hostname.endsWith('.r2.dev')") &&
   sw.includes('greeting-assets-v1'));
 

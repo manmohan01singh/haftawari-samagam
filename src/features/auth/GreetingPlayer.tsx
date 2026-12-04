@@ -76,13 +76,30 @@ function buildHtml(mp4Src: string, plateSrc: string): string {
       var dg = src[i + 1] - pp[i + 1]; if (dg < 0) dg = -dg;
       var db = src[i + 2] - pp[i + 2]; if (db < 0) db = -db;
       var d = Math.max(dr, dg, db);
-      var a = (d - 14) / 22;
+      // SW v142 fringe fix — identical math to the web
+      // canvas keyer: higher floor, a remap that zeroes the
+      // low-alpha rim band, the un-blend, then a despill on
+      // not-fully-opaque pixels (no green in the sevadar's
+      // clothes, so green above max(r, b) is plate spill).
+      var a = (d - 16) / 24;
       if (a <= 0) { dst[i + 3] = 0; continue; }
       if (a > 1) a = 1;
+      a = a <= 0.22 ? 0 : (a - 0.22) / 0.78;
+      if (a <= 0) { dst[i + 3] = 0; continue; }
       var inv = 1 - a;
-      dst[i] = Math.min(255, Math.max(0, (src[i] - inv * pp[i]) / a));
-      dst[i + 1] = Math.min(255, Math.max(0, (src[i + 1] - inv * pp[i + 1]) / a));
-      dst[i + 2] = Math.min(255, Math.max(0, (src[i + 2] - inv * pp[i + 2]) / a));
+      var r = (src[i] - inv * pp[i]) / a;
+      var g = (src[i + 1] - inv * pp[i + 1]) / a;
+      var b = (src[i + 2] - inv * pp[i + 2]) / a;
+      r = Math.min(255, Math.max(0, r));
+      g = Math.min(255, Math.max(0, g));
+      b = Math.min(255, Math.max(0, b));
+      if (a < 1) {
+        var gCap = Math.max(r, b) + 8;
+        if (g > gCap) g = gCap;
+      }
+      dst[i] = r;
+      dst[i + 1] = g;
+      dst[i + 2] = b;
       dst[i + 3] = a * 255;
     }
     ctx.putImageData(out, 0, 0);

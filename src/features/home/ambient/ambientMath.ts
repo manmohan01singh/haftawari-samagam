@@ -9,15 +9,21 @@
  * helpers that keep the tint provably behind readable text.
  *
  * The rules the math must hold (the user's locked spec):
- * - the tint is a SOFT pastel of the thumbnail's own colours —
- *   never neon, never heavily saturated; the field's opacity is
- *   zoned (strong around the picture, faded behind the meta
- *   line) rather than uniformly low — SW v140, see
- *   AMBIENT_FIELD_PROFILE;
- * - text readability is untouched: the blended background behind
- *   the title/channel text stays light enough that the theme's
- *   near-black text keeps a high contrast ratio (asserted in
- *   scripts/verify-v135-flows.mjs for worst-case source colours).
+ * - since SW v142 the glow itself is the card's own THUMBNAIL
+ *   IMAGE, blurred and enlarged behind the card (see
+ *   AMBIENT_GLOW_* below) — colours stay true because the
+ *   source is the image. The v135–v140 rounds painted this
+ *   file's pastel as a wash, then as a flat FIELD; the user
+ *   rejected both (invisible, then "sohna nhi a") and chose
+ *   the true-glow direction himself. The pastel survives as
+ *   the FALLBACK blob colour for when an image cannot
+ *   load/blur — soft radial, never a rectangle;
+ * - text readability is untouched: behind the title/channel
+ *   text the card body sits at AMBIENT_BODY_SURFACE_ALPHA of
+ *   the theme surface over the glow, a bound chosen so even
+ *   a pure-black glow pixel keeps the theme's text contrast
+ *   (asserted in scripts/verify-v135-flows.mjs for the
+ *   worst-case battery on both light palettes).
  */
 
 export interface Rgb {
@@ -178,30 +184,21 @@ export function analysePixels(data: ArrayLike<number>, pixelCount: number): Ambi
  * The light-mode pastel mapping: mix the colour toward white,
  * then cap saturation and floor the lightness in HSL so even a
  * pure-red thumbnail lands as a soft blush, never a neon wash.
- * This is the ONLY mapping the backdrop renders with.
  *
- * Strength (SW v139): the v135 tuning (mix 0.77, lightness floor
- * 0.88) composited to ΔE 1.0–2.4 against the plain surface —
- * below human perception in a scrolling feed, so the feature
+ * History: v135 rendered this pastel as a zoned wash (mix 0.77,
+ * lightness floor 0.88) that composited to ΔE 1.0–2.4 against
+ * the plain surface — below human perception, so the feature
  * read as absent on the user's phone (audit
- * ambient-not-showing-audit-2026-12-04.md). The v139 retune
- * (mix 0.48, floor 0.84) reached ΔE 6.0–7.0 behind the title —
- * measurable, but the user still could not see it at a glance
- * and asked for a different STYLE at best level.
- *
- * SW v140: the palette richens again — mix 0.30 toward white,
- * saturation cap 0.55, HSL lightness floor 0.80 — and the
- * rendering becomes one continuous colour FIELD (see
- * AMBIENT_FIELD_PROFILE below) instead of a faint body wash.
- * The WCAG luminance floor stays 0.68: deep hues are
- * luminance-poor at equal HSL lightness, and the floor is what
- * keeps the darkest realistic pastel (a navy frame) inside the
- * readability contract at the field's meta-band alphas. On the
- * audit's real thumbnails the composite at the title band's
- * median lands at ΔE 7.6–9.1 against the plain body, while the
- * contrast battery in scripts/verify-v135-flows.mjs still holds
- * title ≥ 7:1 and meta ≥ 4.5:1 on both light palettes, measured
- * at the profile's real alphas in the actual text bands.
+ * ambient-not-showing-audit-2026-12-04.md). v139 richened it
+ * (mix 0.48, floor 0.84, ΔE 6.0–7.0) — still too faint for the
+ * user. v140 richened it again (mix 0.30, saturation cap 0.55,
+ * HSL floor 0.80, WCAG luminance floor 0.68) and painted it as
+ * a flat colour FIELD — rejected as a look. SW v142 keeps the
+ * v140 tuning but demotes the pastel to the FALLBACK blob (the
+ * glow proper is the thumbnail image itself, unmapped); the
+ * luminance floor still matters there: it is what keeps the
+ * blob's colour light enough to sit behind the calmed body
+ * without ever troubling text contrast.
  */
 export function toPastel(rgb: Rgb): Rgb {
   const MIX = 0.3;
@@ -298,73 +295,106 @@ export function blendOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
 }
 
 /**
- * The ambient colour FIELD profile (SW v140) — the alpha of the
- * card's pastel field at each fraction of the backdrop's bleed
- * box (0 = 6px above the thumbnail, 1 = 22px below the card's
- * bottom edge; the box spans crown strip, thumbnail, body and
- * the inter-card gap). ONE continuous gradient, YouTube
- * Ambient-Mode style: strong at the crown and around the
- * thumbnail, still strong across the title band, then a shaped
- * fall so the channel/meta band sits deep in the fade (the meta
- * line is the binding readability constraint — the cream theme's
- * #7C6C58 on a near-white ground), a slight re-gather at the
- * card's bottom edge, and a smooth tail through the gap to the
- * plain theme ground, where the next card's own crown takes
- * over. No stop pair is a hard edge: every transition is a
- * linear ramp, the steepest being the ~6px fall into the meta
- * band in the text-free margin between title and avatar row.
+ * The ambient GLOW architecture (SW v142) — the constants both
+ * platform backdrops (AmbientBackdrop.tsx native,
+ * AmbientBackdrop.web.tsx) build from, so the verify harness
+ * asserts what is actually painted.
  *
- * Fractions are geometry-derived for the phone feed card
- * (thumbnail 16:9; body = 12 + title + 10 + 40 + 12): across
- * 360–412px widths and 1–2-line titles the thumbnail/body
- * boundary lands at 0.60–0.63, the title band inside
- * 0.63–0.78 and the meta band inside 0.77–0.91. The radial
- * richness layers in the backdrop close above 0.60, so behind
- * text the field is this profile alone and the contrast battery
- * (scripts/verify-v135-flows.mjs) can assert readability at the
- * profile's REAL alphas in each geometry's actual text bands.
+ * Geometry: the glow box wraps the card with a bleed on every
+ * side (AMBIENT_GLOW_BLEED) so the halo lives in the crown
+ * strip above the thumbnail, in the gap below the card, and —
+ * on multi-column grids, where a card is not full-bleed — in
+ * the side gutters. Inside the box, the glow IMAGE frame is
+ * the thumbnail's own frame grown by AMBIENT_GLOW_EXPAND on
+ * every side and blurred at AMBIENT_GLOW_BLUR_PX: the blur's
+ * own edge falloff therefore happens far outside the visible
+ * aura, and what shows around the card is the image's blurred
+ * interior — saturated, true-coloured, edgeless.
+ *
+ * Shaping: the page ground is a FLAT colour on both light
+ * themes, so four ground-coloured fade overlays (one per box
+ * edge, AMBIENT_GLOW_FADES) painted over the glow are
+ * indistinguishable from a mask — the glow reaches full
+ * ground exactly at the box's top edge and gutters, and
+ * settles part-way across the bottom tail, where the next
+ * card's own crown glow paints over the rest (list order is
+ * paint order, so hand-over between neighbours is clean and
+ * no seam can form). No rectangle, no cutoff, anywhere.
  */
-export const AMBIENT_FIELD_PROFILE: readonly (readonly [number, number])[] = [
-  [0.0, 0.9],
-  [0.1, 0.88],
-  [0.4, 0.82],
-  [0.598, 0.72],
-  [0.633, 0.68],
-  [0.66, 0.64],
-  [0.7, 0.58],
-  [0.74, 0.48],
-  [0.755, 0.12],
-  [0.83, 0.11],
-  [0.9, 0.1],
-  [0.937, 0.16],
-  [0.97, 0.1],
-  [1.0, 0.0],
-];
+export const AMBIENT_GLOW_BLEED = { top: 18, bottom: 30, side: 12 } as const;
 
-/** The field's alpha at a bleed-box fraction (piecewise-linear). */
-export function ambientFieldAlphaAt(fraction: number): number {
-  const stops = AMBIENT_FIELD_PROFILE;
-  if (fraction <= stops[0][0]) return stops[0][1];
-  for (let i = 1; i < stops.length; i += 1) {
-    if (fraction <= stops[i][0]) {
-      const [f0, a0] = stops[i - 1];
-      const [f1, a1] = stops[i];
-      return a0 + (a1 - a0) * ((fraction - f0) / (f1 - f0));
-    }
-  }
-  return 0;
-}
+/** The glow image's frame grows past the thumbnail by this
+ *  many px on every side (relative to the card). */
+export const AMBIENT_GLOW_EXPAND = 80;
+
+/** Blur radius of the glow image (≈ px at phone width; the
+ *  web build uses the same number as its CSS blur). */
+export const AMBIENT_GLOW_BLUR_PX = 48;
+
+/** Saturation / brightness lift on the web glow image (the
+ *  native blur keeps the image as-is; both stay true to the
+ *  thumbnail's colours — this only counters the slight
+ *  dulling a heavy blur gives dark frames). */
+export const AMBIENT_GLOW_WEB_FILTER = `blur(${AMBIENT_GLOW_BLUR_PX}px) saturate(1.45) brightness(1.06)`;
 
 /**
- * The profile's peak alphas inside the reference text bands —
- * the title band tops out at 0.68 (at the 360px boundary stop)
- * and the meta band never exceeds 0.12 in any phone geometry.
- * Kept as named constants because the readability contract is
- * stated in their terms; the harness derives the same numbers
- * from AMBIENT_FIELD_PROFILE per geometry and asserts both.
+ * The body calm: with the glow on, the card body paints the
+ * theme surface at this alpha over the glow. 0.96 is the
+ * contrast-law bound — a pure-black glow pixel behind the
+ * body still leaves the cream theme's meta text (#7C6C58) at
+ * ≥ 4.5:1 and its title at ≥ 7:1, while the 4% of glow that
+ * does come through keeps the text zone part of the aura
+ * rather than a pasted-on white slab. Harness-proven.
  */
-export const AMBIENT_TITLE_ZONE_MAX_ALPHA = 0.68;
-export const AMBIENT_META_ZONE_MAX_ALPHA = 0.12;
+export const AMBIENT_BODY_SURFACE_ALPHA = 0.96;
+
+/**
+ * The ground-fade overlays, one per glow-box edge. `start` /
+ * `end` are fractions of the box's height (top/bottom) or
+ * width (side); `from` / `to` are the page-ground alpha at
+ * those fractions. The bottom fade deliberately ends at 0.55,
+ * not 1: the tail's last stretch runs under the next card,
+ * whose own crown glow covers the hand-over — fading it to
+ * full ground first would double-fade the seam zone.
+ */
+export const AMBIENT_GLOW_FADES = {
+  top: { start: 0, end: 0.075, from: 1, to: 0 },
+  bottom: { start: 0.88, end: 1, from: 0, to: 0.55 },
+  side: { start: 0, end: 0.09, from: 1, to: 0 },
+} as const;
+
+export type AmbientGlowEdge = keyof typeof AMBIENT_GLOW_FADES;
+
+/**
+ * Page-ground alpha of an edge's fade overlay at a glow-box
+ * fraction (piecewise-linear over the edge's strip; 0 outside
+ * it on the card side, `from` at the box edge). For the bottom
+ * edge the fraction is measured from the box top like the
+ * others; its strip is [start, 1].
+ */
+export function glowGroundAlphaAt(edge: AmbientGlowEdge, fraction: number): number {
+  const f = AMBIENT_GLOW_FADES[edge];
+  if (edge === 'bottom') {
+    if (fraction <= f.start) return f.from;
+    if (fraction >= f.end) return f.to;
+    return f.from + (f.to - f.from) * ((fraction - f.start) / (f.end - f.start));
+  }
+  if (fraction <= f.start) return f.from;
+  if (fraction >= f.end) return f.to;
+  return f.from + (f.to - f.from) * ((fraction - f.start) / (f.end - f.start));
+}
+
+/** `#RRGGBB` + alpha → `rgba(r, g, b, a)`; non-hex input is
+ *  returned unchanged (callers pass theme tokens, all hex). */
+export function withAlpha(hex: string, alpha: number): string {
+  const m = hex.match(/^#([0-9a-f]{6})$/i);
+  if (!m) return hex;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 /**
  * Smallest thumbnail variant to sample for a YouTube image URL:

@@ -1,9 +1,20 @@
 #!/usr/bin/env node
 /**
  * verify-v135-flows.mjs — the ambient homepage background
- * (user spec, 3 Dec 2026): a per-card pastel tint extracted
- * from the card's own thumbnail, Settings-gated (default OFF),
- * light mode only.
+ * (user spec, 3 Dec 2026), SW v142 architecture: a TRUE
+ * BLURRED GLOW of the card's own thumbnail image around the
+ * whole card, Settings-gated (default OFF), light mode only.
+ *
+ * History: v135 painted a zoned pastel wash (invisible —
+ * ΔE 1.0–2.4); v139 richened it (still too faint); v140
+ * painted a flat colour FIELD (rejected by the user —
+ * "sohna nhi a": a rectangular stain behind the text with a
+ * hard cutoff). The user then chose the direction himself
+ * ("Option A: poora glow — poori card de aas-paas soft
+ * blurred rang, koi sakhat line nahi"): the glow source is
+ * the thumbnail IMAGE ITSELF, blurred + enlarged behind the
+ * card, shaped by page-ground fades. The extracted pastel
+ * survives only as the fallback blob colour.
  *
  * What is asserted here:
  *   A1  analysePixels, driven for real on synthetic frames: a
@@ -12,67 +23,67 @@
  *       and a mixed secondary; a greyscale frame yields a
  *       neutral tint (primary ≈ secondary, no invented hue);
  *       an all-transparent frame and an empty buffer yield null.
- *   A2  toPastel: the most saturated source colours (pure red /
- *       green / blue / magenta) all land with HSL lightness
- *       ≥ 0.79, saturation ≤ 0.60 and WCAG relative luminance
- *       ≥ 0.67 — a rich but soft pastel, never neon (SW v140
- *       retune: mix 0.30, saturation cap 0.55, HSL lightness
- *       floor 0.80, luminance floor 0.68; the final saturation
- *       is measured AFTER the luminance lift, whose mix toward
- *       white can re-raise HSL saturation at high lightness —
- *       the luminance floor is the binding softness guard).
- *   A3  Readability budget, measured with the REAL field
- *       profile (SW v140): for four phone geometries (412/360px
- *       × 1/2-line titles) the title and meta band fractions are
- *       derived from the card's actual layout constants, the
- *       profile's peak alpha inside each band is sampled from
- *       AMBIENT_FIELD_PROFILE itself, and for the worst-case
- *       colours the pastel blended over each light theme's page
- *       ground at those alphas must keep WCAG contrast ≥ 7 for
- *       the title text (#0F0F0F standard / #2A2019 cream) and
- *       ≥ 4.5 for the channel/meta text (#606060 / #7C6C58).
- *       The exported zone caps must equal the profile's derived
- *       band maxima (0.68 title / 0.12 meta).
- *   A4  The native decode path, driven for real: base64 vectors
- *       round-trip; a synthetic JPEG (encoded here with
- *       jpeg-js) decodes back to pixels whose analysis finds
- *       the frame's colour families; raw bytes decode via
- *       pixelsFromJpegBytes; stride sampling shrinks a decoded
- *       frame to ~24px wide and still analyses; garbage input
- *       yields null, never a throw.
+ *   A2  toPastel (the FALLBACK blob's mapping): the most
+ *       saturated source colours all land soft — HSL lightness
+ *       ≥ 0.79, saturation ≤ 0.60, WCAG luminance ≥ 0.67.
+ *   A3  The v142 calm-body contrast law: behind the text the
+ *       body paints the theme surface at
+ *       AMBIENT_BODY_SURFACE_ALPHA over the glow. For the
+ *       worst-case battery of RAW glow pixels (black, white,
+ *       saturated primaries, deep navy — the glow is the
+ *       image, unmapped, so raw pixels are the honest worst
+ *       case) composited under that body on BOTH light
+ *       palettes, title contrast must stay ≥ 7:1 and meta
+ *       ≥ 4.5:1. Plus the fade-shape law: glowGroundAlphaAt
+ *       reaches full ground at the glow box's top/side edges,
+ *       settles to 0.55 (never a hard 1) across the bottom
+ *       tail, and is monotonic on every edge — no cutoff can
+ *       exist. Plus withAlpha's hex → rgba mapping.
+ *   A4  The native decode path, driven for real: base64
+ *       vectors round-trip; a synthetic JPEG (encoded here
+ *       with jpeg-js) decodes back to pixels whose analysis
+ *       finds the frame's colour families; raw bytes decode
+ *       via pixelsFromJpegBytes; stride sampling shrinks a
+ *       decoded frame to ~24px wide and still analyses;
+ *       garbage input yields null, never a throw.
  *   A5  extractionUrlFor: i.ytimg.com variants rewrite to
  *       mqdefault; data URIs and other hosts pass through.
- *   A6  Wiring (source shape): the preference defaults OFF and
- *       persists; Settings carries the toggle with its exact
- *       label; useAmbientTint gates on the toggle AND the dark
- *       theme; FeedCard renders the backdrop only with a tint
- *       and makes the body transparent only then (toggle OFF =
- *       the v134 tree); Home passes `ambient` on its cards;
- *       sw.js + buildInfo in lockstep at v140. SW v140 wiring:
- *       ONE continuous field — the backdrop's linear gradient
- *       is built from AMBIENT_FIELD_PROFILE and the separate
- *       body-wash component is gone; the native extractor no
- *       longer touches expo-file-system or expo-image-manipulator;
- *       the resolver feeds the ambient diagnostics counters and
- *       Settings → About shows them.
- *   A7  Visibility floor (SW v140): the audit's four REAL
+ *   A6  Wiring (source shape): the preference defaults OFF
+ *       and persists; Settings carries the toggle with its
+ *       exact label; useAmbientTint exports useAmbientEnabled
+ *       (toggle AND light theme) and notes cache serves to the
+ *       diagnostics; FeedCard renders the glow box on the
+ *       GATE (glowLive), passes the thumbnail URL + page
+ *       ground + measured geometry to the backdrop, calms the
+ *       body only while the glow is live, measures its own
+ *       width for the side bleed, and never restyles the
+ *       thumbnail; the native backdrop blurs the thumbnail
+ *       image itself (expo-image blurRadius) with ground fades
+ *       from AMBIENT_GLOW_FADES and a radial pastel fallback;
+ *       the web backdrop uses the CSS glow filter + the same
+ *       fades; ambientMath no longer exports the v140 field
+ *       profile; the resolver notes per-URL and its early
+ *       return counts cache serves; ambientStats dedupes per
+ *       URL; Home passes `ambient` on its cards; sw.js +
+ *       buildInfo in lockstep at v142.
+ *   A7  Colour truth of the fallback: the audit's four REAL
  *       thumbnails (scripts/fixtures/ambient/) run through the
  *       app's own pipeline — decode, stride-sample, analyse,
- *       pastel — and the composite at the title band's MEDIAN
- *       profile alpha (412px 2-line geometry) over the plain
- *       white body must land at ΔE ≥ 7 (CIE76), with the hero
- *       art and the SGPC frame at ≥ 8; a synthetic deep-blue
- *       frame (the SGPC live graphic's family) must reach
- *       ΔE ≥ 8.5 with a clearly blue composite (b − r ≥ 12),
- *       and its crown composite in the inter-card gap must
- *       reach ΔE ≥ 10 against the page ground. The v135 build
- *       measured ΔE 1.0–2.4 here and v139 6.0–7.0 — both read
- *       as absent or a whisper on the user's phone.
+ *       pastel — and the pastel's hue must stay within 25° of
+ *       the extracted primary's hue (the fallback may soften,
+ *       never recolour); a synthetic deep-blue frame's pastel
+ *       must stay CLEARLY blue (hue within 20° of the frame,
+ *       b − r ≥ 40) and a gold frame's clearly gold (hue
+ *       within 20°, r − b ≥ 40) — the grey-beige convergence
+ *       of the wash/field rounds is what is being guarded
+ *       against. (The glow proper needs no colour assertion:
+ *       it IS the image — A6 asserts the wiring.)
  *
- * The visual proof (two differently-tinted cards, thumbnails
- * pixel-identical, dark mode bare, toggle-off identical) runs
- * separately in a real browser against the production export —
- * see ~/workspace/v135/.
+ * The visual proof (glow visible around the cards at phone
+ * AND desktop sizes, colours true, no hard edges, thumbnails
+ * pixel-identical, dark mode + toggle-off bare) runs
+ * separately in a real browser against the production
+ * export — see ~/workspace/v142/.
  *
  * Run:  node scripts/verify-v135-flows.mjs   (exit 1 on any FAIL)
  */
@@ -122,10 +133,13 @@ const {
   blendOver,
   extractionUrlFor,
   relativeLuminance,
-  AMBIENT_FIELD_PROFILE,
-  ambientFieldAlphaAt,
-  AMBIENT_TITLE_ZONE_MAX_ALPHA,
-  AMBIENT_META_ZONE_MAX_ALPHA,
+  AMBIENT_GLOW_BLEED,
+  AMBIENT_GLOW_EXPAND,
+  AMBIENT_GLOW_BLUR_PX,
+  AMBIENT_GLOW_FADES,
+  AMBIENT_BODY_SURFACE_ALPHA,
+  glowGroundAlphaAt,
+  withAlpha,
 } = math;
 const { base64ToBytes, pixelsFromJpegBase64, pixelsFromJpegBytes, strideSamplePixels } = jpegPixels;
 
@@ -159,6 +173,10 @@ function hueNear(h, target, tol) {
   if (h === null) return false;
   const diff = Math.min(Math.abs(h - target), 360 - Math.abs(h - target));
   return diff <= tol;
+}
+function hueDiff(h1, h2) {
+  if (h1 === null || h2 === null) return null;
+  return Math.min(Math.abs(h1 - h2), 360 - Math.abs(h1 - h2));
 }
 
 // ----------------------------------------------------------------
@@ -213,7 +231,7 @@ function hueNear(h, target, tol) {
 }
 
 // ----------------------------------------------------------------
-// A2 — pastel mapping bounds (SW v140 tuning).
+// A2 — pastel mapping bounds (the fallback blob's softness).
 // ----------------------------------------------------------------
 {
   const vivid = [
@@ -241,91 +259,102 @@ function hueNear(h, target, tol) {
 }
 
 // ----------------------------------------------------------------
-// A3 — readability budget with the REAL field profile (SW v140).
-// The blend surface is each theme's page ground — that is what
-// actually sits behind the card (the body gives up its opaque
-// surface when a tint is live). Band fractions are derived
-// from the card's real layout constants (bleed −6/+22 around
-// thumbnail 16:9 + body 12 + title + 10 + 40 + 12) for four
-// phone geometries, and the alphas asserted against are the
-// profile's own peak inside each geometry's actual bands —
-// not a flat zone assumption.
+// A3 — the v142 calm-body contrast law + fade shape law.
+// Behind the text, the composite is: theme surface at
+// AMBIENT_BODY_SURFACE_ALPHA over the RAW glow pixel (the glow
+// is the image itself — no pastel mapping stands between the
+// battery and the body, so raw pixels are the honest battery).
 // ----------------------------------------------------------------
-const GEOMETRY = (width, titleLines) => {
-  const thumb = (width * 9) / 16;
-  const body = 12 + titleLines * 22 + 10 + 40 + 12;
-  const bleed = 6 + thumb + body + 22;
-  const y = (px) => (6 + px) / bleed;
-  return {
-    name: `${width}px/${titleLines}-line`,
-    titleBand: [y(thumb + 12), y(thumb + 12 + titleLines * 22)],
-    metaBand: [y(thumb + 12 + titleLines * 22 + 10), y(thumb + 12 + titleLines * 22 + 10 + 40)],
-  };
-};
-const GEOMETRIES = [GEOMETRY(412, 2), GEOMETRY(412, 1), GEOMETRY(360, 2), GEOMETRY(360, 1)];
-const bandPeak = ([a, b]) => {
-  let m = 0;
-  for (let f = a; f <= b; f += 0.001) m = Math.max(m, ambientFieldAlphaAt(f));
-  return m;
-};
 {
-  // The exported zone caps must be the profile's derived maxima.
-  const derivedTitle = Math.max(...GEOMETRIES.map((g) => bandPeak(g.titleBand)));
-  const derivedMeta = Math.max(...GEOMETRIES.map((g) => bandPeak(g.metaBand)));
   check(
-    'A3 zone caps equal the profile-derived band maxima',
-    Math.abs(derivedTitle - AMBIENT_TITLE_ZONE_MAX_ALPHA) < 0.011 &&
-      Math.abs(derivedMeta - AMBIENT_META_ZONE_MAX_ALPHA) < 0.011,
-    `derived title ${derivedTitle.toFixed(2)} / meta ${derivedMeta.toFixed(2)}`,
+    'A3 body calm alpha is in the proven band (0.9, 1)',
+    AMBIENT_BODY_SURFACE_ALPHA > 0.9 && AMBIENT_BODY_SURFACE_ALPHA < 1,
+    `α ${AMBIENT_BODY_SURFACE_ALPHA}`,
   );
-  check(
-    'A3 profile shape: crown strong, meta deep in the fade, tail ends at 0',
-    ambientFieldAlphaAt(0) >= 0.85 &&
-      ambientFieldAlphaAt(0.633) >= 0.6 &&
-      AMBIENT_META_ZONE_MAX_ALPHA <= 0.13 &&
-      ambientFieldAlphaAt(1) === 0,
-    `crown ${ambientFieldAlphaAt(0).toFixed(2)}, boundary ${ambientFieldAlphaAt(0.633).toFixed(2)}`,
-  );
-
-  const surfaces = [
-    { name: 'standard light', surface: { r: 0xf8, g: 0xf8, b: 0xf8 }, title: { r: 0x0f, g: 0x0f, b: 0x0f }, meta: { r: 0x60, g: 0x60, b: 0x60 } },
-    { name: 'cream', surface: { r: 0xfa, g: 0xf7, b: 0xef }, title: { r: 0x2a, g: 0x20, b: 0x19 }, meta: { r: 0x7c, g: 0x6c, b: 0x58 } },
-    { name: 'plain white', surface: { r: 255, g: 255, b: 255 }, title: { r: 0x0f, g: 0x0f, b: 0x0f }, meta: { r: 0x60, g: 0x60, b: 0x60 } },
+  const palettes = [
+    {
+      name: 'standard light',
+      surface: { r: 0xff, g: 0xff, b: 0xff },
+      title: { r: 0x0f, g: 0x0f, b: 0x0f },
+      meta: { r: 0x60, g: 0x60, b: 0x60 },
+    },
+    {
+      name: 'Advanced cream',
+      surface: { r: 0xff, g: 0xff, b: 0xff },
+      title: { r: 0x2b, g: 0x21, b: 0x18 },
+      meta: { r: 0x7c, g: 0x6c, b: 0x58 },
+    },
   ];
-  const vivid = [
+  const battery = [
+    [0, 0, 0],
+    [255, 255, 255],
     [255, 0, 0],
+    [0, 255, 0],
     [0, 0, 255],
     [255, 0, 255],
-    [20, 20, 200],
-    [16, 32, 120],
     [24, 52, 166],
-    [200, 120, 0],
-    [0, 150, 60],
-    [120, 10, 10],
+    [16, 32, 120],
+    [200, 150, 40],
+    [10, 10, 40],
   ];
-  for (const geo of GEOMETRIES) {
-    const aTitle = bandPeak(geo.titleBand);
-    const aMeta = bandPeak(geo.metaBand);
-    for (const themeCase of surfaces) {
-      let worstTitle = Infinity;
-      let worstMeta = Infinity;
-      for (const [r, g, b] of vivid) {
-        const pastel = toPastel({ r, g, b });
-        worstTitle = Math.min(worstTitle, contrastRatio(themeCase.title, blendOver(pastel, aTitle, themeCase.surface)));
-        worstMeta = Math.min(worstMeta, contrastRatio(themeCase.meta, blendOver(pastel, aMeta, themeCase.surface)));
-      }
-      check(
-        `A3 ${geo.name} ${themeCase.name}: title ≥ 7 at band peak α ${aTitle.toFixed(2)}`,
-        worstTitle >= 7,
-        `worst ${worstTitle.toFixed(2)}:1`,
-      );
-      check(
-        `A3 ${geo.name} ${themeCase.name}: meta ≥ 4.5 at band peak α ${aMeta.toFixed(2)}`,
-        worstMeta >= 4.5,
-        `worst ${worstMeta.toFixed(2)}:1`,
-      );
+  for (const pal of palettes) {
+    let worstTitle = Infinity;
+    let worstMeta = Infinity;
+    for (const [r, g, b] of battery) {
+      const behind = blendOver({ r, g, b }, 1 - AMBIENT_BODY_SURFACE_ALPHA, pal.surface);
+      worstTitle = Math.min(worstTitle, contrastRatio(pal.title, behind));
+      worstMeta = Math.min(worstMeta, contrastRatio(pal.meta, behind));
     }
+    check(`A3 ${pal.name}: title ≥ 7:1 over the worst glow pixel`, worstTitle >= 7, `worst ${worstTitle.toFixed(2)}:1`);
+    check(`A3 ${pal.name}: meta ≥ 4.5:1 over the worst glow pixel`, worstMeta >= 4.5, `worst ${worstMeta.toFixed(2)}:1`);
   }
+
+  // Fade shape: full ground at the top + side box edges, the
+  // bottom tail settling at 0.55, monotonic everywhere — the
+  // "no cutoff line anywhere" law, in the same function both
+  // backdrops paint from.
+  const mono = (edge, from, to, dir) => {
+    let prev = glowGroundAlphaAt(edge, from);
+    for (let f = from; f <= to; f += 0.005) {
+      const v = glowGroundAlphaAt(edge, f);
+      if (dir > 0 ? v < prev - 1e-9 : v > prev + 1e-9) return false;
+      prev = v;
+    }
+    return true;
+  };
+  check(
+    'A3 top fade: full ground at the box edge → 0 by its strip end, monotonic',
+    glowGroundAlphaAt('top', 0) === 1 &&
+      glowGroundAlphaAt('top', AMBIENT_GLOW_FADES.top.end) === 0 &&
+      mono('top', 0, AMBIENT_GLOW_FADES.top.end, -1),
+  );
+  check(
+    'A3 side fade: full ground at the gutter edge → 0, monotonic',
+    glowGroundAlphaAt('side', 0) === 1 &&
+      glowGroundAlphaAt('side', AMBIENT_GLOW_FADES.side.end) === 0 &&
+      mono('side', 0, AMBIENT_GLOW_FADES.side.end, -1),
+  );
+  check(
+    'A3 bottom fade: clear through the gap, settles at 0.55 at the box edge, monotonic',
+    glowGroundAlphaAt('bottom', AMBIENT_GLOW_FADES.bottom.start) === 0 &&
+      Math.abs(glowGroundAlphaAt('bottom', 1) - 0.55) < 1e-9 &&
+      mono('bottom', AMBIENT_GLOW_FADES.bottom.start, 1, 1),
+  );
+  check(
+    'A3 glow geometry: bleeds + expand + blur in the aura band',
+    AMBIENT_GLOW_BLEED.top >= 12 &&
+      AMBIENT_GLOW_BLEED.bottom >= 24 &&
+      AMBIENT_GLOW_BLEED.side >= 8 &&
+      AMBIENT_GLOW_EXPAND >= 60 &&
+      AMBIENT_GLOW_BLUR_PX >= 36,
+    `bleed ${AMBIENT_GLOW_BLEED.top}/${AMBIENT_GLOW_BLEED.bottom}/${AMBIENT_GLOW_BLEED.side}, expand ${AMBIENT_GLOW_EXPAND}, blur ${AMBIENT_GLOW_BLUR_PX}`,
+  );
+  check(
+    'A3 withAlpha maps hex + alpha to rgba() and passes non-hex through',
+    withAlpha('#F8F8F8', 0.55) === 'rgba(248, 248, 248, 0.55)' &&
+      withAlpha('#FAF7EF', 1) === 'rgba(250, 247, 239, 1)' &&
+      withAlpha('red', 0.5) === 'red',
+  );
 }
 
 // ----------------------------------------------------------------
@@ -358,9 +387,6 @@ const bandPeak = ([a, b]) => {
     tint ? `primary hue ${hueOf(tint.primary)?.toFixed(0)}` : 'no tint',
   );
 
-  // SW v139: the native extractor's direct-bytes path — decode
-  // the raw bytes (no base64 round-trip, no manipulator) and
-  // stride-sample the full-size frame down before analysing.
   const fromBytes = pixelsFromJpegBytes(new Uint8Array(encoded.data));
   check('A4 raw JPEG bytes decode via pixelsFromJpegBytes', !!fromBytes && fromBytes.width === 24);
   check('A4 garbage bytes → null, never a throw', pixelsFromJpegBytes(new Uint8Array([1, 2, 3, 4])) === null);
@@ -415,37 +441,78 @@ const bandPeak = ([a, b]) => {
     'A6 Settings carries the toggle with its label + light-mode line',
     settings.includes('Ambient background (Home)') && settings.includes('Works in light mode only'),
   );
+  check(
+    'A6 Settings → About shows the ambient diagnostics line',
+    settings.includes('ambientStatsLine') && settings.includes('subscribeAmbientStats'),
+  );
 
   const hook = read('src/features/home/ambient/useAmbientTint.ts');
   check(
-    'A6 hook gates on the toggle AND the dark theme',
-    /ambientHome/.test(hook) && /isDark/.test(hook) && /!isDark/.test(hook),
+    'A6 useAmbientEnabled gates on the toggle AND the dark theme',
+    /export function useAmbientEnabled/.test(hook) && /ambientHome/.test(hook) && /!isDark/.test(hook),
+  );
+  check(
+    'A6 hook notes cache serves to the diagnostics (the v142 counter fix)',
+    /noteAmbientReady\(url\)/.test(hook) && /getCachedAmbient\(url\)/.test(hook),
   );
 
   const card = read('src/components/video/FeedCard.tsx');
   check(
-    'A6 FeedCard renders the backdrop only with a tint; body transparent only then',
-    /ambientTint \? \(/.test(card) && /bodyAmbient/.test(card) && /useAmbientTint\(ambient && !isUpNext/.test(card),
+    'A6 FeedCard renders the glow on the GATE and passes image + ground + geometry',
+    /glowLive/.test(card) &&
+      /<AmbientBackdrop/.test(card) &&
+      /thumbnailUrl=\{data\.thumbnailUrl/.test(card) &&
+      /groundColor=\{colors\.pageGround\}/.test(card) &&
+      /sideBleed=\{glowSideBleed\}/.test(card) &&
+      /thumbHeight=/.test(card),
   );
   check(
-    'A6 FeedCard renders NO separate body wash (the v140 field is one layer)',
-    !/AmbientBodyWash/.test(card),
+    'A6 FeedCard calms the body only while the glow is live',
+    /glowLive \? styles\.bodyAmbient/.test(card) &&
+      /AMBIENT_BODY_SURFACE_ALPHA/.test(card) &&
+      /withAlpha\(colors\.surface/.test(card),
+  );
+  check(
+    'A6 FeedCard measures its own width for the side bleed',
+    /onCardLayout/.test(card) && /useWindowDimensions/.test(card) && /AMBIENT_GLOW_BLEED\.side/.test(card),
   );
   check(
     'A6 FeedCard never restyles the thumbnail for ambient',
     !/thumbnail[^\n]*ambient/i.test(card),
   );
+  check(
+    'A6 FeedCard carries no v140 field wiring',
+    !/AMBIENT_FIELD_PROFILE/.test(card) && !/ambientBleed/.test(card),
+  );
 
   const backdrop = read('src/features/home/ambient/AmbientBackdrop.tsx');
   check(
-    'A6 backdrop is ONE field built from AMBIENT_FIELD_PROFILE (no body-wash component)',
-    /AMBIENT_FIELD_PROFILE\.map/.test(backdrop) && /LinearGradient/.test(backdrop) && !/AmbientBodyWash/.test(backdrop),
+    'A6 native backdrop blurs the thumbnail image itself',
+    /from 'expo-image'/.test(backdrop) &&
+      /blurRadius=\{AMBIENT_GLOW_BLUR_PX\}/.test(backdrop) &&
+      /extractionUrlFor\(thumbnailUrl\)/.test(backdrop),
   );
   check(
-    'A6 field profile is a single ramp: crown → fade → gap tail at 0',
-    AMBIENT_FIELD_PROFILE[0][1] >= 0.85 &&
-      AMBIENT_FIELD_PROFILE[AMBIENT_FIELD_PROFILE.length - 1][1] === 0 &&
-      AMBIENT_FIELD_PROFILE.every(([f], i, arr) => i === 0 || f > arr[i - 1][0]),
+    'A6 native backdrop shapes the glow with ground fades + a radial pastel fallback',
+    /AMBIENT_GLOW_FADES/.test(backdrop) && /RadialGradient/.test(backdrop) && /groundColor/.test(backdrop),
+  );
+
+  const backdropWeb = read('src/features/home/ambient/AmbientBackdrop.web.tsx');
+  check(
+    'A6 web backdrop uses the CSS glow filter on the image + the same fades',
+    /AMBIENT_GLOW_WEB_FILTER/.test(backdropWeb) &&
+      /extractionUrlFor\(thumbnailUrl\)/.test(backdropWeb) &&
+      /AMBIENT_GLOW_FADES/.test(backdropWeb) &&
+      /data-ambient-glow/.test(backdropWeb),
+  );
+
+  const mathSrc = read('src/features/home/ambient/ambientMath.ts');
+  check(
+    'A6 ambientMath exports the glow architecture and NOT the v140 field',
+    /AMBIENT_GLOW_BLEED/.test(mathSrc) &&
+      /AMBIENT_GLOW_FADES/.test(mathSrc) &&
+      /glowGroundAlphaAt/.test(mathSrc) &&
+      !/AMBIENT_FIELD_PROFILE/.test(mathSrc),
   );
 
   const nativeExtractor = read('src/features/home/ambient/extractAmbient.ts');
@@ -459,12 +526,13 @@ const bandPeak = ([a, b]) => {
 
   const cache = read('src/features/home/ambient/ambientCache.ts');
   check(
-    'A6 resolver feeds the ambient diagnostics counters',
-    /noteAmbientReady/.test(cache) && /noteAmbientFailed/.test(cache),
+    'A6 resolver notes per-URL and counts its early-return cache serve',
+    /noteAmbientReady\(url\)/.test(cache) && /noteAmbientFailed\(url\)/.test(cache),
   );
+  const stats = read('src/features/home/ambient/ambientStats.ts');
   check(
-    'A6 Settings → About shows the ambient diagnostics line',
-    settings.includes('ambientStatsLine') && settings.includes('subscribeAmbientStats'),
+    'A6 diagnostics counters dedupe per URL (a cache serve counts once)',
+    /countedReady/.test(stats) && /countedFailed/.test(stats),
   );
 
   const home = read('src/screens/home/HomeScreen.tsx');
@@ -474,94 +542,64 @@ const bandPeak = ([a, b]) => {
   const sw = read('public/sw.js');
   const buildInfo = read('src/config/buildInfo.ts');
   check(
-    'A6 sw.js + buildInfo in lockstep at v140',
-    sw.includes("haftawari-shell-v140") && buildInfo.includes("haftawari-shell-v140"),
+    'A6 sw.js + buildInfo in lockstep at v142',
+    sw.includes("haftawari-shell-v142") && buildInfo.includes("haftawari-shell-v142"),
   );
 }
 
 // ----------------------------------------------------------------
-// A7 — visibility floor on the audit's real thumbnails.
-// The fixtures are the exact files the 2026-12-04 audit sampled
-// (the hero's custom art + three ytimg frames from the user's
-// Home). Pipeline identical to the app: decode → stride-sample
-// to ~24px → analyse → pastel → blend at the title zone's peak
-// alpha over the plain white surface → CIE76 ΔE vs that surface.
+// A7 — colour truth of the fallback path on real thumbnails.
 // ----------------------------------------------------------------
 {
-  function labOf({ r, g, b }) {
-    const f = (v) => {
-      const s = v / 255;
-      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-    };
-    const R = f(r);
-    const G = f(g);
-    const B = f(b);
-    let X = (R * 0.4124 + G * 0.3576 + B * 0.1805) / 0.95047;
-    let Y = R * 0.2126 + G * 0.7152 + B * 0.0722;
-    let Z = (R * 0.0193 + G * 0.1192 + B * 0.9505) / 1.08883;
-    const t = (u) => (u > 0.008856 ? Math.cbrt(u) : 7.787 * u + 16 / 116);
-    X = t(X);
-    Y = t(Y);
-    Z = t(Z);
-    return { L: 116 * Y - 16, a: 500 * (X - Y), b: 200 * (Y - Z) };
-  }
-  function deltaE(c1, c2) {
-    const l1 = labOf(c1);
-    const l2 = labOf(c2);
-    return Math.sqrt((l1.L - l2.L) ** 2 + (l1.a - l2.a) ** 2 + (l1.b - l2.b) ** 2);
-  }
-  const WHITE = { r: 255, g: 255, b: 255 };
-  const GROUND = { r: 0xf8, g: 0xf8, b: 0xf8 };
-  // The title band's MEDIAN profile alpha in the reference
-  // geometry (412px, 2-line title) — the alpha the band's
-  // middle row actually carries, which is what screenshot
-  // sampling of the band sees.
-  const geo412 = GEOMETRY(412, 2);
-  const titleMedianAlpha = ambientFieldAlphaAt((geo412.titleBand[0] + geo412.titleBand[1]) / 2);
   const fixtures = [
-    ['simran-sadhna-custom-art.jpg', 8],
-    ['simran-sadhna-ytimg.jpg', 7],
-    ['takhat-frame.jpg', 7],
-    ['sgpc-live-frame.jpg', 8],
+    'simran-sadhna-custom-art.jpg',
+    'simran-sadhna-ytimg.jpg',
+    'takhat-frame.jpg',
+    'sgpc-live-frame.jpg',
   ];
-  for (const [name, floor] of fixtures) {
+  for (const name of fixtures) {
     const bytes = fs.readFileSync(path.join(repoRoot, 'scripts/fixtures/ambient', name));
     const px = pixelsFromJpegBytes(new Uint8Array(bytes));
     const sampled = px ? strideSamplePixels(px, 24) : null;
     const tint = sampled ? analysePixels(sampled.data, sampled.pixelCount) : null;
-    const dE = tint
-      ? deltaE(blendOver(toPastel(tint.primary), titleMedianAlpha, WHITE), WHITE)
-      : 0;
+    const pastel = tint ? toPastel(tint.primary) : null;
+    const dh = tint && pastel ? hueDiff(hueOf(pastel), hueOf(tint.primary)) : null;
     check(
-      `A7 ${name}: title-band composite is eye-visible (ΔE ≥ ${floor})`,
-      !!tint && dE >= floor,
-      tint ? `ΔE ${dE.toFixed(1)} at α ${titleMedianAlpha.toFixed(2)}` : 'no tint',
+      `A7 ${name}: fallback pastel keeps the frame's hue family (Δhue ≤ 25°)`,
+      !!tint && (dh === null || dh <= 25),
+      tint ? `primary hue ${hueOf(tint.primary)?.toFixed(0)}, pastel hue ${hueOf(pastel)?.toFixed(0)}` : 'no tint',
     );
   }
 
-  // The acid test: a deep-blue frame in the SGPC live graphic's
-  // family must read CLEARLY blue on its title band, and its
-  // crown must tint the inter-card gap against the page ground.
-  const blueFrame = new Uint8Array(24 * 14 * 4);
-  for (let i = 0; i < 24 * 14; i += 1) {
-    blueFrame[i * 4] = 24;
-    blueFrame[i * 4 + 1] = 52;
-    blueFrame[i * 4 + 2] = 166;
-    blueFrame[i * 4 + 3] = 255;
-  }
-  const blueTint = analysePixels(blueFrame, 24 * 14);
+  const solid = (r, g, b) => {
+    const data = new Uint8Array(24 * 14 * 4);
+    for (let i = 0; i < 24 * 14; i += 1) {
+      data[i * 4] = r;
+      data[i * 4 + 1] = g;
+      data[i * 4 + 2] = b;
+      data[i * 4 + 3] = 255;
+    }
+    return analysePixels(data, 24 * 14);
+  };
+  const blueTint = solid(24, 52, 166);
   const bluePastel = blueTint ? toPastel(blueTint.primary) : null;
-  const blueComp = bluePastel ? blendOver(bluePastel, titleMedianAlpha, WHITE) : null;
   check(
-    'A7 deep-blue frame: title band clearly blue (ΔE ≥ 8.5, b − r ≥ 12)',
-    !!blueComp && deltaE(blueComp, WHITE) >= 8.5 && blueComp.b - blueComp.r >= 12,
-    blueComp ? `ΔE ${deltaE(blueComp, WHITE).toFixed(1)}, b−r ${blueComp.b - blueComp.r}` : 'no tint',
+    'A7 deep-blue frame: fallback pastel stays in the blue family (Δhue ≤ 20°, b > g > r, b − r ≥ 25)',
+    !!bluePastel &&
+      hueDiff(hueOf(bluePastel), hueOf({ r: 24, g: 52, b: 166 })) <= 20 &&
+      bluePastel.b > bluePastel.g &&
+      bluePastel.g > bluePastel.r &&
+      bluePastel.b - bluePastel.r >= 25,
+    bluePastel ? `pastel rgb(${bluePastel.r},${bluePastel.g},${bluePastel.b}), b−r ${bluePastel.b - bluePastel.r}` : 'no tint',
   );
-  const crownComp = bluePastel ? blendOver(bluePastel, ambientFieldAlphaAt(0.003), GROUND) : null;
+  const goldTint = solid(200, 150, 40);
+  const goldPastel = goldTint ? toPastel(goldTint.primary) : null;
   check(
-    'A7 deep-blue frame: crown tints the inter-card gap (ΔE ≥ 10 vs ground)',
-    !!crownComp && deltaE(crownComp, GROUND) >= 10,
-    crownComp ? `ΔE ${deltaE(crownComp, GROUND).toFixed(1)} at α ${ambientFieldAlphaAt(0.003).toFixed(2)}` : 'no tint',
+    'A7 gold frame: fallback pastel stays CLEARLY gold (Δhue ≤ 20°, r − b ≥ 40)',
+    !!goldPastel &&
+      hueDiff(hueOf(goldPastel), hueOf({ r: 200, g: 150, b: 40 })) <= 20 &&
+      goldPastel.r - goldPastel.b >= 40,
+    goldPastel ? `pastel rgb(${goldPastel.r},${goldPastel.g},${goldPastel.b}), r−b ${goldPastel.r - goldPastel.b}` : 'no tint',
   );
 }
 

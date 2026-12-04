@@ -1,5 +1,5 @@
-import React, { memo, useMemo } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { memo, useCallback, useMemo } from 'react';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Image } from 'expo-image';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { layout, nativeApp, radii, spacing, typography, useTheme, type ThemeColors } from '../../theme';
@@ -13,8 +13,13 @@ import { AdminAvatarRing } from '../common/AdminAvatarRing';
 import { LiveWatchingMetaText } from '../../features/presence/WatchingCount';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { IkOnkarMark } from '../layout/IkOnkarMark';
-import { useAmbientTint } from '../../features/home/ambient/useAmbientTint';
+import { useAmbientEnabled, useAmbientTint } from '../../features/home/ambient/useAmbientTint';
 import { AmbientBackdrop } from '../../features/home/ambient/AmbientBackdrop';
+import {
+  AMBIENT_BODY_SURFACE_ALPHA,
+  AMBIENT_GLOW_BLEED,
+  withAlpha,
+} from '../../features/home/ambient/ambientMath';
 
 interface FeedCardProps {
   data: CardVideoData;
@@ -52,13 +57,14 @@ interface FeedCardProps {
    */
   presenceKeyHint?: string | null;
   /**
-   * Ambient homepage background (SW v135, user spec 3 Dec 2026):
-   * Home passes this on its feed cards. When the Settings toggle
-   * is ON and the theme is light, the card's section carries a
-   * soft pastel tint extracted from THIS card's thumbnail (behind
-   * the thumbnail and the title/channel area; the thumbnail image
-   * itself is never touched). Off / dark mode / any other screen
-   * renders exactly as before. Feed variant only.
+   * Ambient homepage background (SW v135, user spec 3 Dec 2026;
+   * true-glow architecture SW v142): Home passes this on its
+   * feed cards. When the Settings toggle is ON and the theme is
+   * light, the card carries a soft blurred GLOW of its own
+   * thumbnail around the whole card (behind the thumbnail and
+   * the title/channel area; the thumbnail image itself is never
+   * touched). Off / dark mode / any other screen renders exactly
+   * as before. Feed variant only.
    */
   ambient?: boolean;
 }
@@ -89,10 +95,29 @@ export const FeedCard = memo(function FeedCard({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const isLive = data.broadcastState === 'live';
   const isUpNext = variant === 'upNext';
-  // Ambient tint (SW v135): the hook carries the whole gate
-  // (Settings toggle + light theme); with it off this is null and
-  // the card below renders byte-identically to SW v134.
+  // Ambient (SW v135; glow SW v142): the gate is the Settings
+  // toggle + light theme. The extracted tint is now only the
+  // glow's fallback colour; the glow itself renders on the gate
+  // (its source is the thumbnail image). With the gate off the
+  // card below renders byte-identically to SW v134.
   const ambientTint = useAmbientTint(ambient && !isUpNext ? data.thumbnailUrl : null);
+  const ambientEnabled = useAmbientEnabled();
+  // The card's own measured width decides the glow's side
+  // bleed: a full-bleed phone card (card width == window width)
+  // bleeds only vertically — side bleed there would paint past
+  // the screen edge — while a grid card (desktop/TV columns,
+  // the centred wide session card) also bleeds into its side
+  // gutters. Measured on the card itself, so every list context
+  // (feed, sessions grid, search) gets the right geometry.
+  const { width: windowWidth } = useWindowDimensions();
+  const [cardWidth, setCardWidth] = React.useState(0);
+  const onCardLayout = useCallback((e: LayoutChangeEvent) => {
+    const w = e.nativeEvent.layout.width;
+    if (w > 0) setCardWidth((prev) => (Math.abs(prev - w) < 1 ? prev : w));
+  }, []);
+  const glowLive = ambientEnabled && ambient && !isUpNext && !!data.thumbnailUrl;
+  const glowSideBleed =
+    glowLive && cardWidth > 0 && cardWidth < windowWidth - 1 ? AMBIENT_GLOW_BLEED.side : 0;
   // TV fix (SW v104): measured explicit heights for the thumbnail
   // boxes — aspectRatio alone is ignored by old TV Chromium, which
   // collapsed every card thumbnail on the TV Home feed.
@@ -271,16 +296,37 @@ export const FeedCard = memo(function FeedCard({
     <>
     <Pressable
       onPress={onPress}
+      onLayout={onCardLayout}
       style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
       accessibilityRole="button"
     >
-      {ambientTint ? (
-        <View pointerEvents="none" style={styles.ambientBleed}>
-          <AmbientBackdrop tint={ambientTint} />
+      {glowLive ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.ambientGlowBox,
+            {
+              top: -AMBIENT_GLOW_BLEED.top,
+              bottom: -AMBIENT_GLOW_BLEED.bottom,
+              left: -glowSideBleed,
+              right: -glowSideBleed,
+            },
+          ]}
+        >
+          <AmbientBackdrop
+            tint={ambientTint}
+            thumbnailUrl={data.thumbnailUrl as string}
+            groundColor={colors.pageGround}
+            sideBleed={glowSideBleed}
+            thumbHeight={
+              thumbAspect.height ??
+              (cardWidth > 0 ? cardWidth / layout.thumbnailAspectRatio : 0)
+            }
+          />
         </View>
       ) : null}
       {thumbnail}
-      <View style={[styles.body, ambientTint ? styles.bodyAmbient : null]}>
+      <View style={[styles.body, glowLive ? styles.bodyAmbient : null]}>
         <Text style={styles.title} numberOfLines={2} ellipsizeMode="tail">
           {data.title}
         </Text>
@@ -460,29 +506,24 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: spacing.md,
     paddingBottom: spacing.md,
   },
-  // Ambient (SW v135; field architecture SW v140): the tint
-  // layer bleeds a little past the card box vertically — 6px
-  // above the thumbnail (the card's crown in the gap) and 22px
-  // below, through the 16px page-ground gap — so the card's
-  // colour field owns its whole section and neighbouring fields
-  // hand over softly instead of ending at a hard edge. No
-  // horizontal bleed: the phone card is already full-bleed, and
-  // side bleed would risk horizontal overflow of the web scroll
-  // container. Purely visual: the layer is absolutely
-  // positioned and never affects layout.
-  ambientBleed: {
+  // Ambient glow box (SW v142): wraps the card with the
+  // AMBIENT_GLOW_BLEED margins (offsets applied inline — the
+  // side bleed is geometry-dependent). The glow layer inside
+  // (AmbientBackdrop) is clipped to this box and shaped by
+  // page-ground fades, so the aura owns the crown strip, the
+  // inter-card gap and (on grids) the side gutters without a
+  // visible edge anywhere. Purely visual: absolutely
+  // positioned, never affects layout.
+  ambientGlowBox: {
     position: 'absolute',
-    top: -6,
-    left: 0,
-    right: 0,
-    bottom: -22,
   },
-  // With a tint live, the body's opaque surface gives way so
-  // the field is what sits behind the title/channel text (the
-  // pastel mapping + the field profile's zoned alphas keep that
-  // text's contrast — see ambientMath and
-  // scripts/verify-v135-flows.mjs).
-  bodyAmbient: { backgroundColor: 'transparent' },
+  // With the glow live, the body keeps the theme surface at
+  // AMBIENT_BODY_SURFACE_ALPHA over the glow: the text zone
+  // reads almost plain (the contrast law in ambientMath holds
+  // title ≥ 7:1 / meta ≥ 4.5:1 even over a black glow pixel)
+  // while a whisper of the card's own colours ties the body
+  // to the aura around it.
+  bodyAmbient: { backgroundColor: withAlpha(colors.surface, AMBIENT_BODY_SURFACE_ALPHA) },
   // QA issue 52: reference card titles are ~15-16px, two lines max.
   // Phase 9 W2: values come from the typography.cardTitle token.
   title: { ...typography.cardTitle, color: colors.text },

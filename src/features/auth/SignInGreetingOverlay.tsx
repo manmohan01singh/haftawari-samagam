@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { layout } from '../../theme';
 import { useAuth } from './AuthContext';
 import { useGreetingStore } from './greetingStore';
 import { GreetingPlayer } from './GreetingPlayer';
@@ -30,6 +32,16 @@ import { GreetingPlayer } from './GreetingPlayer';
  *    sign-in, no toggle requested).
  *  - Standalone: it does not touch PlaybackHost, the mini
  *    player, presence, ambient or playlists.
+ *  - Bottom edge (SW v142, the user's device verdict on
+ *    v141): the video region ENDS exactly at the TOP of the
+ *    bottom navigation bar — the root's bottom inset is the
+ *    bar's own height (layout.bottomNavHeight, labels
+ *    included, plus the same floored safe-area inset
+ *    BottomNav applies), so the sevadar never runs down over
+ *    the nav and the bar stays fully visible below the
+ *    video's bottom line. Width stays full-bleed; the player
+ *    contains the 720×1280 clip inside the reduced height
+ *    with its proportions untouched.
  */
 const FADE_MS = 260;
 const SAFETY_TIMEOUT_MS = 16000;
@@ -37,6 +49,11 @@ const SAFETY_TIMEOUT_MS = 16000;
 export function SignInGreetingOverlay() {
   const seq = useGreetingStore((s) => s.seq);
   const { user } = useAuth();
+  const insets = useSafeAreaInsets();
+  // The exact height BottomNav occupies: its content height
+  // plus the same floored bottom inset the bar applies to
+  // itself (BottomNav.tsx: Math.max(insets.bottom, 12)).
+  const navReserve = layout.bottomNavHeight + Math.max(insets.bottom, 12);
   const [opacity] = useState(() => new Animated.Value(0));
   // The sequence currently on screen (0 = nothing showing) and
   // the last sequence fully handled. Visibility is DERIVED at
@@ -97,7 +114,7 @@ export function SignInGreetingOverlay() {
 
   return (
     <Animated.View
-      style={[styles.root, { opacity }]}
+      style={[styles.root, { opacity, bottom: navReserve }]}
       testID="signin-greeting-overlay"
       accessibilityLabel="Sign-in greeting"
     >
@@ -121,7 +138,8 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    bottom: 0,
+    // `bottom` is set inline to the bottom-nav reserve (SW
+    // v142) — see navReserve in the component.
     zIndex: 9999,
     elevation: 9999,
     backgroundColor: 'transparent',

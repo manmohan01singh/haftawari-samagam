@@ -111,7 +111,13 @@ function releaseSlot(): void {
  */
 export function resolveAmbient(url: string): Promise<AmbientTint | null> {
   const known = memory.get(url);
-  if (known !== undefined) return Promise.resolve(known);
+  if (known !== undefined) {
+    // A memory serve counts for the diagnostics line too (SW
+    // v142 — cache hits were invisible to the v139 counters).
+    if (known) noteAmbientReady(url);
+    else noteAmbientFailed(url);
+    return Promise.resolve(known);
+  }
   const existing = inFlight.get(url);
   if (existing) return existing;
   const promise = (async () => {
@@ -120,7 +126,8 @@ export function resolveAmbient(url: string): Promise<AmbientTint | null> {
     if (afterLoad !== undefined) {
       // A persisted tint counts as ready for the diagnostics
       // line (ambientStats) — it is a tint this run can paint.
-      if (afterLoad) noteAmbientReady();
+      if (afterLoad) noteAmbientReady(url);
+      else noteAmbientFailed(url);
       return afterLoad;
     }
     await acquireSlot();
@@ -129,14 +136,14 @@ export function resolveAmbient(url: string): Promise<AmbientTint | null> {
       memory.set(url, tint);
       if (tint) {
         persistTint(url, tint);
-        noteAmbientReady();
+        noteAmbientReady(url);
       } else {
-        noteAmbientFailed();
+        noteAmbientFailed(url);
       }
       return tint;
     } catch {
       memory.set(url, null);
-      noteAmbientFailed();
+      noteAmbientFailed(url);
       return null;
     } finally {
       releaseSlot();
