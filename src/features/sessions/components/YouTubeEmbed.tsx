@@ -123,6 +123,14 @@ interface YouTubeEmbedProps {
    * layout directly).
    */
   frameSize?: { w: number; h: number } | null;
+  /** The poster OUR surfaces show for this video (SW v153): the
+   *  session video's own thumbnail (custom art) when one exists.
+   *  The facade and the until-playing cover paint THIS, never
+   *  the raw YouTube hqdefault — the raw art is the recording's
+   *  original YouTube thumbnail and carries its old date; a play
+   *  must open on the video's own poster only. Null/absent keeps
+   *  the hqdefault fallback. */
+  posterUrl?: string | null;
 }
 
 /**
@@ -149,7 +157,7 @@ interface YouTubeEmbedProps {
 export const YouTubeEmbed = memo(
   forwardRef<YouTubeEmbedHandle, YouTubeEmbedProps>(
   function YouTubeEmbed(
-    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange, onVolumeState, onQualityState, title, onEmbedError, frameSize },
+    { youtubeVideoId, startSeconds, autoplay = false, onTimeUpdate, onReady, hideControls = false, onPlayingChange, onVolumeState, onQualityState, title, onEmbedError, frameSize, posterUrl },
     ref,
   ) {
     const { colors } = useTheme();
@@ -191,6 +199,27 @@ export const YouTubeEmbed = memo(
     // Bumped on every (re)try: keying the WebView with it mounts a
     // genuinely fresh player instead of re-pointing the dead one.
     const [playerEpoch, setPlayerEpoch] = useState(0);
+    // SW v153 (stale-poster fix): the until-playing cover — twin
+    // of the web embed's. The facade machine settles at 'ready',
+    // after which the embed's own cued poster (the RAW YouTube
+    // thumbnail, old date and all) was exposed for the whole
+    // boot/buffering window — on native that window is the long
+    // one (the WebView's page boots well after 'ready'). On an
+    // autoplay mount a separate cover — the video's OWN poster —
+    // stays over the embed until it reports PLAYING; it drops
+    // when the machine reaches 'failed' (the honest card must
+    // show) or at a 12 s watchdog (blocked autoplay falls back
+    // to the embed's own cued state, as before v153). Signals
+    // are keyed by playerEpoch so a retry re-arms the cover.
+    // Pointer-events-none throughout: the embed's own play tap
+    // stays reachable under the cover.
+    const [playedEpoch, setPlayedEpoch] = useState(-1);
+    const [coverExpiredEpoch, setCoverExpiredEpoch] = useState(-1);
+    useEffect(() => {
+      if (!initialAutoplay || playedEpoch === playerEpoch) return;
+      const t = setTimeout(() => setCoverExpiredEpoch(playerEpoch), 12000);
+      return () => clearTimeout(t);
+    }, [playerEpoch, playedEpoch, initialAutoplay]);
     const applyFacade = useCallback((next: EmbedFacadeState) => {
       facadeRef.current = next;
       setFacade(next);
@@ -317,6 +346,10 @@ export const YouTubeEmbed = memo(
         const seconds = Number.parseFloat(msg.slice(5));
         if (Number.isFinite(seconds)) onTimeUpdate?.(seconds);
       } else if (msg.startsWith('state:')) {
+        if (msg.slice(6) === '1') {
+          // SW v153: the until-playing cover's lift signal.
+          setPlayedEpoch(playerEpoch);
+        }
         onPlayingChange?.(msg.slice(6) === '1');
       } else if (msg.startsWith('volume:')) {
         // 'volume:<0-100>:<muted 0|1>' — the player's own read-back.
@@ -369,7 +402,26 @@ export const YouTubeEmbed = memo(
         {facadeLoading ? (
           <View style={styles.facade} pointerEvents="none">
             <Image
-              source={{ uri: `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg` }}
+              source={{ uri: posterUrl ?? `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg` }}
+              style={styles.poster}
+              contentFit="cover"
+              cachePolicy="memory-disk"
+            />
+            <View style={styles.spinnerWrap}>
+              <ActivityIndicator color="#FFFFFF" />
+            </View>
+          </View>
+        ) : null}
+        {initialAutoplay &&
+        playedEpoch !== playerEpoch &&
+        coverExpiredEpoch !== playerEpoch &&
+        facade.kind !== 'failed' ? (
+          // SW v153: the until-playing cover (see the state note
+          // above) — the video's OWN poster over the embed's
+          // ready-to-first-frame window.
+          <View style={styles.facade} pointerEvents="none">
+            <Image
+              source={{ uri: posterUrl ?? `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg` }}
               style={styles.poster}
               contentFit="cover"
               cachePolicy="memory-disk"

@@ -61,6 +61,15 @@ interface YouTubePlayerProps {
    *  not be declared "stuck" before it was ever visible (fault
    *  53's big red Play over a healthy paused Short). */
   facadeDeadlineMs?: number;
+  /** The poster OUR surfaces show for this video (SW v153): a
+   *  library/session video's own thumbnail (custom art) when one
+   *  exists. The facade paints THIS, never the raw YouTube
+   *  hqdefault, whenever the caller provides it — the raw art is
+   *  the recording's original YouTube thumbnail and carries its
+   *  old date; a play must open on the video's own poster only.
+   *  Null/absent keeps the hqdefault fallback (plain YouTube
+   *  videos and Shorts, where that IS the video's own poster). */
+  posterUrl?: string | null;
   /** SW v134: accepted for prop parity with the native
    *  player (its fullscreen mount's explicit frame box).
    *  Ignored here — on web the embed is a DOM element in
@@ -99,15 +108,24 @@ const Iframe = 'iframe' as unknown as React.ElementType;
  * embed, same controls, same ads.
  *
  * Loading facade (QA issues 5/6): until the iframe reports its first
- * load, the black player area shows the video's REAL YouTube
- * thumbnail (hqdefault, derived from the id — the same URL the cards
- * use) with a spinner, instead of a bare black rectangle for several
- * seconds. The facade is pointer-events-none and is removed the
- * moment the embed loads; it never covers the player, its controls
- * or its ads once playback is possible.
+ * load, the black player area shows the video's own poster with a
+ * spinner, instead of a bare black rectangle for several seconds.
+ * The facade is pointer-events-none; it never covers the player,
+ * its controls or its ads once playback is possible.
+ *
+ * SW v153 (stale-poster fix): the poster is the caller's own
+ * thumbnail for the video (posterUrl) when one exists — the raw
+ * YouTube hqdefault is only the fallback. And on an autoplay
+ * mount the facade now stays until the embed reports PLAYING,
+ * not merely loaded: lifting it at load exposed the embed's own
+ * cued poster (the raw YouTube thumbnail, old date and all) for
+ * the whole buffering window — the "previous/old thumbnail first"
+ * flash the user reported. The deadline escape is unchanged in
+ * spirit: a mount that has not played by the deadline offers the
+ * recovery Play button over the same own-poster facade.
  */
 export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>(
-  function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, onTimeUpdate, fill, loop, autoplay, muted, facadeDeadlineMs }, ref) {
+  function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, onTimeUpdate, fill, loop, autoplay, muted, facadeDeadlineMs, posterUrl }, ref) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
     // TV fix (SW v104): measured explicit height for the 16:9 wrap —
@@ -118,8 +136,20 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     // every signal resets by construction — no reset effect needed.
     const [mountNonce, setMountNonce] = useState(0);
     const loadKey = `${youtubeVideoId}:${mountNonce}`;
+    const loadKeyRef = useRef(loadKey);
+    loadKeyRef.current = loadKey;
+    // The mount-captured autoplay flag (declared below with the
+    // other mount captures), mirrored into a ref at that point so
+    // the deadline effect above the captures can read it.
+    const initialAutoplayRef = useRef(false);
     const [loadedKey, setLoadedKey] = useState<string | null>(null);
     const loaded = loadedKey === loadKey;
+    // SW v153: the embed has reported PLAYING for this load (the
+    // same keyed-signal pattern as loaded/stuck): an autoplay
+    // mount's facade stays up until this lands, so the embed's
+    // own cued poster is never the first thing a play shows.
+    const [playedKey, setPlayedKey] = useState<string | null>(null);
+    const played = playedKey === loadKey;
     // Facade deadline (blueprint round 2, A4): if the embed has not
     // reported ready/playing within a few seconds, the facade stops
     // being an infinite spinner and becomes a real Play button; one
@@ -183,11 +213,19 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       queueRef.current = [];
     }, [loadKey]);
 
-    // The deadline: after (re)mount, if the embed has neither
-    // reported ready nor started playing, surface the Play button.
+    // The deadline: after (re)mount, if the embed has not started
+    // playing, surface the Play button. SW v153: an autoplay mount
+    // that reported ready but never played (autoplay blocked
+    // outside the gesture chain) now reaches the same recovery —
+    // before, its facade lifted at load and the viewer was left
+    // on the embed's own raw poster with no app-side way out.
+    // A non-autoplay mount that is ready stays exempt: cued and
+    // paused is its intended state.
     useEffect(() => {
       const t = setTimeout(() => {
-        if (!readyRef.current && !playingRef.current) setStuckKey(loadKey);
+        if (!playingRef.current && (!readyRef.current || initialAutoplayRef.current)) {
+          setStuckKey(loadKey);
+        }
       }, facadeDeadlineMs ?? 4000);
       return () => clearTimeout(t);
     }, [loadKey, facadeDeadlineMs]);
@@ -224,6 +262,9 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
             if (parsed.info.playerState === 1) {
               playingRef.current = true;
               setStuckKey(null);
+              // SW v153: the facade's lift signal on autoplay
+              // mounts (see the playedKey state above).
+              setPlayedKey(loadKeyRef.current);
             }
             callbacks.current.onPlayingChange?.(parsed.info.playerState === 1);
           }
@@ -255,6 +296,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     // must never reload a live player; it applies to the NEXT
     // player that mounts.
     const [initialAutoplay] = useState(() => autoplay);
+    initialAutoplayRef.current = initialAutoplay === true;
     const embedUrl =
       `https://www.youtube.com/embed/${encodeURIComponent(youtubeVideoId)}` +
       `?rel=0&playsinline=1&enablejsapi=1` +
@@ -262,7 +304,13 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       (initialAutoplay ? '&autoplay=1' : '') +
       (initialMuted ? '&mute=1' : '');
 
-    const showFacade = !loaded || stuck;
+    // SW v153: an autoplay mount keeps its facade (the video's
+    // OWN poster) until the embed reports playing — the window
+    // between load and first frame belongs to the facade, never
+    // to the embed's own raw poster. Non-autoplay mounts keep
+    // the standing rule (facade lifts at load; the cued embed is
+    // the intended state).
+    const showFacade = !loaded || stuck || (initialAutoplay === true && !played);
     return (
       <View style={[fill ? styles.wrapFill : styles.wrap, !fill && aspect.heightStyle]} onLayout={aspect.onLayout}>
         <Iframe
@@ -284,7 +332,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
         {showFacade ? (
           <View style={styles.facade} pointerEvents="none">
             <Image
-              source={{ uri: `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg` }}
+              source={{ uri: posterUrl ?? `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg` }}
               style={styles.poster}
               contentFit="cover"
               cachePolicy="memory-disk"

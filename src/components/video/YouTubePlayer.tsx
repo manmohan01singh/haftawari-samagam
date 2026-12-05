@@ -144,6 +144,15 @@ interface YouTubePlayerProps {
   /** Accepted for prop parity with the web player; the native
    *  WebView facade has no stuck deadline to tune. */
   facadeDeadlineMs?: number;
+  /** The poster OUR surfaces show for this video (SW v153): a
+   *  library/session video's own thumbnail (custom art) when one
+   *  exists. The facade paints THIS, never the raw YouTube
+   *  hqdefault, whenever the caller provides it — the raw art is
+   *  the recording's original YouTube thumbnail and carries its
+   *  old date; a play must open on the video's own poster only.
+   *  Null/absent keeps the hqdefault fallback (plain YouTube
+   *  videos and Shorts, where that IS the video's own poster). */
+  posterUrl?: string | null;
   /**
    * Explicit frame size (SW v134): while the host's native
    * fullscreen mount is active it passes the fullscreen fit
@@ -190,16 +199,39 @@ interface YouTubePlayerProps {
  * outside PiP still pauses per YouTube policy.
  */
 export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>(
-  function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, onTimeUpdate, fill, loop, autoplay, muted, frameSize }, ref) {
+  function YouTubePlayer({ youtubeVideoId, onReady, onPlayingChange, onTimeUpdate, fill, loop, autoplay, muted, frameSize, posterUrl }, ref) {
     const { colors } = useTheme();
     const styles = useMemo(() => createStyles(colors), [colors]);
     // TV fix (SW v104): measured explicit height for the 16:9 wrap —
     // aspectRatio alone is ignored by old TV Chromium.
     const aspect = useAspectHeight();
-    // Same loading facade as the web player (QA issues 5/6): the real
-    // thumbnail + spinner until the WebView finishes its first load,
-    // removed immediately afterwards — never over the playing embed.
+    // Same loading facade as the web player (QA issues 5/6): the
+    // video's own poster + spinner until the WebView finishes its
+    // first load — never over the playing embed.
     const [loaded, setLoaded] = useState(false);
+    // SW v153 (stale-poster fix): on an autoplay mount the facade
+    // stays until the embed reports PLAYING, not merely until the
+    // wrapper page's load ends — onLoadEnd fires for the local
+    // wrapper document almost immediately, and lifting there
+    // exposed the embed's own cued poster (the raw YouTube
+    // thumbnail, old date and all) for the whole boot/buffering
+    // window. Keyed by video id like the web player's signals, so
+    // an id change on a live instance re-arms the cover instead
+    // of inheriting the previous video's played state. A 12 s
+    // watchdog per id bounds the cover: if playback never starts
+    // (a blocked autoplay), the facade lifts to the embed's own
+    // cued state, exactly the pre-v153 behaviour — the cover is
+    // pointer-events-none throughout, so the embed's own play
+    // tap is reachable even while it is up.
+    const [playedFor, setPlayedFor] = useState<string | null>(null);
+    const played = playedFor === youtubeVideoId;
+    const [coverExpiredFor, setCoverExpiredFor] = useState<string | null>(null);
+    const coverExpired = coverExpiredFor === youtubeVideoId;
+    useEffect(() => {
+      if (played) return;
+      const t = setTimeout(() => setCoverExpiredFor(youtubeVideoId), 12000);
+      return () => clearTimeout(t);
+    }, [youtubeVideoId, played]);
     // Structural handle (same pattern as the session embed): the
     // react-native-webview class type does not survive this
     // project's React 19 JSX typing, but the one method we need is
@@ -305,6 +337,11 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           callbacks.current.onTimeUpdate?.(parsed.info.currentTime);
         }
         if (typeof parsed.info.playerState === 'number') {
+          if (parsed.info.playerState === 1) {
+            // SW v153: the facade's lift signal on autoplay
+            // mounts (see the playedFor state above).
+            setPlayedFor(youtubeVideoId);
+          }
           callbacks.current.onPlayingChange?.(parsed.info.playerState === 1);
         }
       }
@@ -390,10 +427,10 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           domStorageEnabled
           originWhitelist={['https://www.youtube.com', 'https://www.youtube-nocookie.com']}
         />
-        {!loaded ? (
+        {!loaded || (initialAutoplay && !played && !coverExpired) ? (
           <View style={styles.facade} pointerEvents="none">
             <Image
-              source={{ uri: `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg` }}
+              source={{ uri: posterUrl ?? `https://i.ytimg.com/vi/${encodeURIComponent(youtubeVideoId)}/hqdefault.jpg` }}
               style={styles.poster}
               contentFit="cover"
               cachePolicy="memory-disk"

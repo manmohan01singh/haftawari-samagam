@@ -1768,6 +1768,7 @@ export function WatchScreen({ route, navigation }: Props) {
             <YouTubePlayer
               ref={rescueRef}
               youtubeVideoId={resolved.youtubeVideoId}
+              posterUrl={resolved.thumbnailUrl}
               autoplay={autoplayEnabled}
               facadeDeadlineMs={FACADE_DEADLINE_MS}
               onPlayingChange={(p) => {
@@ -1873,6 +1874,7 @@ export function WatchScreen({ route, navigation }: Props) {
             <YouTubePlayer
               ref={sessionYtRef}
               youtubeVideoId={resolved.youtubeVideoId}
+              posterUrl={resolved.thumbnailUrl}
               autoplay={autoplayEnabled}
               facadeDeadlineMs={FACADE_DEADLINE_MS}
               onReady={() => {

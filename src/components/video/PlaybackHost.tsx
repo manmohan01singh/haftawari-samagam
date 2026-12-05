@@ -5079,6 +5079,7 @@ export function PlaybackHost({
               key={`${item.key}:${item.playerEpoch ?? 0}:${sessionHideControls ? 'c0' : 'c1'}${presentation === 'fs' ? ':fs' : ''}`}
               ref={sessionEmbedRef}
               youtubeVideoId={item.youtubeVideoId}
+              posterUrl={item.thumbnailUrl}
               title={item.title}
               startSeconds={item.startSeconds ?? 0}
               frameSize={presentation === 'fs' ? { w: fsFitW, h: fsFitH } : null}
@@ -5212,6 +5213,7 @@ export function PlaybackHost({
               key={presentation === 'fs' ? `${item.key}:fs` : item.key}
               ref={ytRef}
               youtubeVideoId={item.youtubeVideoId}
+              posterUrl={item.thumbnailUrl}
               frameSize={presentation === 'fs' ? { w: fsFitW, h: fsFitH } : null}
               // SW v108: the audited facade deadline — the
               // Watch rescue player has always passed the same
