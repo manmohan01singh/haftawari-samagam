@@ -20,7 +20,10 @@
  *  - The thumbnails for the rows a list actually returned are
  *    fetched separately — ONE query of `id, thumbnail_url` for
  *    just those ids — and held in this module-level cache for
- *    the life of the app session. Repeat list fetches (realtime
+ *    the life of the app session. (SW v151: "ONE query" is now
+ *    enforced under concurrency too — per-id in-flight promises
+ *    collapse the mount-time thundering herd the 2026-12-05
+ *    egress audit measured at 216 fetches of 27 ids per load.) Repeat list fetches (realtime
  *    refreshes, focus returns, screen revisits) are served from
  *    the cache and cost ZERO thumbnail bytes. A newly created
  *    video's thumbnail is fetched once, the first time a list
@@ -120,15 +123,59 @@ async function queryThumbnails(ids: string[]): Promise<void> {
   }
 }
 
+/**
+ * SW v151 (egress fix 1): in-flight collapse. The 2026-12-05
+ * egress audit measured ONE cold load fetching the DB's
+ * ~1.07 MB of base64 thumbnails 216 times (every id up to 9×,
+ * ~3.8 MB of the ~4 MB wire) — every list that mounts in the
+ * same tick computed the same "missing" set and fired its own
+ * full query before any of them resolved, because nothing
+ * shared the in-flight work. Now each id carries ONE in-flight
+ * promise: concurrent callers (foreground or revalidation)
+ * attach to the batch already running for their ids, and only
+ * the ids nobody is fetching start a new batch. After the batch
+ * lands, the cache above serves everything — the audit's
+ * expected shape is one narrow query per cold load.
+ */
+const thumbnailInflight = new Map<string, Promise<void>>();
+
+async function queryThumbnailsShared(ids: string[]): Promise<void> {
+  const waits: Promise<void>[] = [];
+  const fresh: string[] = [];
+  for (const id of ids) {
+    const existing = thumbnailInflight.get(id);
+    if (existing) waits.push(existing);
+    else fresh.push(id);
+  }
+  if (fresh.length > 0) {
+    const batch = (async () => {
+      try {
+        await queryThumbnails(fresh);
+      } catch {
+        // Soft-fail by contract (module header): the ids stay
+        // uncached and a later call retries.
+      } finally {
+        for (const id of fresh) thumbnailInflight.delete(id);
+      }
+    })();
+    for (const id of fresh) thumbnailInflight.set(id, batch);
+    waits.push(batch);
+  }
+  await Promise.all(waits);
+}
+
 /** SW v136: background re-read for entries past the revalidate
- *  window — deduped per id, never awaited by a list render. */
+ *  window — deduped per id, never awaited by a list render.
+ *  SW v151: routed through the same in-flight collapse as the
+ *  foreground path, so a revalidation wave and a list mount
+ *  asking for the same stale id share one query. */
 function revalidateThumbnails(stale: string[]): void {
   const due = stale.filter((id) => !thumbnailRevalidating.has(id));
   if (due.length === 0) return;
   for (const id of due) thumbnailRevalidating.add(id);
   void (async () => {
     try {
-      await queryThumbnails(due);
+      await queryThumbnailsShared(due);
     } catch {
       // Soft-fail by contract: the stale values stand and the
       // next list past the window retries.
@@ -155,12 +202,10 @@ export async function fetchVideoThumbnails(
     if (stale.length > 0) revalidateThumbnails(stale);
   }
   if (missing.length > 0 && isSupabaseConfigured) {
-    try {
-      await queryThumbnails(missing);
-    } catch {
-      // Soft-fail by contract (module header): leave the ids
-      // uncached so the next list call retries.
-    }
+    // SW v151: the in-flight collapse (see queryThumbnailsShared)
+    // never rejects — its batches soft-fail internally, leaving
+    // the ids uncached so the next list call retries.
+    await queryThumbnailsShared(missing);
   }
   const out = new Map<string, string | null>();
   for (const id of wanted) {

@@ -22,6 +22,10 @@
  *   B1  catalogueDb: 5 concurrent fetchCatalogueMetasByIds for the
  *       same id set = ONE catalogue_videos query; a repeat inside
  *       the 60 s memo = still one; a different set = a second.
+ *       (SW v151 SUPERSESSION, egress fix 2: the memo is PER ID —
+ *       a different set of already-answered ids = NO new query;
+ *       a set containing one NEW id = exactly one more query,
+ *       for that id. The B1 tail asserts the v151 shape.)
  *   B2  catalogueDb: 4 concurrent fetchCatalogueUploadsPage for
  *       the same page = ONE query.
  *   B3  catalogueDb: 3 concurrent fetchCatalogueLiveEntries = ONE
@@ -273,7 +277,11 @@ function fakeFetch(url) {
   await catalogueDb.fetchCatalogueMetasByIds(['VIDAAAAAAAA', 'VIDBBBBBBBB']);
   check('B1 a repeat inside the memo window = no new query', catQueryCounts.catalogue_videos === 2);
   await catalogueDb.fetchCatalogueMetasByIds(['VIDAAAAAAAA']);
-  check('B1 a different id set = one more query', catQueryCounts.catalogue_videos === 3);
+  check('B1 a different set of answered ids = NO new query (SW v151 per-id memo)',
+    catQueryCounts.catalogue_videos === 2, `queries=${catQueryCounts.catalogue_videos}`);
+  await catalogueDb.fetchCatalogueMetasByIds(['VIDAAAAAAAA', 'VIDCCCCCCCC']);
+  check('B1 a set with one NEW id = one more query (for that id only)',
+    catQueryCounts.catalogue_videos === 3, `queries=${catQueryCounts.catalogue_videos}`);
 
   const beforeUploads = catQueryCounts.catalogue_videos;
   await Promise.all([

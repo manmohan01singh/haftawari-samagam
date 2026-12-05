@@ -92,9 +92,15 @@ const VIDEO_COLUMNS =
  * fat column (~2 KB/row) and no list surface displays it.
  * Entries built from these legs carry `description: ''`; the
  * metadata funnel's merge rule (lib/youtube.ts) never lets an
- * empty description erase a known one, and the ONE leg that
- * feeds detail surfaces — fetchCatalogueMetasByIds (Watch /
- * metadata funnel) — keeps the full VIDEO_COLUMNS above.
+ * empty description erase a known one.
+ *
+ * SW v151 (egress fix 2): fetchCatalogueMetasByIds now defaults
+ * to this list select too — the funnel's batch leg was the last
+ * full-columns reader and the 2026-12-05 audit measured 3.82 MB
+ * of metas per cold load, ~2/3 of it descriptions no list
+ * renders. The ONE detail consumer, Watch's single-video path,
+ * passes `columns: 'full'` for its single id and keeps the full
+ * VIDEO_COLUMNS (and its description) exactly as before.
  */
 const VIDEO_LIST_COLUMNS =
   'youtube_video_id,channel_id,title,thumbnail_url,published_at,' +
@@ -339,54 +345,176 @@ async function entriesFromRows(rows: CatalogueVideoRow[]): Promise<CatalogueMeta
  * caller then runs the API path for every id. A returned Map is
  * the DB's answer: ids present are served from it (subject to
  * isCatalogueEntryUsable), ids absent go to the API as today.
+ * Callers must not mutate the returned Map's entries.
+ *
+ * SW v138 memoised the answer per id SET for 60 s. SW v151
+ * (egress fix 2) replaces that with a PER-ID memo, same 60 s
+ * window: the 2026-12-05 audit measured 100 requests fetching
+ * 607 distinct ids 2,250 times (up to 6× each) in one cold
+ * load, because different surfaces ask for different OVERLAPPING
+ * sets and a per-set memo almost never hits across surfaces. An
+ * id answered once in the window — present OR known-absent —
+ * is now never re-fetched, whatever set asks for it next, and
+ * overlapping concurrent sets collapse onto per-id in-flight
+ * promises, so the wire sees each id at most once per window.
+ * 60 s stays far inside every freshness rule the entries feed
+ * (recorded data is usable for 6 h; a 'live' claim for 30 min;
+ * the funnel re-checks isCatalogueEntryUsable per entry on
+ * every serve, and its own live TTL is 25 s), so a memoised
+ * answer can never outlive the rules that consume it.
  */
-/**
- * SW v138: the by-ids answer is memoised for 60 s per id SET.
- * This leg selects the FULL columns (descriptions included,
- * ~2 KB/row) and the metadata funnel asks for the same batches
- * again and again while surfaces mount (51 calls in one measured
- * Home load). 60 s is far inside every freshness rule the
- * entries feed (recorded data is usable for 6 h; a 'live' claim
- * for 30 min; the funnel re-checks isCatalogueEntryUsable per
- * entry on every serve, and its own live TTL is 25 s), so a
- * memoised answer can never outlive the rules that consume it.
- * Callers must not mutate the returned Map.
- */
-const metasMemo = new Map<
-  string,
-  { at: number; value: Map<string, CatalogueMetaEntry> }
->();
+export interface FetchMetasOptions {
+  /** 'full' selects VIDEO_COLUMNS (description included) — the
+   *  single-video Watch path pays it for its ONE id. 'list'
+   *  (the default) selects VIDEO_LIST_COLUMNS: no list surface
+   *  renders a description and the column is ~2 KB/row. A
+   *  'full' request is served only by a full-fetched memo /
+   *  in-flight entry; a 'list' request is served by either. */
+  columns?: 'full' | 'list';
+}
+
+interface MetasMemoEntry {
+  at: number;
+  full: boolean;
+  /** The entry, or null for the known-absent answer (the
+   *  mirror holds no servable row for this id). */
+  entry: CatalogueMetaEntry | null;
+}
+
+const metasByIdMemo = new Map<string, MetasMemoEntry>();
 const METAS_MEMO_MS = 60 * 1000;
-const METAS_MEMO_MAX = 40;
+const METAS_MEMO_MAX = 2000;
+
+type MetasIdResult = { ok: true; entry: CatalogueMetaEntry | null } | { ok: false };
+interface MetasInflight {
+  full: boolean;
+  promise: Promise<MetasIdResult>;
+}
+const metasInflight = new Map<string, MetasInflight>();
+
+/**
+ * One batched mirror query for the given ids, registered in
+ * metasInflight BEFORE it starts so concurrent callers attach
+ * per id instead of duplicating the fetch. Resolves every id's
+ * promise exactly once: { ok: true, entry } (entry null = the
+ * mirror's known-absent answer, also memoised) or { ok: false }
+ * when the mirror could not answer at all (not ready / query
+ * failed — nothing is memoised, so a later call retries).
+ */
+function startMetasBatch(ids: string[], full: boolean): void {
+  const deferreds = new Map<
+    string,
+    { promise: Promise<MetasIdResult>; resolve: (r: MetasIdResult) => void }
+  >();
+  for (const id of ids) {
+    let resolve!: (r: MetasIdResult) => void;
+    const promise = new Promise<MetasIdResult>((res) => {
+      resolve = res;
+    });
+    deferreds.set(id, { promise, resolve });
+    metasInflight.set(id, { full, promise });
+  }
+  void (async () => {
+    let results: Map<string, CatalogueMetaEntry | null> | null = null;
+    try {
+      if (await catalogueReady()) {
+        const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
+          supabase!
+            .from('catalogue_videos')
+            .select(full ? VIDEO_COLUMNS : VIDEO_LIST_COLUMNS)
+            .in('youtube_video_id', ids)
+            .abortSignal(signal),
+        );
+        if (error || !data) {
+          markUnavailable();
+        } else {
+          const entries = await entriesFromRows(data as CatalogueVideoRow[]);
+          results = new Map<string, CatalogueMetaEntry | null>();
+          for (const id of ids) results.set(id, null);
+          for (const entry of entries) results.set(entry.meta.youtubeVideoId, entry);
+        }
+      }
+    } catch {
+      results = null;
+    }
+    const at = Date.now();
+    for (const id of ids) {
+      const d = deferreds.get(id);
+      const registered = metasInflight.get(id);
+      if (registered && d && registered.promise === d.promise) {
+        metasInflight.delete(id);
+      }
+      if (!d) continue;
+      if (results === null) {
+        d.resolve({ ok: false });
+      } else {
+        const entry = results.get(id) ?? null;
+        // A list batch finishing after a full batch must not
+        // downgrade the full entry it raced with.
+        const existing = metasByIdMemo.get(id);
+        if (!(existing && existing.full && !full)) {
+          if (metasByIdMemo.size >= METAS_MEMO_MAX) metasByIdMemo.clear();
+          metasByIdMemo.set(id, { at, full, entry });
+        }
+        d.resolve({ ok: true, entry });
+      }
+    }
+  })();
+}
 
 export async function fetchCatalogueMetasByIds(
   youtubeVideoIds: string[],
+  options?: FetchMetasOptions,
 ): Promise<Map<string, CatalogueMetaEntry> | null> {
   if (youtubeVideoIds.length === 0) return new Map();
   if (!supabase) return null;
-  const memoKey = [...new Set(youtubeVideoIds)].sort().join(',');
-  const memo = metasMemo.get(memoKey);
-  if (memo && Date.now() - memo.at < METAS_MEMO_MS) return memo.value;
-  return dedupe(`metas:${memoKey}`, async () => {
-    if (!(await catalogueReady())) return null;
-    const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
-      supabase!
-        .from('catalogue_videos')
-        .select(VIDEO_COLUMNS)
-        .in('youtube_video_id', youtubeVideoIds)
-        .abortSignal(signal),
-    );
-    if (error || !data) {
-      markUnavailable();
-      return null;
+  const wantFull = options?.columns === 'full';
+  const unique = [...new Set(youtubeVideoIds)];
+  const now = Date.now();
+  const out = new Map<string, CatalogueMetaEntry>();
+  let answered = 0;
+  let sawFailure = false;
+  const pending = new Map<string, Promise<MetasIdResult>>();
+  const fresh: string[] = [];
+  for (const id of unique) {
+    const memo = metasByIdMemo.get(id);
+    if (memo && now - memo.at < METAS_MEMO_MS && (!wantFull || memo.full)) {
+      answered += 1;
+      if (memo.entry) out.set(id, memo.entry);
+      continue;
     }
-    const entries = await entriesFromRows(data as CatalogueVideoRow[]);
-    const out = new Map<string, CatalogueMetaEntry>();
-    for (const entry of entries) out.set(entry.meta.youtubeVideoId, entry);
-    if (metasMemo.size >= METAS_MEMO_MAX) metasMemo.clear();
-    metasMemo.set(memoKey, { at: Date.now(), value: out });
-    return out;
-  });
+    const inflight = metasInflight.get(id);
+    if (inflight && (!wantFull || inflight.full)) {
+      pending.set(id, inflight.promise);
+      continue;
+    }
+    // Not memoised, not (suitably) in flight. A list-only
+    // in-flight fetch cannot satisfy a full request, so a full
+    // request starts a parallel full batch for this id — rare
+    // (the Watch single-video path racing a list refresh).
+    fresh.push(id);
+  }
+  if (fresh.length > 0) {
+    startMetasBatch(fresh, wantFull);
+    for (const id of fresh) {
+      const inflight = metasInflight.get(id);
+      if (inflight) pending.set(id, inflight.promise);
+    }
+  }
+  for (const [id, promise] of pending) {
+    const result = await promise;
+    if (result.ok) {
+      answered += 1;
+      if (result.entry) out.set(id, result.entry);
+    } else {
+      sawFailure = true;
+    }
+  }
+  // The null contract (module header): null only when the DB
+  // gave NO usable answer at all. A successful all-absent
+  // answer is an empty Map, exactly as before.
+  if (answered === 0 && sawFailure) return null;
+  return out;
 }
 
 // ── Uploads pages (channelCache's DB leg) ────────────────────────
@@ -408,15 +536,35 @@ export interface CatalogueUploadsPage {
  * Returns null on any DB problem; an empty entries list is a
  * real answer ("the mirror holds nothing for this channel").
  */
+/**
+ * SW v151 (egress fix 3): a 90 s RESULT memo on top of the
+ * v138 in-flight collapse. The audit measured 162 uploads-page
+ * queries in one cold journey (~8 KB each): the SWR disk cache
+ * above this leg is only consulted when the mirror CANNOT
+ * answer, so on the DB path every surface mount re-read the
+ * same pages. Uploads pages are 6-hour-fresh by design
+ * (CATALOGUE_UPLOADS_FRESH_MS) — a 90 s memo sits far inside
+ * every freshness rule that consumes them, and the live legs
+ * keep their own authority path (fetchCatalogueLiveEntries is
+ * untouched, so a stream going live still surfaces through live
+ * discovery, never through this memo). Only real answers are
+ * memoised; a null (mirror not ready / query failed) is not.
+ * Callers must not mutate the returned page.
+ */
+const uploadsMemo = new Map<string, { at: number; value: CatalogueUploadsPage }>();
+const UPLOADS_MEMO_MS = 90 * 1000;
+const UPLOADS_MEMO_MAX = 60;
+
 export async function fetchCatalogueUploadsPage(
   channelId: string,
   offset: number,
   pageSize: number,
 ): Promise<CatalogueUploadsPage | null> {
   if (!supabase) return null;
-  // SW v138: in-flight collapse only (no result memo — the SWR
-  // uploads cache above this leg owns page freshness).
-  return dedupe(`uploads:${channelId}:${offset}:${pageSize}`, async () => {
+  const memoKey = `${channelId}:${offset}:${pageSize}`;
+  const memo = uploadsMemo.get(memoKey);
+  if (memo && Date.now() - memo.at < UPLOADS_MEMO_MS) return memo.value;
+  return dedupe(`uploads:${memoKey}`, async () => {
     if (!(await catalogueReady())) return null;
     const { data, error } = await runQuery<CatalogueVideoRow[]>((signal) =>
       supabase!
@@ -439,7 +587,14 @@ export async function fetchCatalogueUploadsPage(
       if (!Number.isNaN(ms) && ms > newestFetchedAtMs) newestFetchedAtMs = ms;
     }
     const entries = (await entriesFromRows(rows)).slice(0, pageSize);
-    return { entries, hasMore: rows.length > pageSize, newestFetchedAtMs };
+    const page: CatalogueUploadsPage = {
+      entries,
+      hasMore: rows.length > pageSize,
+      newestFetchedAtMs,
+    };
+    if (uploadsMemo.size >= UPLOADS_MEMO_MAX) uploadsMemo.clear();
+    uploadsMemo.set(memoKey, { at: Date.now(), value: page });
+    return page;
   });
 }
 

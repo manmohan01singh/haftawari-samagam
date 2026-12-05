@@ -697,10 +697,21 @@ export function noteVideosMetadataAt(metas: YouTubeVideoMetadata[], fetchedAt: n
  */
 async function fetchCatalogueMetasForFunnel(
   youtubeVideoIds: string[],
+  options?: { full?: boolean },
 ): Promise<Map<string, YouTubeVideoMetadata> | null> {
   let entries: Map<string, CatalogueMetaEntry> | null;
   try {
-    entries = await fetchCatalogueMetasByIds(youtubeVideoIds);
+    // SW v151 (egress fix 2): the batch funnel leg reads the
+    // LIST columns (no description — no list surface renders
+    // one, and the merge rule in noteVideosMetadataAt never
+    // lets the resulting empty description erase a known one).
+    // Only the single-video caller below passes full: Watch's
+    // description box reads this path, so its ONE id keeps the
+    // full columns and its real description.
+    entries = await fetchCatalogueMetasByIds(
+      youtubeVideoIds,
+      options?.full ? { columns: 'full' } : undefined,
+    );
   } catch {
     return null;
   }
@@ -731,7 +742,10 @@ export async function fetchVideoMetadata(
     // SW v127: DB-first (see fetchCatalogueMetasForFunnel). A
     // bypassCache caller demands a real API answer and skips
     // this leg along with the funnel read.
-    const dbMetas = await fetchCatalogueMetasForFunnel([youtubeVideoId]);
+    // SW v151: full columns for this one id — this is Watch's
+    // single-video path and its description box reads the
+    // result (see fetchCatalogueMetasForFunnel).
+    const dbMetas = await fetchCatalogueMetasForFunnel([youtubeVideoId], { full: true });
     const dbMeta = dbMetas?.get(youtubeVideoId);
     if (dbMeta) return dbMeta;
   }

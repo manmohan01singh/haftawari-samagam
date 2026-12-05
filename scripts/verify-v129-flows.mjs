@@ -19,6 +19,13 @@
  *   C. Catalogue (lib/catalogueDb): the uploads-page and
  *      title-match legs select WITHOUT description; the
  *      metas-by-ids (detail) leg still selects it.
+ *      (SW v151 SUPERSESSION, egress fix 2: the metas-by-ids
+ *      DEFAULT — the funnel's batch leg — now also selects
+ *      WITHOUT description; the full select survives behind
+ *      the explicit { columns: 'full' } option that Watch's
+ *      single-video path passes. C3/C4 assert the v151 shape,
+ *      C3b/C4b assert the full path still carries the real
+ *      description.)
  *   D. Metadata funnel (lib/youtube.noteVideosMetadataAt): a
  *      description-less seed (the C legs' entries) never erases
  *      a known description; a later real description still lands.
@@ -318,8 +325,15 @@ const thumbs = loaded['lib/videoThumbnails'];
 
   const metas = await catalogueDb.fetchCatalogueMetasByIds(['yt000000001']);
   const metaSelect = callsTo('catalogue_videos').map((c) => c.select).filter((s) => s.includes('channel_id')).pop();
-  check('C3: metas-by-ids select KEEPS description', metaSelect && metaSelect.includes('description'), metaSelect);
-  check('C4: metas-by-ids entry carries the real description', metas?.get('yt000000001')?.meta.description === 'THE FULL DESCRIPTION');
+  // SW v151 (egress fix 2): the default funnel leg drops the
+  // description; the full select lives behind the explicit
+  // option Watch's single-video path passes.
+  check('C3: metas-by-ids DEFAULT select drops description (SW v151)', metaSelect && !metaSelect.includes('description'), metaSelect);
+  check('C4: funnel entry carries an empty description (SW v151)', metas?.get('yt000000001')?.meta.description === '');
+  const fullMetas = await catalogueDb.fetchCatalogueMetasByIds(['yt000000001'], { columns: 'full' });
+  const fullSelect = callsTo('catalogue_videos').map((c) => c.select).filter((s) => s.includes('channel_id')).pop();
+  check('C3b: metas-by-ids FULL select KEEPS description', fullSelect && fullSelect.includes('description'), fullSelect);
+  check('C4b: full entry carries the real description', fullMetas?.get('yt000000001')?.meta.description === 'THE FULL DESCRIPTION');
 
   const matches = await catalogueDb.queryCatalogueTitleMatches(['simran'], ['CHAN1'], 60);
   const searchSelect = callsTo('catalogue_videos').map((c) => c.select).filter((s) => s.includes('channel_id')).pop();

@@ -163,7 +163,56 @@ export async function getPlaybackPosition(
  * as a video with no custom thumbnail does today. The single-
  * session fetch below (Watch) keeps the full row.
  */
-export async function listSessionsWithVideos(): Promise<SessionWithVideo[]> {
+/**
+ * SW v151 (egress fix 4): in-flight collapse + a 60 s memo over
+ * the fetch below. The 2026-12-05 egress audit measured the
+ * (already slim, v129) list fetched 4× per journey — Home
+ * mount, focus re-check, Sessions screen, realtime refresh —
+ * because every caller ran its own query. Concurrent callers
+ * now share ONE in-flight query and repeat mounts inside the
+ * window serve the memo. Freshness is NOT weakened: the two
+ * paths that exist to surface changes instantly still
+ * invalidate first — the realtime subscription
+ * (subscribeToSessionList below, and Home's own sessions
+ * channel) and Home's focus re-check both call
+ * invalidateSessionsListCache() before re-reading, so an admin
+ * scheduling / editing / cancelling a session, or a fresh
+ * Go LIVE after the app was backgrounded, lands exactly as
+ * fast as before this memo existed. Only successes are
+ * memoised; a failure throws to every concurrent caller and
+ * the next call retries. Callers must not mutate the rows.
+ */
+const SESSIONS_LIST_MEMO_MS = 60 * 1000;
+let sessionsListMemo: { at: number; value: SessionWithVideo[] } | null = null;
+let sessionsListInflight: Promise<SessionWithVideo[]> | null = null;
+
+/** Drop the memoised sessions list (see the fix-4 note above):
+ *  the next listSessionsWithVideos() re-reads the table. */
+export function invalidateSessionsListCache(): void {
+  sessionsListMemo = null;
+}
+
+export function listSessionsWithVideos(): Promise<SessionWithVideo[]> {
+  if (sessionsListInflight) return sessionsListInflight;
+  if (
+    sessionsListMemo &&
+    Date.now() - sessionsListMemo.at < SESSIONS_LIST_MEMO_MS
+  ) {
+    return Promise.resolve(sessionsListMemo.value);
+  }
+  const p = fetchSessionsWithVideosUncached()
+    .then((rows) => {
+      sessionsListMemo = { at: Date.now(), value: rows };
+      return rows;
+    })
+    .finally(() => {
+      if (sessionsListInflight === p) sessionsListInflight = null;
+    });
+  sessionsListInflight = p;
+  return p;
+}
+
+async function fetchSessionsWithVideosUncached(): Promise<SessionWithVideo[]> {
   const supabase = requireSupabase();
   const { data, error } = await supabase
     .from('sessions')
@@ -426,7 +475,13 @@ export function subscribeToSessionList(onChange: () => void): RealtimeChannel {
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'sessions' },
-      () => onChange(),
+      () => {
+        // SW v151 (egress fix 4): a realtime change is exactly
+        // the event the list memo must not outlive — drop it
+        // before the caller's refresh re-reads.
+        invalidateSessionsListCache();
+        onChange();
+      },
     )
     .subscribe();
   return channel;

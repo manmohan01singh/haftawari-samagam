@@ -61,6 +61,7 @@ import { FEED_LIST_PERF } from '../../lib/listPerf';
 import {
   getMyJoinedSessionIds,
   getSessionJoinTotals,
+  invalidateSessionsListCache,
   listSessionsWithVideos,
   uniqueTopic,
   type SessionWithVideo,
@@ -1181,6 +1182,10 @@ export function HomeScreen({ navigation }: Props) {
         supabase
           ?.channel(uniqueTopic('home-sessions-watch'))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'sessions' }, () => {
+            // SW v151 (egress fix 4): realtime is the instant-
+            // update path — it invalidates the list memo before
+            // the re-check, exactly as it bypassed nothing before.
+            invalidateSessionsListCache();
             void check();
           })
           .subscribe() ?? null;
@@ -1224,6 +1229,10 @@ export function HomeScreen({ navigation }: Props) {
   // ids — the same chain the mount path runs.
   useFocusEffect(
     useCallback(() => {
+      // SW v151 (egress fix 4): the focus re-check exists to
+      // catch what a throttled background missed — it too
+      // invalidates the list memo before re-reading.
+      invalidateSessionsListCache();
       void sessionsCheckRef.current?.();
       void refreshLiveCounts();
       void refreshLive(false).then(() => refreshLiveCounts());
