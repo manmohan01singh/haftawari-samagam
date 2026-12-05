@@ -368,6 +368,12 @@ export function blendOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
  * stopped at the card's bottom edge instead of surrounding
  * the thumbnail. 72 px is the reach at which the falloff
  * reads as an aura, not a frame, at phone widths.
+ *
+ * SUPERSEDED SW v152: the halo geometry was rejected on the
+ * user's phone (the next card's glow painted over the
+ * previous card's meta row). Kept exported for the older
+ * verify suites' archaeology; nothing paints from it now —
+ * the live geometry is AMBIENT_BLEED_* (the v152 section).
  */
 export const AMBIENT_GLOW_HALO_PX = 72;
 
@@ -395,13 +401,12 @@ export const AMBIENT_GLOW_BLUR_PX = 48;
  *  as a load-time transform.) */
 
 /**
- * The body calm: with the glow on, the card body paints the
- * theme surface at this alpha over the glow. 0.96 is the
- * contrast-law bound — a pure-black glow pixel behind the
- * body still leaves the cream theme's meta text (#7C6C58) at
- * ≥ 4.5:1 and its title at ≥ 7:1, while the 4% of glow that
- * does come through keeps the text zone part of the aura
- * rather than a pasted-on white slab. Harness-proven.
+ * LEGACY (SW v142–v148): the body calm — the card body
+ * painted the theme surface at this alpha over the glow.
+ * SUPERSEDED SW v152: the body is FULLY OPAQUE and the glow
+ * never reaches it (the v152 geometry law above); the
+ * shield approach itself was the four-round failure. Kept
+ * exported for the older suites' archaeology.
  */
 export const AMBIENT_BODY_SURFACE_ALPHA = 0.96;
 
@@ -429,6 +434,301 @@ export const AMBIENT_GLOW_EDGE_STOPS = [
   { offset: 0.8, ground: 0.104 },
   { offset: 1, ground: 0 },
 ] as const;
+
+/**
+ * SW v152 — "FEED CINEMATICS" (user-approved Variant A,
+ * 5 Dec 2026; spec + mocks in
+ * hidden_files/research-2026-12-05-ambient-and-player.md).
+ *
+ * The v148 halo is superseded. Four rounds (v135 wash, v140
+ * field, v142/v144 image glow, v148 halo) all failed the
+ * same way: colour painted INTO the text zone, then an
+ * attempt to shield the text from it — worst of all v148,
+ * whose 72 px halo let the NEXT card's glow box paint over
+ * the PREVIOUS card's channel/views row on the native paint
+ * order (the web acceptance probe checked stacking on the
+ * wrong platform). The v152 law is L2 from the research:
+ * the glow lives only where there is no text, and reaches
+ * zero before any glyph — by GEOMETRY, not by shielding.
+ *
+ * SOURCE — a colour FIELD, never a picture (research L1):
+ * the thumbnail is box-averaged into a 10×6 grid of dominant
+ * colours (YouTube's cinematics recipe: a tiny colour grid,
+ * ~110×75 for a full player; 10×6 is the recreation-proven
+ * ratio for a card), each cell saturation-capped and
+ * lightened toward white. No image structure — no faces, no
+ * banner text, no dark shapes — can survive into the glow;
+ * what surrounds the thumbnail is pure colour.
+ *
+ * GEOMETRY — the bleed is confined to text-free strips:
+ * - above the thumbnail: 26 px. Cards sit 16 px apart
+ *   (marginBottom spacing.lg), so the crown reaches
+ *   26 − 16 = 10 px into the previous card's body — whose
+ *   bottom padding is 12 px (spacing.md) and whose last
+ *   glyph (the meta row) ends 12 px above the body bottom.
+ *   The crown dissolves inside dead padding, 2 px short of
+ *   any glyph, at ≤ ~16% of peak strength.
+ * - below the thumbnail: 14 px with a HARD ZERO. The card
+ *   body's own top padding is 12 px; the fade's visibility
+ *   is ≤ ~6% of peak by 12 px and exactly 0 at 14 px, and
+ *   the body below the padding strip is FULLY OPAQUE, so
+ *   the tail is both dissolved and covered before the title.
+ * - sides (grid/TV only): 20 px into the gutter, zero at
+ *   its end; full-bleed phone cards bleed 0 (the halo runs
+ *   off the screen edge, as the mock's does).
+ * - peak composite strength at the thumbnail's edge: 0.50
+ *   (Variant A, as mocked — variant B's 0.68 was offered
+ *   and not chosen).
+ *
+ * The falloff per axis is a smoothstep (zero slope at both
+ * ends — no Mach band, no slope break for a scroll position
+ * to expose). The two axes compose multiplicatively: the
+ * horizontal axis carries the plain visibility, the vertical
+ * axis carries the peak factor, so at the thumbnail's edge
+ * the composite is exactly AMBIENT_FIELD_PEAK and inside
+ * the thumbnail's box (covered by the thumbnail itself) it
+ * is uniformly the peak.
+ */
+export const AMBIENT_FIELD_GRID_W = 10;
+export const AMBIENT_FIELD_GRID_H = 6;
+/** HSV saturation cap for every field cell (research §3). */
+export const AMBIENT_FIELD_SATURATION_CAP = 0.6;
+/** Mix toward white applied to every field cell (0.42). */
+export const AMBIENT_FIELD_LIGHTEN = 0.42;
+/** Peak composite strength at the thumbnail's edge. */
+export const AMBIENT_FIELD_PEAK = 0.5;
+/** Bleed above the thumbnail (px) — see the geometry law. */
+export const AMBIENT_BLEED_TOP_PX = 26;
+/** Bleed below the thumbnail (px), hard zero at its end. */
+export const AMBIENT_BLEED_BOTTOM_PX = 14;
+/** Side bleed into grid gutters (px); 0 on full-bleed cards. */
+export const AMBIENT_BLEED_SIDE_PX = 20;
+
+export interface AmbientField {
+  /** GRID_W × GRID_H field-mapped cell colours, row-major. */
+  cells: Rgb[];
+  /** Mean of the cells — the native backdrop's single colour
+   *  (a phone-width native layer cannot economically paint a
+   *  60-cell field; the average over the same falloff is the
+   *  honest native form of the same field). */
+  average: Rgb;
+}
+
+/** The classic smoothstep on [0,1]: zero slope at both ends. */
+export function smoothstep01(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * (3 - 2 * x);
+}
+
+function rgbToHsv(rgb: Rgb): { h: number; s: number; v: number } {
+  const r = rgb.r / 255;
+  const g = rgb.g / 255;
+  const b = rgb.b / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d > 0) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  return { h, s: max === 0 ? 0 : d / max, v: max };
+}
+
+function hsvToRgb(h: number, s: number, v: number): Rgb {
+  const c = v * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = v - c;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (h < 60) [r, g, b] = [c, x, 0];
+  else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x];
+  else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  return { r: clamp255((r + m) * 255), g: clamp255((g + m) * 255), b: clamp255((b + m) * 255) };
+}
+
+/**
+ * The field mapping for one colour: cap HSV saturation at
+ * AMBIENT_FIELD_SATURATION_CAP (hue and value untouched, so
+ * the colour stays TRUE — blue stays blue, gold stays gold),
+ * then mix AMBIENT_FIELD_LIGHTEN toward white. The result is
+ * a pastel whose darkest form is bounded: over the light
+ * grounds it can only read as a soft light aura, never a
+ * shadow (the user's standing rule since v142).
+ */
+export function fieldColourFor(rgb: Rgb): Rgb {
+  const { h, s, v } = rgbToHsv(rgb);
+  const capped = hsvToRgb(h, Math.min(s, AMBIENT_FIELD_SATURATION_CAP), v);
+  return {
+    r: clamp255(capped.r + (255 - capped.r) * AMBIENT_FIELD_LIGHTEN),
+    g: clamp255(capped.g + (255 - capped.g) * AMBIENT_FIELD_LIGHTEN),
+    b: clamp255(capped.b + (255 - capped.b) * AMBIENT_FIELD_LIGHTEN),
+  };
+}
+
+/**
+ * Box-average an RGBA pixel buffer into the 10×6 field grid
+ * and map every cell through fieldColourFor. Near-transparent
+ * pixels (alpha < 125) are ignored, as in analysePixels; a
+ * cell with no usable pixel takes the frame's average colour;
+ * a frame with no usable pixel at all yields null. This is
+ * the ONLY source the v152 glow ever paints from — the
+ * averaging is what destroys the image structure (L1).
+ */
+export function buildFieldGrid(
+  data: ArrayLike<number>,
+  width: number,
+  height: number,
+): AmbientField | null {
+  if (width <= 0 || height <= 0 || data.length < width * height * 4) return null;
+  const gw = AMBIENT_FIELD_GRID_W;
+  const gh = AMBIENT_FIELD_GRID_H;
+  const sums = new Float64Array(gw * gh * 3);
+  const counts = new Float64Array(gw * gh);
+  let totalR = 0;
+  let totalG = 0;
+  let totalB = 0;
+  let total = 0;
+  for (let y = 0; y < height; y += 1) {
+    const cy = Math.min(gh - 1, Math.floor((y * gh) / height));
+    for (let x = 0; x < width; x += 1) {
+      const o = (y * width + x) * 4;
+      if (data[o + 3] < 125) continue;
+      const cx = Math.min(gw - 1, Math.floor((x * gw) / width));
+      const ci = cy * gw + cx;
+      sums[ci * 3] += data[o];
+      sums[ci * 3 + 1] += data[o + 1];
+      sums[ci * 3 + 2] += data[o + 2];
+      counts[ci] += 1;
+      totalR += data[o];
+      totalG += data[o + 1];
+      totalB += data[o + 2];
+      total += 1;
+    }
+  }
+  if (total === 0) return null;
+  const frameAvg: Rgb = {
+    r: clamp255(totalR / total),
+    g: clamp255(totalG / total),
+    b: clamp255(totalB / total),
+  };
+  const cells: Rgb[] = [];
+  let accR = 0;
+  let accG = 0;
+  let accB = 0;
+  for (let i = 0; i < gw * gh; i += 1) {
+    const raw: Rgb =
+      counts[i] > 0
+        ? {
+            r: clamp255(sums[i * 3] / counts[i]),
+            g: clamp255(sums[i * 3 + 1] / counts[i]),
+            b: clamp255(sums[i * 3 + 2] / counts[i]),
+          }
+        : frameAvg;
+    const mapped = fieldColourFor(raw);
+    cells.push(mapped);
+    accR += mapped.r;
+    accG += mapped.g;
+    accB += mapped.b;
+  }
+  return {
+    cells,
+    average: {
+      r: clamp255(accR / cells.length),
+      g: clamp255(accG / cells.length),
+      b: clamp255(accB / cells.length),
+    },
+  };
+}
+
+/**
+ * The field's visibility at `distancePx` out from the
+ * thumbnail's edge along a fade run of `runPx`: 1 at the
+ * edge, falling along the smoothstep to EXACTLY 0 at the
+ * run's end (and 0 everywhere beyond it).
+ */
+export function fieldFalloffAt(distancePx: number, runPx: number): number {
+  if (runPx <= 0) return 0;
+  if (distancePx <= 0) return 1;
+  if (distancePx >= runPx) return 0;
+  return 1 - smoothstep01(distancePx / runPx);
+}
+
+/**
+ * Ground alpha to paint OVER the field at fade fraction t
+ * (0 at the thumbnail's edge, 1 at the bleed's outer edge)
+ * along one axis. The horizontal axis carries the plain
+ * visibility (ground = the smoothstep itself: no ground at
+ * the edge, full ground at the end); the vertical axis
+ * carries the peak factor (ground = 1 − PEAK·visibility), so
+ * the two axes' sequential ground paints compose to a field
+ * strength of exactly AMBIENT_FIELD_PEAK · visX · visY —
+ * the peak at the thumbnail's edge, zero at every outer
+ * edge, the product the approved mock was composited with.
+ */
+export function fieldRunGroundAt(t: number, peakAxis: boolean): number {
+  const s = smoothstep01(t);
+  return peakAxis ? 1 - AMBIENT_FIELD_PEAK * (1 - s) : s;
+}
+
+/** Sample fractions shared by both platforms' fade stops. */
+export const AMBIENT_FIELD_RUN_FRACTIONS = [0, 0.2, 0.4, 0.6, 0.8, 1] as const;
+
+/** Gradient stops for one fade run, from the thumbnail's edge
+ *  (offset 0) to the bleed's outer edge (offset 1). */
+export function fieldRunStops(peakAxis: boolean): { offset: number; ground: number }[] {
+  return AMBIENT_FIELD_RUN_FRACTIONS.map((t) => ({
+    offset: t,
+    ground: fieldRunGroundAt(t, peakAxis),
+  }));
+}
+
+/**
+ * Gradient stops across a WHOLE glow box for one axis (the
+ * native backdrop's SVG overlays): offset is the fraction
+ * across the box, ground the ground alpha to paint there.
+ * The near run occupies runNearPx at the box's start, the
+ * far run runFarPx at its end; between the runs the alpha
+ * holds at its thumbnail-edge value (0 on the plain axis,
+ * 1 − PEAK on the peak axis) — the plateau the thumbnail
+ * itself covers. A zero run paints nothing (all-clear stops).
+ */
+export function fieldBoxStops(
+  runNearPx: number,
+  runFarPx: number,
+  boxPx: number,
+  peakAxis: boolean,
+): { offset: number; ground: number }[] {
+  if (boxPx <= 0) return [{ offset: 0, ground: 1 }, { offset: 1, ground: 1 }];
+  if (runNearPx <= 0 && runFarPx <= 0) {
+    return [
+      { offset: 0, ground: 0 },
+      { offset: 1, ground: 0 },
+    ];
+  }
+  const nearFrac = Math.min(0.5, Math.max(0, runNearPx) / boxPx);
+  const farFrac = Math.min(0.5, Math.max(0, runFarPx) / boxPx);
+  const stops: { offset: number; ground: number }[] = [];
+  // Near run: box offset 0 is the bleed's outer edge (t = 1,
+  // full ground); offset nearFrac is the thumbnail's edge
+  // (t = 0).
+  for (const t of AMBIENT_FIELD_RUN_FRACTIONS) {
+    stops.push({ offset: nearFrac * (1 - t), ground: fieldRunGroundAt(t, peakAxis) });
+  }
+  // Far run, mirrored: offset 1 − farFrac is the thumbnail's
+  // far edge (t = 0); offset 1 is the outer edge (t = 1).
+  for (const t of AMBIENT_FIELD_RUN_FRACTIONS) {
+    stops.push({ offset: 1 - farFrac * (1 - t), ground: fieldRunGroundAt(t, peakAxis) });
+  }
+  return stops.sort((a, b) => a.offset - b.offset);
+}
 
 /** Ground/erase alpha at a fade-run fraction (piecewise-
  *  linear over AMBIENT_GLOW_EDGE_STOPS; clamped outside). */
@@ -464,13 +764,14 @@ export const AMBIENT_GLOW_EDGE_RUN_TOP_PX = 96;
 export const AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION = 0.36;
 
 /**
- * The lightness bound (SW v144): the web glow asset is baked
- * with this much WHITE mixed over the blurred thumbnail, and
- * the native glow image renders at AMBIENT_GLOW_NATIVE_OPACITY
- * over the page ground — two forms of the same bound. Either
- * way the glow's darkest possible pixel sits far above the
- * mid-tones, so on the light grounds the aura reads as a soft
- * light halo, never a dark shadow.
+ * LEGACY lightness bounds (SW v144): the web glow asset was
+ * baked with this much WHITE mixed over the blurred
+ * thumbnail, and the native glow image rendered at
+ * AMBIENT_GLOW_NATIVE_OPACITY over the page ground.
+ * SUPERSEDED SW v152: the bound now lives in the field
+ * mapping itself (AMBIENT_FIELD_SATURATION_CAP +
+ * AMBIENT_FIELD_LIGHTEN in fieldColourFor). Kept exported
+ * for the older suites' archaeology.
  */
 export const AMBIENT_GLOW_WASH_ALPHA = 0.4;
 export const AMBIENT_GLOW_NATIVE_OPACITY = 0.65;

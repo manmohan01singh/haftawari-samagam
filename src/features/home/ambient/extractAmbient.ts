@@ -17,8 +17,19 @@
  * tint, never an error state — but the resolver now counts the
  * outcome (ambientStats), so a dead pipeline can no longer hide.
  */
-import { analysePixels, extractionUrlFor, type AmbientTint } from './ambientMath';
+import {
+  analysePixels,
+  buildFieldGrid,
+  extractionUrlFor,
+  type AmbientField,
+  type AmbientTint,
+} from './ambientMath';
 import { base64ToBytes, pixelsFromJpegBytes, strideSamplePixels } from './jpegPixels';
+
+export interface AmbientSample {
+  tint: AmbientTint;
+  field: AmbientField;
+}
 
 const SAMPLE_WIDTH = 24;
 const FETCH_TIMEOUT_MS = 6000;
@@ -47,15 +58,31 @@ async function fetchJpegBytes(url: string): Promise<Uint8Array | null> {
   }
 }
 
-export async function extractAmbientColours(url: string): Promise<AmbientTint | null> {
+/**
+ * One fetch + one decode producing BOTH ambient products
+ * (SW v152): the extracted tint (unchanged contract) and the
+ * colour FIELD the v152 glow paints from — the field's box
+ * averages run over the full decoded frame, the tint's over
+ * the stride sample, exactly as each pipeline has always
+ * read. Both fall together on any failure.
+ */
+export async function extractAmbientSample(url: string): Promise<AmbientSample | null> {
   try {
     const bytes = await fetchJpegBytes(url);
     if (!bytes) return null;
     const pixels = pixelsFromJpegBytes(bytes);
     if (!pixels) return null;
     const sampled = strideSamplePixels(pixels, SAMPLE_WIDTH);
-    return analysePixels(sampled.data, sampled.pixelCount);
+    const tint = analysePixels(sampled.data, sampled.pixelCount);
+    const field = buildFieldGrid(pixels.data, pixels.width, pixels.height);
+    if (!tint || !field) return null;
+    return { tint, field };
   } catch {
     return null;
   }
+}
+
+export async function extractAmbientColours(url: string): Promise<AmbientTint | null> {
+  const sample = await extractAmbientSample(url);
+  return sample ? sample.tint : null;
 }

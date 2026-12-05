@@ -14,9 +14,9 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import type { AmbientTint, Rgb } from './ambientMath';
+import type { AmbientField, AmbientTint, Rgb } from './ambientMath';
 import { noteAmbientFailed, noteAmbientReady } from './ambientStats';
-import { extractAmbientColours } from './extractAmbient';
+import { extractAmbientSample, type AmbientSample } from './extractAmbient';
 
 const STORAGE_KEY = 'hs.ambient.tints.v1';
 const MAX_PERSISTED = 150;
@@ -25,12 +25,23 @@ const MAX_CONCURRENT = 2;
 /** undefined = unknown, null = sampled-and-failed, else the tint. */
 const memory = new Map<string, AmbientTint | null>();
 const inFlight = new Map<string, Promise<AmbientTint | null>>();
+/** SW v152: the colour field rides the SAME extraction as
+ *  the tint (one sample, both products) but is cached in
+ *  memory only — 60 colours per URL stay out of
+ *  AsyncStorage (the v119 quota discipline); a relaunch
+ *  simply re-extracts through the same limiter. */
+const fieldMemory = new Map<string, AmbientField | null>();
+const sampleInFlight = new Map<string, Promise<AmbientSample | null>>();
 let persistedLoaded = false;
 let activeCount = 0;
 const waiters: (() => void)[] = [];
 
 export function getCachedAmbient(url: string): AmbientTint | null | undefined {
   return memory.get(url);
+}
+
+export function getCachedAmbientField(url: string): AmbientField | null | undefined {
+  return fieldMemory.get(url);
 }
 
 interface StoredTint {
@@ -105,6 +116,34 @@ function releaseSlot(): void {
 }
 
 /**
+ * The one extraction (SW v152): a single sample read fills
+ * BOTH caches — the tint (persisted, as since v135) and the
+ * field (memory only). Concurrency-limited like extraction
+ * has always been; never rejects.
+ */
+async function runSampleExtraction(url: string): Promise<AmbientSample | null> {
+  await acquireSlot();
+  try {
+    const sample = await extractAmbientSample(url);
+    if (sample) {
+      memory.set(url, sample.tint);
+      fieldMemory.set(url, sample.field);
+      persistTint(url, sample.tint);
+    } else {
+      memory.set(url, null);
+      fieldMemory.set(url, null);
+    }
+    return sample;
+  } catch {
+    memory.set(url, null);
+    fieldMemory.set(url, null);
+    return null;
+  } finally {
+    releaseSlot();
+  }
+}
+
+/**
  * Resolve the tint for a thumbnail URL: cached value if known,
  * otherwise one shared extraction (deduplicated across cards
  * showing the same thumbnail). Never rejects.
@@ -130,26 +169,40 @@ export function resolveAmbient(url: string): Promise<AmbientTint | null> {
       else noteAmbientFailed(url);
       return afterLoad;
     }
-    await acquireSlot();
-    try {
-      const tint = await extractAmbientColours(url);
-      memory.set(url, tint);
-      if (tint) {
-        persistTint(url, tint);
-        noteAmbientReady(url);
-      } else {
-        noteAmbientFailed(url);
-      }
-      return tint;
-    } catch {
-      memory.set(url, null);
-      noteAmbientFailed(url);
-      return null;
-    } finally {
-      releaseSlot();
-      inFlight.delete(url);
-    }
+    // A field-first extraction may already be running for
+    // this URL — ride it instead of sampling twice.
+    const flying = sampleInFlight.get(url);
+    const sample = flying ? await flying : await runSampleExtraction(url);
+    const tint = sample ? sample.tint : null;
+    if (tint) noteAmbientReady(url);
+    else noteAmbientFailed(url);
+    return tint;
   })();
   inFlight.set(url, promise);
+  void promise.finally(() => {
+    if (inFlight.get(url) === promise) inFlight.delete(url);
+  });
   return promise;
+}
+
+/**
+ * Resolve the colour FIELD for a thumbnail URL (SW v152):
+ * cached value if known, otherwise the same shared sample
+ * extraction the tint uses. Never rejects.
+ */
+export function resolveAmbientField(url: string): Promise<AmbientField | null> {
+  const known = fieldMemory.get(url);
+  if (known !== undefined) return Promise.resolve(known);
+  const existing = sampleInFlight.get(url);
+  if (existing) return existing.then((s) => (s ? s.field : null));
+  // A tint-first extraction already running for this URL
+  // fills the field cache too — ride it.
+  const tintFlight = inFlight.get(url);
+  if (tintFlight) return tintFlight.then(() => fieldMemory.get(url) ?? null);
+  const promise = (async (): Promise<AmbientSample | null> => runSampleExtraction(url))();
+  sampleInFlight.set(url, promise);
+  void promise.finally(() => {
+    if (sampleInFlight.get(url) === promise) sampleInFlight.delete(url);
+  });
+  return promise.then((s) => (s ? s.field : null));
 }

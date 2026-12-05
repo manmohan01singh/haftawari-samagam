@@ -92,6 +92,32 @@
  * separately in a real browser against the production
  * export — see ~/workspace/v144/.
  *
+ * SW v152 CHANGE RECORD (the "feed cinematics" rebuild —
+ * user-approved Variant A; spec in
+ * hidden_files/research-2026-12-05-ambient-and-player.md):
+ * the v148 halo was rejected on the user's phone (the next
+ * card's glow painted over the previous card's meta row), so
+ * the mechanisms several checks below described no longer
+ * exist. Each changed check is marked inline with "v152:" —
+ *   A2  now drives fieldColourFor (the field mapping —
+ *       saturation cap + lighten, hue exact) instead of
+ *       toPastel (the retired blob mapping).
+ *   A3  the calm-body contrast battery is REPLACED by the
+ *       geometry law: the body is fully opaque and the glow
+ *       is confined to text-free bleeds, so the battery's
+ *       premise (colour under text) no longer exists; the
+ *       fade-shape + withAlpha laws are kept, and the
+ *       wash/opacity + legacy-geometry checks are replaced
+ *       by the field's own bounds.
+ *   A6  the body-calm, side-bleed, native-backdrop and
+ *       web-bake wiring checks now assert the v152
+ *       mechanisms; the version lockstep moves to v152.
+ *   A7  the fallback colour-truth checks now run through
+ *       fieldColourFor (same assertions — soften, never
+ *       recolour).
+ * The v152 contract itself is asserted in
+ * scripts/verify-v152-flows.mjs.
+ *
  * Run:  node scripts/verify-v135-flows.mjs   (exit 1 on any FAIL)
  */
 
@@ -135,21 +161,14 @@ const math = loadPure('src/features/home/ambient/ambientMath.ts', 'ambientMath.c
 const jpegPixels = loadPure('src/features/home/ambient/jpegPixels.ts', 'jpegPixels.cjs');
 const {
   analysePixels,
-  toPastel,
-  contrastRatio,
-  blendOver,
+  fieldColourFor,
+  fieldFalloffAt,
   extractionUrlFor,
   relativeLuminance,
-  AMBIENT_GLOW_BLEED,
-  AMBIENT_GLOW_EXPAND,
-  AMBIENT_GLOW_BLUR_PX,
   AMBIENT_GLOW_EDGE_STOPS,
   AMBIENT_GLOW_EDGE_RUN_X_FRACTION,
   AMBIENT_GLOW_EDGE_RUN_TOP_PX,
   AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION,
-  AMBIENT_GLOW_WASH_ALPHA,
-  AMBIENT_GLOW_NATIVE_OPACITY,
-  AMBIENT_BODY_SURFACE_ALPHA,
   glowEdgeGroundAt,
   withAlpha,
 } = math;
@@ -243,7 +262,11 @@ function hueDiff(h1, h2) {
 }
 
 // ----------------------------------------------------------------
-// A2 — pastel mapping bounds (the fallback blob's softness).
+// A2 — v152: the FIELD mapping bounds (was: toPastel, the
+// retired blob mapping). fieldColourFor must soften without
+// recolouring: HSV saturation capped at 0.60, hue EXACT
+// (the cap + the white mix both preserve it), and every
+// output lightened well clear of shadow territory.
 // ----------------------------------------------------------------
 {
   const vivid = [
@@ -255,71 +278,51 @@ function hueDiff(h1, h2) {
     [0, 200, 200],
   ];
   for (const [r, g, b] of vivid) {
-    const p = toPastel({ r, g, b });
-    const max = Math.max(p.r, p.g, p.b) / 255;
-    const min = Math.min(p.r, p.g, p.b) / 255;
-    const l = (max + min) / 2;
-    const d = max - min;
-    const s = d === 0 ? 0 : l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    const p = fieldColourFor({ r, g, b });
+    const max = Math.max(p.r, p.g, p.b);
+    const min = Math.min(p.r, p.g, p.b);
+    const sHsv = max === 0 ? 0 : (max - min) / max;
     const lum = relativeLuminance(p);
+    const dh = hueDiff(hueOf(p), hueOf({ r, g, b }));
     check(
-      `A2 pastel of rgb(${r},${g},${b}) stays soft`,
-      l >= 0.79 && s <= 0.6 && lum >= 0.67,
-      `→ rgb(${p.r},${p.g},${p.b}) L ${l.toFixed(2)} S ${s.toFixed(2)} lum ${lum.toFixed(2)}`,
+      `A2 field colour of rgb(${r},${g},${b}) stays soft + true`,
+      sHsv <= 0.6 + 1e-9 && lum >= 0.3 && (dh === null || dh <= 2),
+      `→ rgb(${p.r},${p.g},${p.b}) S ${sHsv.toFixed(2)} lum ${lum.toFixed(2)} Δhue ${dh?.toFixed(1)}`,
     );
   }
 }
 
 // ----------------------------------------------------------------
-// A3 — the v142 calm-body contrast law + fade shape law.
-// Behind the text, the composite is: theme surface at
-// AMBIENT_BODY_SURFACE_ALPHA over the RAW glow pixel (the glow
-// is the image itself — no pastel mapping stands between the
-// battery and the body, so raw pixels are the honest battery).
+// A3 — v152: the GEOMETRY law replaces the calm-body
+// contrast battery. The battery's premise — glow colour
+// composited under text, shielded by a 0.96 body — was the
+// four-round failure (worst of all v148, whose halo let the
+// NEXT card's glow paint over the previous card's meta row).
+// In v152 the body is FULLY OPAQUE and the glow is confined
+// to text-free bleeds, so there is no colour under any
+// glyph to run a battery against; what must hold is the
+// geometry: the crown dissolves inside the previous card's
+// bottom padding, the below-tail inside this card's top
+// padding, and the composite peaks at exactly 0.50.
 // ----------------------------------------------------------------
 {
   check(
-    'A3 body calm alpha is in the proven band (0.9, 1)',
-    AMBIENT_BODY_SURFACE_ALPHA > 0.9 && AMBIENT_BODY_SURFACE_ALPHA < 1,
-    `α ${AMBIENT_BODY_SURFACE_ALPHA}`,
+    'A3 v152: crown law — the 26px top bleed reaches only 10px into the previous card (16px gap), inside its 12px bottom padding',
+    math.AMBIENT_BLEED_TOP_PX - 16 > 0 && math.AMBIENT_BLEED_TOP_PX - 16 < 12,
+    `reach ${math.AMBIENT_BLEED_TOP_PX - 16}px of 12px padding — the meta row is never reached`,
   );
-  const palettes = [
-    {
-      name: 'standard light',
-      surface: { r: 0xff, g: 0xff, b: 0xff },
-      title: { r: 0x0f, g: 0x0f, b: 0x0f },
-      meta: { r: 0x60, g: 0x60, b: 0x60 },
-    },
-    {
-      name: 'Advanced cream',
-      surface: { r: 0xff, g: 0xff, b: 0xff },
-      title: { r: 0x2b, g: 0x21, b: 0x18 },
-      meta: { r: 0x7c, g: 0x6c, b: 0x58 },
-    },
-  ];
-  const battery = [
-    [0, 0, 0],
-    [255, 255, 255],
-    [255, 0, 0],
-    [0, 255, 0],
-    [0, 0, 255],
-    [255, 0, 255],
-    [24, 52, 166],
-    [16, 32, 120],
-    [200, 150, 40],
-    [10, 10, 40],
-  ];
-  for (const pal of palettes) {
-    let worstTitle = Infinity;
-    let worstMeta = Infinity;
-    for (const [r, g, b] of battery) {
-      const behind = blendOver({ r, g, b }, 1 - AMBIENT_BODY_SURFACE_ALPHA, pal.surface);
-      worstTitle = Math.min(worstTitle, contrastRatio(pal.title, behind));
-      worstMeta = Math.min(worstMeta, contrastRatio(pal.meta, behind));
-    }
-    check(`A3 ${pal.name}: title ≥ 7:1 over the worst glow pixel`, worstTitle >= 7, `worst ${worstTitle.toFixed(2)}:1`);
-    check(`A3 ${pal.name}: meta ≥ 4.5:1 over the worst glow pixel`, worstMeta >= 4.5, `worst ${worstMeta.toFixed(2)}:1`);
-  }
+  check(
+    'A3 v152: below law — visibility at the title line (12px) ≤ 6% and EXACTLY 0 at 14px',
+    fieldFalloffAt(12, math.AMBIENT_BLEED_BOTTOM_PX) <= 0.06 &&
+      fieldFalloffAt(math.AMBIENT_BLEED_BOTTOM_PX, math.AMBIENT_BLEED_BOTTOM_PX) === 0,
+    `visibility at 12px = ${fieldFalloffAt(12, math.AMBIENT_BLEED_BOTTOM_PX).toFixed(3)}`,
+  );
+  check(
+    'A3 v152: the field can never read as a shadow — the darkest battery colour (deep navy) fields to luminance ≥ 0.30',
+    relativeLuminance(fieldColourFor({ r: 24, g: 52, b: 166 })) >= 0.3 &&
+      relativeLuminance(fieldColourFor({ r: 10, g: 10, b: 40 })) >= 0.14,
+    `navy field lum ${relativeLuminance(fieldColourFor({ r: 24, g: 52, b: 166 })).toFixed(3)}`,
+  );
 
   // Fade shape (SW v144): separable smoothstep edge fades —
   // full ground AT the box edge, EXACTLY clear at the run's
@@ -354,7 +357,7 @@ function hueDiff(h1, h2) {
     `ground(0.2)=${glowEdgeGroundAt(0.2).toFixed(3)}, ground(0.5)=${glowEdgeGroundAt(0.5).toFixed(3)}, ground(0.8)=${glowEdgeGroundAt(0.8).toFixed(3)}`,
   );
   check(
-    'A3 edge fade runs: horizontal 0.1–0.35 of width, top 64–128px, bottom 0.25–0.5 of height',
+    'A3 edge fade runs (LEGACY v144 constants, kept as the shared smoothstep table\u2019s archaeology — the v152 field has its own runs in verify-v152): horizontal 0.1–0.35 of width, top 64–128px, bottom 0.25–0.5 of height',
     AMBIENT_GLOW_EDGE_RUN_X_FRACTION > 0.1 &&
       AMBIENT_GLOW_EDGE_RUN_X_FRACTION < 0.35 &&
       AMBIENT_GLOW_EDGE_RUN_TOP_PX >= 64 &&
@@ -364,18 +367,20 @@ function hueDiff(h1, h2) {
     `runX=${AMBIENT_GLOW_EDGE_RUN_X_FRACTION}, runTop=${AMBIENT_GLOW_EDGE_RUN_TOP_PX}px, runBottom=${AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION}`,
   );
   check(
-    'A3 lightness bound: wash ≥ 0.35 toward white (web bake), native opacity ≤ 0.7 — the glow cannot read as a dark shadow',
-    AMBIENT_GLOW_WASH_ALPHA >= 0.35 && AMBIENT_GLOW_NATIVE_OPACITY <= 0.7,
-    `wash=${AMBIENT_GLOW_WASH_ALPHA}, nativeOpacity=${AMBIENT_GLOW_NATIVE_OPACITY}`,
+    'A3 v152: field bounds — peak 0.50, saturation cap 0.60, lighten 0.42 (the lightness law now lives in the field mapping)',
+    math.AMBIENT_FIELD_PEAK === 0.5 &&
+      math.AMBIENT_FIELD_SATURATION_CAP === 0.6 &&
+      math.AMBIENT_FIELD_LIGHTEN === 0.42,
+    `peak=${math.AMBIENT_FIELD_PEAK}, cap=${math.AMBIENT_FIELD_SATURATION_CAP}, lighten=${math.AMBIENT_FIELD_LIGHTEN}`,
   );
   check(
-    'A3 glow geometry: bleeds + expand + blur in the aura band',
-    AMBIENT_GLOW_BLEED.top >= 12 &&
-      AMBIENT_GLOW_BLEED.bottom >= 24 &&
-      AMBIENT_GLOW_BLEED.side >= 8 &&
-      AMBIENT_GLOW_EXPAND >= 60 &&
-      AMBIENT_GLOW_BLUR_PX >= 36,
-    `bleed ${AMBIENT_GLOW_BLEED.top}/${AMBIENT_GLOW_BLEED.bottom}/${AMBIENT_GLOW_BLEED.side}, expand ${AMBIENT_GLOW_EXPAND}, blur ${AMBIENT_GLOW_BLUR_PX}`,
+    'A3 v152: field geometry — bleeds confined to the text-free strips (26/14/20), grid 10×6',
+    math.AMBIENT_BLEED_TOP_PX === 26 &&
+      math.AMBIENT_BLEED_BOTTOM_PX === 14 &&
+      math.AMBIENT_BLEED_SIDE_PX === 20 &&
+      math.AMBIENT_FIELD_GRID_W === 10 &&
+      math.AMBIENT_FIELD_GRID_H === 6,
+    `bleeds ${math.AMBIENT_BLEED_TOP_PX}/${math.AMBIENT_BLEED_BOTTOM_PX}/${math.AMBIENT_BLEED_SIDE_PX}, grid ${math.AMBIENT_FIELD_GRID_W}×${math.AMBIENT_FIELD_GRID_H}`,
   );
   check(
     'A3 withAlpha maps hex + alpha to rgba() and passes non-hex through',
@@ -495,14 +500,15 @@ function hueDiff(h1, h2) {
       /thumbHeight=/.test(card),
   );
   check(
-    'A6 FeedCard calms the body only while the glow is live',
-    /glowLive \? styles\.bodyAmbient/.test(card) &&
-      /AMBIENT_BODY_SURFACE_ALPHA/.test(card) &&
-      /withAlpha\(colors\.surface/.test(card),
+    'A6 v152: FeedCard splits the body while the glow is live — transparent strip + FULLY OPAQUE content (no body calm)',
+    /styles\.bodyStrip/.test(card) &&
+      /styles\.bodyContent/.test(card) &&
+      /bodyContent:\s*{\s*backgroundColor: colors\.surface/.test(card) &&
+      !/bodyAmbient/.test(card) && !/AMBIENT_BODY_SURFACE_ALPHA/.test(card),
   );
   check(
     'A6 FeedCard measures its own width for the side bleed',
-    /onCardLayout/.test(card) && /useWindowDimensions/.test(card) && /AMBIENT_GLOW_BLEED\.side/.test(card),
+    /onCardLayout/.test(card) && /useWindowDimensions/.test(card) && /AMBIENT_BLEED_SIDE_PX/.test(card),
   );
   check(
     'A6 FeedCard never restyles the thumbnail for ambient',
@@ -515,17 +521,17 @@ function hueDiff(h1, h2) {
 
   const backdrop = read('src/features/home/ambient/AmbientBackdrop.tsx');
   check(
-    'A6 native backdrop blurs the thumbnail image itself',
-    /from 'expo-image'/.test(backdrop) &&
-      /blurRadius=\{AMBIENT_GLOW_BLUR_PX\}/.test(backdrop) &&
-      /extractionUrlFor\(thumbnailUrl\)/.test(backdrop),
+    'A6 v152: native backdrop paints the FIELD (average colour) — no image, no blur',
+    !/from 'expo-image'/.test(backdrop) &&
+      !/blurRadius\s*[=:]/.test(backdrop) &&
+      /field\?\.average|field \? field\.average/.test(backdrop),
   );
   check(
-    'A6 native backdrop shapes the glow with the separable ground fades + a radial pastel fallback',
-    /AMBIENT_GLOW_EDGE_STOPS/.test(backdrop) &&
+    'A6 v152: native backdrop shapes the field with the field box fades (shared falloff)',
+    /fieldBoxStops/.test(backdrop) &&
       /LinearGradient/.test(backdrop) &&
       /groundColor/.test(backdrop) &&
-      /AMBIENT_GLOW_NATIVE_OPACITY/.test(backdrop),
+      /fieldColourFor/.test(backdrop),
   );
 
   const backdropWeb = read('src/features/home/ambient/AmbientBackdrop.web.tsx');
@@ -542,19 +548,21 @@ function hueDiff(h1, h2) {
   );
   const glowImageSrc = read('src/features/home/ambient/glowImage.web.ts');
   check(
-    'A6 the web bake blends the shared edge fades into the asset pixels toward the ground (opaque)',
+    'A6 v152: the web bake builds from the FIELD and blends the field fades into the asset pixels toward the ground (opaque)',
     !/destination-out/.test(glowImageSrc) &&
-      /AMBIENT_GLOW_EDGE_STOPS/.test(glowImageSrc) &&
-      /AMBIENT_GLOW_WASH_ALPHA/.test(glowImageSrc) &&
+      /resolveAmbientField/.test(glowImageSrc) &&
+      /fieldRunStops/.test(glowImageSrc) &&
+      !/AMBIENT_GLOW_WASH_ALPHA/.test(glowImageSrc) &&
       /image\/jpeg/.test(glowImageSrc),
   );
 
   const mathSrc = read('src/features/home/ambient/ambientMath.ts');
   check(
-    'A6 ambientMath exports the glow architecture and NOT the v140 field',
-    /AMBIENT_GLOW_BLEED/.test(mathSrc) &&
+    'A6 v152: ambientMath exports the field architecture (and NOT the v140 field profile)',
+    /buildFieldGrid/.test(mathSrc) &&
+      /fieldColourFor/.test(mathSrc) &&
+      /fieldBoxStops/.test(mathSrc) &&
       /AMBIENT_GLOW_EDGE_STOPS/.test(mathSrc) &&
-      /glowEdgeGroundAt/.test(mathSrc) &&
       !/AMBIENT_FIELD_PROFILE/.test(mathSrc) &&
       !/AMBIENT_GLOW_FADES/.test(mathSrc),
   );
@@ -586,8 +594,8 @@ function hueDiff(h1, h2) {
   const sw = read('public/sw.js');
   const buildInfo = read('src/config/buildInfo.ts');
   check(
-    'A6 sw.js + buildInfo in lockstep at v144',
-    sw.includes("haftawari-shell-v144") && buildInfo.includes("haftawari-shell-v144"),
+    'A6 sw.js + buildInfo in lockstep at v152',
+    sw.includes("haftawari-shell-v152") && buildInfo.includes("haftawari-shell-v152"),
   );
 }
 
@@ -606,12 +614,12 @@ function hueDiff(h1, h2) {
     const px = pixelsFromJpegBytes(new Uint8Array(bytes));
     const sampled = px ? strideSamplePixels(px, 24) : null;
     const tint = sampled ? analysePixels(sampled.data, sampled.pixelCount) : null;
-    const pastel = tint ? toPastel(tint.primary) : null;
+    const pastel = tint ? fieldColourFor(tint.primary) : null; // v152: fieldColourFor is the fallback mapping now
     const dh = tint && pastel ? hueDiff(hueOf(pastel), hueOf(tint.primary)) : null;
     check(
-      `A7 ${name}: fallback pastel keeps the frame's hue family (Δhue ≤ 25°)`,
+      `A7 ${name}: fallback field colour keeps the frame's hue family (Δhue ≤ 25°)`,
       !!tint && (dh === null || dh <= 25),
-      tint ? `primary hue ${hueOf(tint.primary)?.toFixed(0)}, pastel hue ${hueOf(pastel)?.toFixed(0)}` : 'no tint',
+      tint ? `primary hue ${hueOf(tint.primary)?.toFixed(0)}, field hue ${hueOf(pastel)?.toFixed(0)}` : 'no tint',
     );
   }
 
@@ -626,9 +634,9 @@ function hueDiff(h1, h2) {
     return analysePixels(data, 24 * 14);
   };
   const blueTint = solid(24, 52, 166);
-  const bluePastel = blueTint ? toPastel(blueTint.primary) : null;
+  const bluePastel = blueTint ? fieldColourFor(blueTint.primary) : null;
   check(
-    'A7 deep-blue frame: fallback pastel stays in the blue family (Δhue ≤ 20°, b > g > r, b − r ≥ 25)',
+    'A7 deep-blue frame: fallback field colour stays in the blue family (Δhue ≤ 20°, b > g > r, b − r ≥ 25)',
     !!bluePastel &&
       hueDiff(hueOf(bluePastel), hueOf({ r: 24, g: 52, b: 166 })) <= 20 &&
       bluePastel.b > bluePastel.g &&
@@ -637,9 +645,9 @@ function hueDiff(h1, h2) {
     bluePastel ? `pastel rgb(${bluePastel.r},${bluePastel.g},${bluePastel.b}), b−r ${bluePastel.b - bluePastel.r}` : 'no tint',
   );
   const goldTint = solid(200, 150, 40);
-  const goldPastel = goldTint ? toPastel(goldTint.primary) : null;
+  const goldPastel = goldTint ? fieldColourFor(goldTint.primary) : null;
   check(
-    'A7 gold frame: fallback pastel stays CLEARLY gold (Δhue ≤ 20°, r − b ≥ 40)',
+    'A7 gold frame: fallback field colour stays CLEARLY gold (Δhue ≤ 20°, r − b ≥ 40)',
     !!goldPastel &&
       hueDiff(hueOf(goldPastel), hueOf({ r: 200, g: 150, b: 40 })) <= 20 &&
       goldPastel.r - goldPastel.b >= 40,

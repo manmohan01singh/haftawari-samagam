@@ -1,96 +1,79 @@
 /**
- * Pre-rendered glow asset — WEB (SW v144).
+ * Pre-rendered glow asset — WEB (SW v144; source rebuilt
+ * SW v152).
  *
- * WHY THIS EXISTS: the v142 web glow was a full-card-size
- * <img> carrying a live CSS `filter: blur(48px) saturate(…)
- * brightness(…)` inside the scrolling feed. The v144 ablation
- * profile (throttled real browser, identical scripted scroll)
- * measured that layer as the feed's dominant scroll cost:
- * 30 long tasks / 2,765 ms with it, 1 long task / 64 ms with
- * the glow layers merely display:none'd. A first fix attempt
- * (pre-blurred asset + a CSS radial mask for the fade) still
- * cost 17 long tasks / 1,296 ms — the MASK over the big layer
- * re-rasters on scroll too; with the mask removed the same
- * asset scrolled at 0 long tasks. And the fade could not
- * live in the asset's ALPHA either (see WHY BLENDED below).
- * So the fade lives HERE, blended into the texture's pixels,
- * and the painted layer is a plain opaque <img>.
+ * WHY PRE-RENDERED: the v142 web glow was a full-card-size
+ * <img> carrying a live CSS `filter: blur(48px)…` inside the
+ * scrolling feed. The v144 ablation profile (throttled real
+ * browser, identical scripted scroll) measured that layer as
+ * the feed's dominant scroll cost: 30 long tasks / 2,765 ms
+ * with it, 1 long task / 64 ms without. A CSS mask over the
+ * layer re-rastered too (17 / 1,296 ms); an alpha-textured
+ * asset broke the bars' backdrop-filter (33 / 2,622 ms). So
+ * the painted layer is a plain OPAQUE <img> whose texture is
+ * baked ONCE per thumbnail + geometry: no filter, no mask,
+ * no alpha — the compositor's fast texture path everywhere.
+ * That discipline is unchanged in v152.
  *
- * THE BAKE, once per thumbnail + frame geometry: the
- * thumbnail (the same small mqdefault variant the tint
- * extraction already fetches) is drawn into a small canvas
- * at the glow frame's aspect, softened by a downscale→
- * upscale round trip plus a small canvas blur, lifted
- * (saturate/brightness) and washed toward white
- * (AMBIENT_GLOW_WASH_ALPHA — the lightness bound that keeps
- * the halo from ever reading as a dark shadow), and finally
- * the separable edge fades are BLENDED INTO ITS PIXELS
- * toward the page ground (gradients of the ground colour
- * sampled from AMBIENT_GLOW_EDGE_STOPS): visibility is the
- * product of a horizontal and a vertical smoothstep factor,
- * each reaching exactly zero at the glow box's edges, where
- * the asset's pixels ARE the ground colour — so its
- * rectangular boundary is invisible on the ground.
- *
- * WHY BLENDED, NOT ALPHA: the first v144 bake dissolved
- * into transparency (an alpha WebP) — and the profile
- * caught the bars' backdrop-filter re-rendering
- * expensively against the big alpha layers (33 long tasks /
- * 2,622 ms; the same assets flattened opaque in-page: 4 /
- * 280 ms, the residue being the flattening observer's own
- * work). An OPAQUE asset takes the compositor's fast
- * texture path everywhere, backdrop-filter included. The
- * one compromise: where the glow box overlaps a neighbour's
- * body (the crown strip), the fade zone's pixels are
- * ground-tinted rather than truly transparent — the two
- * light grounds sit within ~3% of the card surface, and the
- * fade there is already ≥ 84% ground, so the difference is
- * below perception (the same trade v142's overlays made,
- * without their incomplete bottom fade or linear ramps).
+ * THE v152 BAKE — the source is the colour FIELD, never the
+ * picture (research L1; the v142–v148 glow blurred the
+ * thumbnail itself, and its surviving shapes read as dirt):
+ * the thumbnail's 10×6 dominant-colour grid (ambientMath's
+ * buildFieldGrid — saturation-capped, lightened toward
+ * white) is drawn into the frame, softened by a downscale→
+ * upscale round trip until no cell structure remains, and
+ * then the falloff is BLENDED INTO ITS PIXELS toward the
+ * page ground: ground gradients over the four bleed runs,
+ * sampled from fieldRunStops, painted horizontal-axis then
+ * vertical-axis so the two compose multiplicatively to
+ * exactly AMBIENT_FIELD_PEAK · visX · visY — peak 0.50 at
+ * the thumbnail's edge, EXACTLY the ground colour at every
+ * outer edge of the frame, so the rectangle has no visible
+ * boundary and the glow is geometrically confined to the
+ * text-free bleed strips (26 px above, 14 px below with a
+ * hard zero, 20 px into grid gutters).
  *
  * Results are cached in module memory only (a data URL per
  * thumbnail + geometry, capped at MAX_ENTRIES with oldest-
  * first eviction) — deliberately NOT persisted: the tint
  * cache's AsyncStorage lesson (SW v119 quota) says bulk
  * per-URL payloads stay out of storage; re-baking after a
- * relaunch costs a few ms per card off cached image bytes.
+ * relaunch costs a few ms per card off the cached field.
  *
- * FAILURE = null, never an error state: a host that refuses
- * CORS taints the canvas and the bake throws — the backdrop
- * then falls back to the extracted pastel blob, or to no
- * glow (extraction has the same CORS limit, so the two fall
- * together, exactly as tint behaviour has worked since v135).
+ * FAILURE = null, never an error state: no field (the
+ * sample read failed — CORS, network, decode) or a canvas
+ * failure → null, and the backdrop falls back to the field
+ * colour blob, or to no glow.
  */
 import {
-  AMBIENT_GLOW_EDGE_STOPS,
-  AMBIENT_GLOW_WASH_ALPHA,
-  extractionUrlFor,
+  AMBIENT_FIELD_GRID_H,
+  AMBIENT_FIELD_GRID_W,
+  fieldRunStops,
+  type AmbientField,
 } from './ambientMath';
+import { resolveAmbientField } from './ambientCache';
 
 export interface GlowBakeGeometry {
-  /** The glow frame's size (CSS px) — SW v148: the frame IS
-   *  the glow box (the thumbnail's box + the halo on every
-   *  side); the bake canvas takes its aspect from this. */
+  /** The glow frame's size (CSS px) — SW v152: the frame is
+   *  the thumbnail's box grown by the bleeds (26 above, 14
+   *  below, the side bleed into grid gutters). */
   frameW: number;
   frameH: number;
   /** The theme's page ground (#RRGGBB) — the fades blend
    *  toward it, so the asset is ground-specific. */
   groundColor: string;
-  /** Fade run lengths (frame px), each anchored AT the
-   *  frame's own edge and reaching full strength one run
-   *  inward — SW v148: every run is the halo's width, so the
-   *  falloff is the same distance in all four directions
-   *  from the thumbnail the frame surrounds. runX is the
-   *  side bleed (0 on full-bleed cards: the halo runs off
-   *  the screen edge and no horizontal fade is painted). */
-  runX: number;
-  runTop: number;
-  runBottom: number;
+  /** Bleed run lengths (frame px), each anchored AT the
+   *  thumbnail's edge and reaching full ground at the
+   *  frame's edge. bleedX is 0 on full-bleed cards (the
+   *  field runs off the screen edge; no horizontal fade is
+   *  painted). */
+  bleedX: number;
+  bleedTop: number;
+  bleedBottom: number;
 }
 
 const BAKE_W = 200;
 const MAX_ENTRIES = 200;
-const LOAD_TIMEOUT_MS = 6000;
 
 const resolved = new Map<string, string | null>();
 const inFlight = new Map<string, Promise<string | null>>();
@@ -99,9 +82,9 @@ const inFlight = new Map<string, Promise<string | null>>();
  * Bakes run OFF the scroll path: serialized one at a time,
  * each waiting for an idle slot AND for scroll quiet. The
  * v144 profile's lessons, in order: with the assets already
- * baked, the full glow + bars scroll at 0 long tasks — the
- * entire residual cost was mount-time bake work (canvas +
- * JPEG encode) landing inside scroll frames; and a plain
+ * baked, the full glow scrolls at 0 long tasks — the entire
+ * residual cost was mount-time bake work (canvas + JPEG
+ * encode) landing inside scroll frames; and a plain
  * requestIdleCallback was not enough, because its timeout
  * forces execution mid-scroll anyway. So a bake starts only
  * when no scroll/wheel/touch activity has been seen for
@@ -165,7 +148,7 @@ function enqueueBake<T>(task: () => Promise<T>): Promise<T> {
 
 function cacheKey(url: string, g: GlowBakeGeometry): string {
   const bucket = (n: number) => Math.round(n / 4);
-  return `${url}|${bucket(g.frameW)}x${bucket(g.frameH)}|${bucket(g.runX)}|${bucket(g.runTop)}|${g.groundColor}`;
+  return `${url}|f152|${bucket(g.frameW)}x${bucket(g.frameH)}|${bucket(g.bleedX)}|${bucket(g.bleedTop)}|${bucket(g.bleedBottom)}|${g.groundColor}`;
 }
 
 function remember(key: string, value: string | null): void {
@@ -178,32 +161,15 @@ function remember(key: string, value: string | null): void {
   }
 }
 
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    const timer = setTimeout(() => reject(new Error('glow image load timeout')), LOAD_TIMEOUT_MS);
-    img.onload = () => {
-      clearTimeout(timer);
-      resolve(img);
-    };
-    img.onerror = () => {
-      clearTimeout(timer);
-      reject(new Error('glow image load failed'));
-    };
-    if (!src.startsWith('data:')) {
-      img.crossOrigin = 'anonymous';
-    }
-    img.src = src;
-  });
-}
-
 /**
  * Bake the glow asset for a thumbnail URL at a frame
- * geometry: a data URL of the softened, lifted, white-washed
- * thumbnail with the edge fades dissolved into its alpha —
- * or null when the pixels cannot be read (CORS) or the image
- * cannot load. Deduplicated per URL + geometry; never
- * rejects.
+ * geometry: a data URL of the thumbnail's colour FIELD with
+ * the bleed falloffs dissolved into its pixels toward the
+ * page ground — or null when the field cannot be sampled or
+ * the canvas fails. Deduplicated per URL + geometry; never
+ * rejects. The field resolution rides the shared ambient
+ * extraction (its own concurrency limiter); only the canvas
+ * work joins the scroll-quiet bake queue.
  */
 export function resolveGlowImage(url: string, geom: GlowBakeGeometry): Promise<string | null> {
   const key = cacheKey(url, geom);
@@ -214,27 +180,29 @@ export function resolveGlowImage(url: string, geom: GlowBakeGeometry): Promise<s
   }
   const existing = inFlight.get(key);
   if (existing) return existing;
-  const promise = enqueueBake(async () => {
+  const promise = (async () => {
     try {
-      const img = await loadImage(extractionUrlFor(url));
-      const dataUrl = bake(img, geom);
-      remember(key, dataUrl);
-      return dataUrl;
-    } catch {
-      remember(key, null);
-      return null;
+      const field = await resolveAmbientField(url);
+      if (!field) {
+        remember(key, null);
+        return null;
+      }
+      return await enqueueBake(async () => {
+        try {
+          const dataUrl = bake(field, geom);
+          remember(key, dataUrl);
+          return dataUrl;
+        } catch {
+          remember(key, null);
+          return null;
+        }
+      });
     } finally {
       inFlight.delete(key);
     }
-  });
+  })();
   inFlight.set(key, promise);
   return promise;
-}
-
-function groundStops(gradient: CanvasGradient, r: number, g: number, b: number): void {
-  for (const s of AMBIENT_GLOW_EDGE_STOPS) {
-    gradient.addColorStop(s.offset, `rgba(${r}, ${g}, ${b}, ${s.ground})`);
-  }
 }
 
 /** Parse a #RRGGBB theme token into rgb components (the
@@ -247,7 +215,19 @@ function parseGround(hex: string): { r: number; g: number; b: number } {
   return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
 }
 
-function bake(img: HTMLImageElement, g: GlowBakeGeometry): string | null {
+function runStops(
+  gradient: CanvasGradient,
+  r: number,
+  g: number,
+  b: number,
+  peakAxis: boolean,
+): void {
+  for (const s of fieldRunStops(peakAxis)) {
+    gradient.addColorStop(s.offset, `rgba(${r}, ${g}, ${b}, ${s.ground})`);
+  }
+}
+
+function bake(field: AmbientField, g: GlowBakeGeometry): string | null {
   if (g.frameW <= 0 || g.frameH <= 0) return null;
   const scale = BAKE_W / g.frameW;
   const W = BAKE_W;
@@ -258,90 +238,70 @@ function bake(img: HTMLImageElement, g: GlowBakeGeometry): string | null {
   const ctx = main.getContext('2d');
   if (!ctx) return null;
 
-  // Cover-draw with a slight overscan, so the softening steps
-  // never pull a hard image edge (or transparency) into frame.
-  const drawScale = Math.max(W / img.naturalWidth, H / img.naturalHeight) * 1.08;
-  const dw = img.naturalWidth * drawScale;
-  const dh = img.naturalHeight * drawScale;
-  const dx = (W - dw) / 2;
-  const dy = (H - dh) / 2;
-  try {
-    // Canvas filter support varies; where it exists it gives
-    // the lift + a first softening in the same pass. Where it
-    // does not, the draw is plain and the resampling below
-    // still softens — the bake never depends on it.
-    if ('filter' in ctx) {
-      ctx.filter = 'saturate(1.35) brightness(1.07) blur(2px)';
-    }
-  } catch {
-    /* plain draw */
-  }
-  ctx.drawImage(img, dx, dy, dw, dh);
-  try {
-    if ('filter' in ctx) ctx.filter = 'none';
-  } catch {
-    /* noop */
-  }
+  // 1 — THE FIELD: the 10×6 cell grid drawn over the whole
+  // frame with high-quality smoothing. The cells are already
+  // pure colour (the averaging destroyed the picture); the
+  // upscale interpolation is the field's own gradient.
+  const grid = document.createElement('canvas');
+  grid.width = AMBIENT_FIELD_GRID_W;
+  grid.height = AMBIENT_FIELD_GRID_H;
+  const gtx = grid.getContext('2d');
+  if (!gtx) return null;
+  field.cells.forEach((cell, i) => {
+    gtx.fillStyle = `rgb(${cell.r}, ${cell.g}, ${cell.b})`;
+    gtx.fillRect(i % AMBIENT_FIELD_GRID_W, Math.floor(i / AMBIENT_FIELD_GRID_W), 1, 1);
+  });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(grid, 0, 0, W, H);
 
-  // Soften: downscale by 2, then draw back up with smoothing —
-  // the classic cheap blur, and all the glow ever needs (its
-  // destination is a halo, not a picture).
+  // 2 — SOFTEN: downscale by 3, then draw back up with
+  // smoothing — the classic cheap blur, and enough that no
+  // cell boundary can survive into the painted halo.
   const small = document.createElement('canvas');
-  small.width = Math.max(2, Math.floor(W / 2));
-  small.height = Math.max(2, Math.floor(H / 2));
+  small.width = Math.max(2, Math.floor(W / 3));
+  small.height = Math.max(2, Math.floor(H / 3));
   const sctx = small.getContext('2d');
   if (sctx) {
     sctx.drawImage(main, 0, 0, small.width, small.height);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
     ctx.clearRect(0, 0, W, H);
     ctx.drawImage(small, 0, 0, W, H);
   }
 
-  // The lightness bound: wash toward white so the halo's
-  // darkest pixel is bounded — a soft light aura on the light
-  // grounds, never a dark shadow (the user's v142 verdict).
-  ctx.fillStyle = `rgba(255, 255, 255, ${AMBIENT_GLOW_WASH_ALPHA})`;
-  ctx.fillRect(0, 0, W, H);
-
-  // The separable edge fades, blended toward the page
-  // ground. Each gradient runs from a box edge (full ground —
-  // the glow is dissolved there) inward over its run (no
-  // ground — the glow is at full strength); painting the
-  // horizontal pair and the vertical pair in sequence
-  // multiplies the two axes' visibility factors, exactly the
-  // shared profile. The asset stays OPAQUE (see the header:
-  // alpha layers are what the bars' backdrop-filter chokes
-  // on), and at the box edges its pixels are the ground
-  // colour itself, so the rectangle has no visible boundary.
+  // 3 — THE FALLOFF, blended toward the page ground. Each
+  // gradient runs from the thumbnail's edge (its run's
+  // inner end) out to the frame's edge, sampled from
+  // fieldRunStops; painting the horizontal pair first and
+  // the vertical pair second multiplies the two axes'
+  // visibilities, so the composite field strength is
+  // exactly AMBIENT_FIELD_PEAK · visX · visY — and at every
+  // frame edge the pixels ARE the ground colour, so the
+  // rectangle has no visible boundary. The asset stays
+  // OPAQUE (alpha layers are what the bars' backdrop-filter
+  // chokes on — the v144 measurement).
   const { r, g: gg, b } = parseGround(g.groundColor);
-  // SW v148: every fade is anchored AT the frame's own edge —
-  // the frame IS the halo box, so full ground at the edge and
-  // full strength one run inward, on all four sides alike.
-  const runX = g.runX * scale;
-  if (runX >= 1) {
-    const gradL = ctx.createLinearGradient(0, 0, runX, 0);
-    groundStops(gradL, r, gg, b);
+  const bleedX = g.bleedX * scale;
+  if (bleedX >= 1) {
+    const gradL = ctx.createLinearGradient(bleedX, 0, 0, 0);
+    runStops(gradL, r, gg, b, false);
     ctx.fillStyle = gradL;
-    ctx.fillRect(0, 0, runX, H);
-    const gradR = ctx.createLinearGradient(W, 0, W - runX, 0);
-    groundStops(gradR, r, gg, b);
+    ctx.fillRect(0, 0, bleedX, H);
+    const gradR = ctx.createLinearGradient(W - bleedX, 0, W, 0);
+    runStops(gradR, r, gg, b, false);
     ctx.fillStyle = gradR;
-    ctx.fillRect(W - runX, 0, runX, H);
+    ctx.fillRect(W - bleedX, 0, bleedX, H);
   }
-  const runTop = g.runTop * scale;
-  const gradT = ctx.createLinearGradient(0, 0, 0, runTop);
-  groundStops(gradT, r, gg, b);
+  const bleedTop = Math.max(1, g.bleedTop * scale);
+  const gradT = ctx.createLinearGradient(0, bleedTop, 0, 0);
+  runStops(gradT, r, gg, b, true);
   ctx.fillStyle = gradT;
-  ctx.fillRect(0, 0, W, runTop);
-  const runBottom = g.runBottom * scale;
-  const gradB = ctx.createLinearGradient(0, H, 0, H - runBottom);
-  groundStops(gradB, r, gg, b);
+  ctx.fillRect(0, 0, W, bleedTop);
+  const bleedBottom = Math.max(1, g.bleedBottom * scale);
+  const gradB = ctx.createLinearGradient(0, H - bleedBottom, 0, H);
+  runStops(gradB, r, gg, b, true);
   ctx.fillStyle = gradB;
-  ctx.fillRect(0, H - runBottom, W, runBottom);
+  ctx.fillRect(0, H - bleedBottom, W, H);
 
   // Opaque JPEG — small, and on the compositor's fast path.
-  // Throws on a tainted canvas (non-CORS host) — the caller
-  // turns that into the null fallback.
   return main.toDataURL('image/jpeg', 0.85);
 }

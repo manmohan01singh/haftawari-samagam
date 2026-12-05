@@ -14,12 +14,16 @@ import { AdminAvatarRing } from '../common/AdminAvatarRing';
 import { LiveWatchingMetaText } from '../../features/presence/WatchingCount';
 import { CardActionSheet, type CardMenuAction } from '../common/CardActionSheet';
 import { IkOnkarMark } from '../layout/IkOnkarMark';
-import { useAmbientEnabled, useAmbientTint } from '../../features/home/ambient/useAmbientTint';
+import {
+  useAmbientEnabled,
+  useAmbientField,
+  useAmbientTint,
+} from '../../features/home/ambient/useAmbientTint';
 import { AmbientBackdrop } from '../../features/home/ambient/AmbientBackdrop';
 import {
-  AMBIENT_BODY_SURFACE_ALPHA,
-  AMBIENT_GLOW_HALO_PX,
-  withAlpha,
+  AMBIENT_BLEED_BOTTOM_PX,
+  AMBIENT_BLEED_SIDE_PX,
+  AMBIENT_BLEED_TOP_PX,
 } from '../../features/home/ambient/ambientMath';
 
 interface FeedCardProps {
@@ -97,12 +101,15 @@ export const FeedCard = memo(function FeedCard({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const isLive = data.broadcastState === 'live';
   const isUpNext = variant === 'upNext';
-  // Ambient (SW v135; glow SW v142): the gate is the Settings
-  // toggle + light theme. The extracted tint is now only the
-  // glow's fallback colour; the glow itself renders on the gate
-  // (its source is the thumbnail image). With the gate off the
-  // card below renders byte-identically to SW v134.
+  // Ambient (SW v135; glow SW v142; field SW v152): the gate
+  // is the Settings toggle + light theme. The glow's source
+  // is the thumbnail's colour FIELD; the extracted tint is
+  // its fallback colour. With the gate off the card below
+  // renders byte-identically to SW v134.
   const ambientTint = useAmbientTint(ambient && !isUpNext ? data.thumbnailUrl : null);
+  // SW v152: the colour FIELD is the glow's source now (the
+  // tint survives as the fallback colour + diagnostics).
+  const ambientField = useAmbientField(ambient && !isUpNext ? data.thumbnailUrl : null);
   const ambientEnabled = useAmbientEnabled();
   // The card's own measured width decides the glow's side
   // bleed: a full-bleed phone card (card width == window width)
@@ -118,20 +125,21 @@ export const FeedCard = memo(function FeedCard({
     if (w > 0) setCardWidth((prev) => (Math.abs(prev - w) < 1 ? prev : w));
   }, []);
   const glowLive = ambientEnabled && ambient && !isUpNext && !!data.thumbnailUrl;
-  // SW v148 halo geometry: the glow box is the THUMBNAIL's box
-  // grown by the halo on every side. A full-bleed phone card's
-  // thumbnail already touches the screen edges, so its halo
-  // runs off-screen horizontally (side bleed 0); a grid card
-  // also bleeds the halo's width into its side gutters.
+  // SW v152 "feed cinematics" geometry: the glow box is the
+  // THUMBNAIL's box grown by the bleeds only — 26 px above,
+  // 14 px below, and (on grids) 20 px into the side gutters.
+  // A full-bleed phone card's thumbnail already touches the
+  // screen edges, so its field runs off-screen horizontally
+  // (side bleed 0); a grid card bleeds into its gutters.
   const glowSideBleed =
-    glowLive && cardWidth > 0 && cardWidth < windowWidth - 1 ? AMBIENT_GLOW_HALO_PX : 0;
+    glowLive && cardWidth > 0 && cardWidth < windowWidth - 1 ? AMBIENT_BLEED_SIDE_PX : 0;
   // TV fix (SW v104): measured explicit heights for the thumbnail
   // boxes — aspectRatio alone is ignored by old TV Chromium, which
   // collapsed every card thumbnail on the TV Home feed.
   const thumbAspect = useAspectHeight();
-  // The thumbnail's height for the SW v148 halo geometry: the
-  // measured aspect height once layout lands, the aspect-ratio
-  // estimate from the card width before it.
+  // The thumbnail's height for the SW v152 bleed geometry:
+  // the measured aspect height once layout lands, the
+  // aspect-ratio estimate from the card width before it.
   const glowThumbHeight =
     thumbAspect.height ?? (cardWidth > 0 ? cardWidth / layout.thumbnailAspectRatio : 0);
   const upNextAspect = useAspectHeight();
@@ -308,44 +316,11 @@ export const FeedCard = memo(function FeedCard({
     );
   }
 
-  return (
+  // The card body's content (title + channel/meta row),
+  // shared verbatim by the plain body and the SW v152 split
+  // body — one source, so the two forms can never drift.
+  const bodyInner = (
     <>
-    <Pressable
-      onPress={onPress}
-      onLayout={onCardLayout}
-      style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
-      accessibilityRole="button"
-    >
-      {glowLive && glowThumbHeight > 0 ? (
-        <View
-          pointerEvents="none"
-          style={[
-            styles.ambientGlowBox,
-            {
-              // SW v148: the box hugs the thumbnail — the halo's
-              // width above it, the halo's width below its
-              // bottom edge, the halo into the side gutters on
-              // grids. It no longer wraps the whole card.
-              top: -AMBIENT_GLOW_HALO_PX,
-              height: glowThumbHeight + AMBIENT_GLOW_HALO_PX * 2,
-              left: -glowSideBleed,
-              right: -glowSideBleed,
-            },
-          ]}
-        >
-          <AmbientBackdrop
-            tint={ambientTint}
-            thumbnailUrl={data.thumbnailUrl as string}
-            groundColor={colors.pageGround}
-            sideBleed={glowSideBleed}
-            thumbHeight={glowThumbHeight}
-            boxWidth={cardWidth + glowSideBleed * 2}
-            boxHeight={glowThumbHeight + AMBIENT_GLOW_HALO_PX * 2}
-          />
-        </View>
-      ) : null}
-      {thumbnail}
-      <View style={[styles.body, glowLive ? styles.bodyAmbient : null]}>
         <Text style={styles.title} numberOfLines={2} ellipsizeMode="tail">
           {data.title}
         </Text>
@@ -433,7 +408,67 @@ export const FeedCard = memo(function FeedCard({
             ) : null}
           </View>
         </View>
-      </View>
+    </>
+  );
+
+  return (
+    <>
+    <Pressable
+      onPress={onPress}
+      onLayout={onCardLayout}
+      style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
+      accessibilityRole="button"
+    >
+      {glowLive && glowThumbHeight > 0 ? (
+        <View
+          pointerEvents="none"
+          style={[
+            styles.ambientGlowBox,
+            {
+              // SW v152: the box hugs the thumbnail with the
+              // bleeds only — 26 px above it, 14 px below its
+              // bottom edge, the gutter bleed on grids. It
+              // never reaches a text box: above, it dissolves
+              // inside the previous card's bottom padding;
+              // below, inside this body's top padding strip.
+              top: -AMBIENT_BLEED_TOP_PX,
+              height: glowThumbHeight + AMBIENT_BLEED_TOP_PX + AMBIENT_BLEED_BOTTOM_PX,
+              left: -glowSideBleed,
+              right: -glowSideBleed,
+            },
+          ]}
+        >
+          <AmbientBackdrop
+            tint={ambientTint}
+            field={ambientField}
+            thumbnailUrl={data.thumbnailUrl as string}
+            groundColor={colors.pageGround}
+            sideBleed={glowSideBleed}
+            thumbHeight={glowThumbHeight}
+            boxWidth={cardWidth + glowSideBleed * 2}
+            boxHeight={glowThumbHeight + AMBIENT_BLEED_TOP_PX + AMBIENT_BLEED_BOTTOM_PX}
+          />
+        </View>
+      ) : null}
+      {thumbnail}
+      {glowLive ? (
+        <>
+          {/* SW v152 body split: the top padding strip is
+              TRANSPARENT — the glow's below-tail (hard zero
+              at 14 px) dissolves inside it — and everything
+              carrying text sits in the FULLY OPAQUE content
+              below, so no glyph ever stands on colour. Total
+              body height is unchanged: strip (spacing.md) +
+              content (paddingBottom spacing.md) = the old
+              body's padding pair. */}
+          <View style={styles.bodyStrip} />
+          <View style={styles.bodyContent}>
+            {bodyInner}
+          </View>
+        </>
+      ) : (
+        <View style={styles.body}>{bodyInner}</View>
+      )}
     </Pressable>
     {hasMenu ? (
       <CardActionSheet visible={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
@@ -525,25 +560,37 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: spacing.md,
     paddingBottom: spacing.md,
   },
-  // Ambient glow box (SW v142; dissolve SW v144; HALO SW
-  // v148): wraps the THUMBNAIL with the AMBIENT_GLOW_HALO_PX
-  // margin on every side (offsets applied inline — the side
+  // Ambient glow box (SW v142; dissolve SW v144; halo SW
+  // v148; BLEEDS SW v152): wraps the THUMBNAIL with the
+  // bleed margins only (offsets applied inline — the side
   // bleed is geometry-dependent). The glow layer inside
   // (AmbientBackdrop) is clipped to this box and shaped by
-  // the halo falloff, so the aura hugs the thumbnail — above
-  // it, below it and (on grids) beside it — while reaching
-  // zero at every box edge: no visible edge anywhere. Purely
+  // the field falloff, so the aura hugs the thumbnail —
+  // above it, below it and (on grids) beside it — while
+  // reaching exactly zero at every box edge: no visible
+  // edge anywhere, and no reach into any text zone. Purely
   // visual: absolutely positioned, never affects layout.
   ambientGlowBox: {
     position: 'absolute',
   },
-  // With the glow live, the body keeps the theme surface at
-  // AMBIENT_BODY_SURFACE_ALPHA over the glow: the text zone
-  // reads almost plain (the contrast law in ambientMath holds
-  // title ≥ 7:1 / meta ≥ 4.5:1 even over a black glow pixel)
-  // while a whisper of the card's own colours ties the body
-  // to the aura around it.
-  bodyAmbient: { backgroundColor: withAlpha(colors.surface, AMBIENT_BODY_SURFACE_ALPHA) },
+  // SW v152 split body, strip half: the old body's top
+  // padding, TRANSPARENT — the glow's below-tail dissolves
+  // inside it (hard zero at 14 px; the strip is 12). No
+  // background of its own: what shows is the glow layer
+  // beneath, over the page ground.
+  bodyStrip: { height: spacing.md },
+  // SW v152 split body, content half: FULLY OPAQUE theme
+  // surface carrying every glyph the card has (title,
+  // channel, meta) — the v152 guarantee is structural: the
+  // glow cannot paint here, so text contrast is the plain
+  // theme's, unconditionally. (The v142–v148 translucent
+  // "body calm" at 0.96 is gone — shielding text from
+  // colour painted beneath it was the four-round failure.)
+  bodyContent: {
+    backgroundColor: colors.surface,
+    paddingHorizontal: nativeApp.feedCard.bodyPadding,
+    paddingBottom: spacing.md,
+  },
   // QA issue 52: reference card titles are ~15-16px, two lines max.
   // Phase 9 W2: values come from the typography.cardTitle token.
   title: { ...typography.cardTitle, color: colors.text },

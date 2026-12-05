@@ -31,8 +31,13 @@ import { useEffect, useState } from 'react';
 
 import { useTheme } from '../../../theme';
 import { usePreferencesStore } from '../../settings/preferencesStore';
-import type { AmbientTint } from './ambientMath';
-import { getCachedAmbient, resolveAmbient } from './ambientCache';
+import type { AmbientField, AmbientTint } from './ambientMath';
+import {
+  getCachedAmbient,
+  getCachedAmbientField,
+  resolveAmbient,
+  resolveAmbientField,
+} from './ambientCache';
 import { noteAmbientFailed, noteAmbientReady } from './ambientStats';
 
 /** The ambient gate alone: Settings toggle ON + light theme. */
@@ -75,4 +80,39 @@ export function useAmbientTint(thumbnailUrl: string | null): AmbientTint | null 
   const cached = getCachedAmbient(url);
   if (cached !== undefined) return cached;
   return asyncResult && asyncResult.url === url ? asyncResult.tint : null;
+}
+
+/**
+ * The colour FIELD for a thumbnail (SW v152) — the glow's
+ * actual source, resolved through the same gate and the
+ * same shared extraction as the tint. Same derivation
+ * discipline as useAmbientTint: cache-first at render, the
+ * async leg keyed by its URL so a recycled cell never shows
+ * another card's field.
+ */
+export function useAmbientField(thumbnailUrl: string | null): AmbientField | null {
+  const active = useAmbientEnabled() && !!thumbnailUrl;
+  const url = active ? thumbnailUrl : null;
+
+  const [asyncResult, setAsyncResult] = useState<{
+    url: string;
+    field: AmbientField | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!url) return;
+    if (getCachedAmbientField(url) !== undefined) return;
+    let cancelled = false;
+    void resolveAmbientField(url).then((resolved) => {
+      if (!cancelled) setAsyncResult({ url, field: resolved });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
+
+  if (!url) return null;
+  const cached = getCachedAmbientField(url);
+  if (cached !== undefined) return cached;
+  return asyncResult && asyncResult.url === url ? asyncResult.field : null;
 }

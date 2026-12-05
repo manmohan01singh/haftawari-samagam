@@ -46,7 +46,14 @@
  *       Shorts wordmark + a Search action.
  *   V1  sw.js + buildInfo agree on haftawari-shell-v148.
  *
- * Run:  node scripts/verify-v148-flows.mjs   (exit 1 on FAIL)
+ * SW v152 SUPERSESSION NOTE: the ambient checks A1–A4
+ * describe the v148 halo mechanism, which the user rejected
+ * on his phone and SW v152 replaced with the confined
+ * colour-field design (verify-v152-flows.mjs carries the
+ * live contract); V1's version pin is likewise superseded.
+ * The header checks H1–H5 and Shorts checks S1–S4 remain
+ * live descriptions of the current app.
+ * * Run:  node scripts/verify-v148-flows.mjs   (exit 1 on FAIL)
  */
 
 import { createRequire } from 'node:module';

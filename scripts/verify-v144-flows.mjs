@@ -7,6 +7,14 @@
  * verify-v135-flows.mjs A3; the perf evidence lives in
  * ~/workspace/v144/profile-*.json.
  * Run: node scripts/verify-v144-flows.mjs
+ *
+ * SW v152 SUPERSESSION NOTE: the ambient pipeline checks
+ * (P2/P7/F1/F4/F5 and friends) describe the v144–v148
+ * picture-glow mechanisms, since replaced by the confined
+ * colour-field design (verify-v152-flows.mjs carries the
+ * live contract). The pre-render discipline this round
+ * established (baked asset, no live filter/mask, scroll-
+ * quiet gating) remains in force and is asserted there.
  */
 import { readFileSync } from 'node:fs';
 
