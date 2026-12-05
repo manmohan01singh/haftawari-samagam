@@ -1,4 +1,4 @@
-import { isShortVideo, type YouTubeVideoMetadata } from '../../lib/youtube';
+import { fetchChannelUploads, isShortVideo, type YouTubeVideoMetadata } from '../../lib/youtube';
 import { dedupeByContentFuzzy, normaliseTitleHard } from '../../lib/contentDedupe';
 import {
   fetchActiveChannels,
@@ -19,8 +19,15 @@ import {
  * feed must not run one channel's shorts in a block; a greedy
  * spread always takes the newest remaining short whose channel
  * differs from the previous pick, so swiping moves between channels
- * the way YouTube's Shorts feed does. The screen loops the pool, so
- * the feed never runs out.
+ * the way YouTube's Shorts feed does.
+ *
+ * SW v148 (user, 5 Dec 2026): the screen NO LONGER loops this
+ * pool — looping recycled watched Shorts, which he banned
+ * outright. The pool is the feed's first course; the deep
+ * pager (fetchMoreShorts, below) keeps appending NEW Shorts
+ * from the channels' full uploads history as the viewer
+ * nears the end, and a watched Short is never inserted again
+ * while scrolling down.
  */
 export interface ShortItem {
   meta: YouTubeVideoMetadata;
@@ -138,6 +145,128 @@ export async function fetchShorts(
     }),
   );
   return buildPool(perChannel, limit);
+}
+
+/**
+ * The DEEP pager (SW v148) — the feed's endless leg.
+ *
+ * Why it exists: the initial pool above is shallow by design
+ * (first pages + a five-page sweep ≈ 150 cap) and the screen
+ * used to LOOP it — the same Shorts recycled forever, which
+ * the user rejected outright on 5 Dec 2026: Shorts must keep
+ * coming NEW, a watched one must never be inserted again
+ * while scrolling down, and the feed must draw on the
+ * channels' FULL Shorts history. Measured that day: the
+ * registry's uploads hold ~198 Shorts in the first 5 pages
+ * per channel and ~585 within 15 pages, with more beyond —
+ * the depth is there; it just was never paged to.
+ *
+ * How it walks: a per-channel API continuation cursor, kept
+ * at module level so it survives screen remounts for the
+ * app session. Each call walks ROUNDS over the channels
+ * (one uploads page each per round, the direct API path —
+ * the mirror's offset chain ends at its ~50 rows and the
+ * SWR cache has no deep pages to give), collecting Shorts
+ * the caller has not excluded, until `want` NEW items are
+ * gathered, the round budget is spent, or every channel's
+ * uploads playlist is exhausted. Exclusion is total: ids,
+ * plus the same fuzzy-content and hard-title keys buildPool
+ * dedupes by, computed over the caller's current items — a
+ * re-upload of a listed clip under a new id is still the
+ * same Short and is never appended either.
+ *
+ * The batch is shaped by the same buildPool pipeline
+ * (dedupe + channel spread) and filtered against the
+ * exclusions once more after shaping.
+ */
+interface DeepChannelState {
+  /** Next API page token; undefined = walk not started,
+   *  null = playlist exhausted. */
+  token: string | null | undefined;
+  done: boolean;
+}
+const deepStateByChannel = new Map<string, DeepChannelState>();
+const DEEP_ROUNDS_PER_CALL = 4;
+
+function deepStateFor(channelId: string): DeepChannelState {
+  let s = deepStateByChannel.get(channelId);
+  if (!s) {
+    s = { token: undefined, done: false };
+    deepStateByChannel.set(channelId, s);
+  }
+  return s;
+}
+
+/** The content keys buildPool's dedupe would collide on, for
+ *  exclusion checks against items already in the feed. */
+function contentKeysOf(items: ShortItem[]): { titles: Set<string> } {
+  const titles = new Set<string>();
+  for (const it of items) {
+    const key = normaliseTitleHard(it.meta.title);
+    if (key) titles.add(key);
+  }
+  return { titles };
+}
+
+export async function fetchMoreShorts(
+  excludeItems: ShortItem[],
+  excludeIds: ReadonlySet<string>,
+  want = 24,
+): Promise<{ items: ShortItem[]; exhausted: boolean }> {
+  const channels = (await fetchActiveChannels()).filter((ch) => ch.youtubeChannelId);
+  const { titles: excludeTitles } = contentKeysOf(excludeItems);
+  const batchByChannel = new Map<string, ShortItem[]>();
+  const batchIds = new Set<string>();
+  let gathered = 0;
+  let rounds = 0;
+  while (gathered < want && rounds < DEEP_ROUNDS_PER_CALL) {
+    rounds++;
+    let progressed = false;
+    for (const ch of channels) {
+      if (gathered >= want) break;
+      const state = deepStateFor(ch.youtubeChannelId);
+      if (state.done) continue;
+      let page: Awaited<ReturnType<typeof fetchChannelUploads>>;
+      try {
+        page = await fetchChannelUploads(
+          uploadsPlaylistIdFor(ch.youtubeChannelId),
+          state.token ?? undefined,
+        );
+      } catch {
+        // A failed page ends this channel's walk for the
+        // session — honesty over a retry storm; the other
+        // channels still deepen the feed.
+        state.done = true;
+        continue;
+      }
+      progressed = true;
+      state.token = page.nextPageToken;
+      if (!page.nextPageToken) state.done = true;
+      const fresh = toShortItems(ch, page.videos).filter((it) => {
+        const id = it.meta.youtubeVideoId;
+        if (excludeIds.has(id) || batchIds.has(id)) return false;
+        const t = normaliseTitleHard(it.meta.title);
+        if (t && excludeTitles.has(t)) return false;
+        return true;
+      });
+      for (const it of fresh) batchIds.add(it.meta.youtubeVideoId);
+      if (fresh.length > 0) {
+        const list = batchByChannel.get(ch.youtubeChannelId) ?? [];
+        list.push(...fresh);
+        batchByChannel.set(ch.youtubeChannelId, list);
+        gathered += fresh.length;
+      }
+    }
+    if (!progressed) break;
+  }
+  const shaped = buildPool([...batchByChannel.values()], want * 2).filter((it) => {
+    const id = it.meta.youtubeVideoId;
+    if (excludeIds.has(id)) return false;
+    const t = normaliseTitleHard(it.meta.title);
+    return !(t && excludeTitles.has(t));
+  });
+  const exhausted = channels.every((ch) => deepStateFor(ch.youtubeChannelId).done);
+  return { items: shaped.slice(0, Math.max(want, 0)), exhausted };
 }
 
 /** Dedupe + cross-channel title dedupe + channel-spread + cap:

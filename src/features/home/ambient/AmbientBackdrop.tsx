@@ -5,38 +5,40 @@
  * The user's chosen direction after rejecting v139 (invisible)
  * and v140 (a flat colour field — "sohna nhi a"): a TRUE
  * BLURRED GLOW whose source is the card's own thumbnail image.
- * This component fills the card's glow box (FeedCard bleeds it
- * past the card on every side — AMBIENT_GLOW_BLEED) and paints:
+ * This component fills the card's glow box (FeedCard grows it
+ * past the THUMBNAIL on every side — AMBIENT_GLOW_HALO_PX)
+ * and paints:
  *
- *  1. THE GLOW IMAGE — the thumbnail again, in a frame grown
- *     AMBIENT_GLOW_EXPAND past the thumbnail at the top and
- *     sides and reaching all the way DOWN to the glow box's
- *     bottom edge, blurred at AMBIENT_GLOW_BLUR_PX (expo-image
+ *  1. THE GLOW IMAGE — the thumbnail again, filling the
+ *     halo box exactly (SW v148: the thumbnail's box grown by
+ *     AMBIENT_GLOW_HALO_PX on EVERY side, above and below
+ *     alike), blurred at AMBIENT_GLOW_BLUR_PX (expo-image
  *     blurRadius — a load-time, cached transform, not a
- *     per-frame filter). The blur's own edge falloff lands far
- *     outside the box, so the aura around the card is the
+ *     per-frame filter). The aura around the thumbnail is the
  *     image's blurred interior: saturated, true-coloured
  *     (blue glows blue, gold glows gold). It renders at
  *     AMBIENT_GLOW_NATIVE_OPACITY over the page ground — the
- *     SW v144 lightness bound, so the halo reads light and
- *     airy, never the dark shadow the user rejected in v142.
- *     The displayed thumbnail is a different element entirely
+ *     lightness bound, so the halo reads light and airy,
+ *     never the dark shadow the user rejected in v142. The
+ *     displayed thumbnail is a different element entirely
  *     and stays pixel-identical — this copy is decoration
  *     behind it.
- *  2. THE SEPARABLE EDGE FADES (SW v144) — two ground-colour
- *     gradient overlays, one horizontal and one vertical,
- *     sampled from AMBIENT_GLOW_EDGE_STOPS. Each paints ground
- *     at alpha 1 at its pair of box edges, falling along a
- *     smoothstep to 0 at its run's end; painted in sequence
- *     they multiply, so the glow's visibility is the product
- *     of the two axes' factors — the same profile the web
- *     backdrop bakes into its asset's alpha. The v142 shaping
- *     (four linear strips, the bottom one stopping at 0.55
- *     ground on the theory that the next card's crown would
- *     cover the hand-over) left a strict strip line wherever
- *     the neighbour did not cover; a fade that reaches FULL
- *     ground at its own box's edges, with no slope break, has
- *     no boundary for any scroll position to expose.
+ *  2. THE SEPARABLE EDGE FADES — two ground-colour gradient
+ *     overlays, one horizontal and one vertical, sampled from
+ *     AMBIENT_GLOW_EDGE_STOPS. Each paints ground at alpha 1
+ *     at its pair of box edges, falling along a smoothstep to
+ *     0 at its run's end; painted in sequence they multiply,
+ *     so the glow's visibility is the product of the two
+ *     axes' factors — the same profile the web backdrop bakes
+ *     into its asset's pixels. SW v148: every run is the
+ *     halo's own width, so the falloff is the same distance
+ *     from the thumbnail in all four directions — strongest
+ *     hugging the thumbnail, dissolved at the halo's edge,
+ *     with no slope break and no boundary for any scroll
+ *     position to expose. (The v142–v144 card-size frame was
+ *     rejected by the user on 5 Dec 2026: its visible strips
+ *     read as a straight bar and the glow never truly
+ *     surrounded the thumbnail.)
  *
  * FALLBACK: if the image cannot load/blur, the extracted
  * pastel (AmbientTint) paints a soft radial blob on the same
@@ -55,13 +57,9 @@ import { Image as ExpoImage } from 'expo-image';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
 
 import {
-  AMBIENT_GLOW_BLEED,
   AMBIENT_GLOW_BLUR_PX,
-  AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION,
-  AMBIENT_GLOW_EDGE_RUN_TOP_PX,
-  AMBIENT_GLOW_EDGE_RUN_X_FRACTION,
   AMBIENT_GLOW_EDGE_STOPS,
-  AMBIENT_GLOW_EXPAND,
+  AMBIENT_GLOW_HALO_PX,
   AMBIENT_GLOW_NATIVE_OPACITY,
   extractionUrlFor,
   rgbCss,
@@ -77,15 +75,16 @@ export interface AmbientBackdropProps {
   thumbnailUrl: string;
   /** The theme's flat page ground — the fade overlays' colour. */
   groundColor: string;
-  /** How far the glow box extends past the card's sides
-   *  (0 on full-bleed phone cards, AMBIENT_GLOW_BLEED.side on
-   *  grids) — the glow image's frame is anchored to the
-   *  thumbnail, whose inset inside the box is this value. */
+  /** How far the glow box extends past the thumbnail's
+   *  sides (0 on full-bleed phone cards, AMBIENT_GLOW_HALO_PX
+   *  on grids) — the horizontal fade runs derive from it. */
   sideBleed: number;
   /** The card thumbnail's measured height (px). */
   thumbHeight: number;
-  /** The glow box's full size (card + bleeds), measured by
-   *  FeedCard — the vertical fade runs derive from it. */
+  /** The glow box's full size (the thumbnail's box + the
+   *  halo on every side), measured by FeedCard — SW v148:
+   *  the glow image fills exactly this box and the vertical
+   *  fade runs are the halo's height within it. */
   boxWidth: number;
   boxHeight: number;
 }
@@ -119,7 +118,7 @@ export function AmbientBackdrop({
   groundColor,
   sideBleed,
   thumbHeight,
-  boxWidth: _boxWidth,
+  boxWidth,
   boxHeight,
 }: AmbientBackdropProps) {
   const rawId = useId();
@@ -151,12 +150,17 @@ export function AmbientBackdrop({
   if (thumbHeight <= 0) return null;
 
   const pastel = tint ? rgbCss(toPastel(tint.primary)) : null;
-  const runXPct = AMBIENT_GLOW_EDGE_RUN_X_FRACTION * 100;
-  const topRunPct =
-    boxHeight > 0 ? Math.min(45, (AMBIENT_GLOW_EDGE_RUN_TOP_PX / boxHeight) * 100) : 20;
-  const bottomRunPct = AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION * 100;
+  // SW v148 halo runs: the side bleed horizontally, the halo
+  // vertically — the same distance from the thumbnail on
+  // every side, exactly like the web bake.
+  const runXPct = boxWidth > 0 ? Math.min(45, (sideBleed / boxWidth) * 100) : 0;
+  const runYPct =
+    boxHeight > 0 ? Math.min(45, (AMBIENT_GLOW_HALO_PX / boxHeight) * 100) : 20;
   const xStops = axisStops(runXPct, runXPct);
-  const yStops = axisStops(topRunPct, bottomRunPct);
+  const yStops = axisStops(runYPct, runYPct);
+  // The fallback blob centres on the thumbnail (SW v148).
+  const blobCentrePct =
+    boxHeight > 0 ? ((AMBIENT_GLOW_HALO_PX + thumbHeight / 2) / boxHeight) * 100 : 50;
 
   return (
     <Animated.View pointerEvents="none" style={[styles.fill, { opacity }]}>
@@ -169,7 +173,7 @@ export function AmbientBackdrop({
           style={styles.layer}
         >
           <Defs>
-            <RadialGradient id={`ab${uid}`} cx="50%" cy="24%" rx="95%" ry="62%">
+            <RadialGradient id={`ab${uid}`} cx="50%" cy={`${blobCentrePct}%`} rx="95%" ry="62%">
               <Stop offset="0%" stopColor={pastel} stopOpacity={0.55} />
               <Stop offset="55%" stopColor={pastel} stopOpacity={0.2} />
               <Stop offset="100%" stopColor={pastel} stopOpacity={0} />
@@ -182,14 +186,15 @@ export function AmbientBackdrop({
           recyclingKey={thumbnailUrl}
           source={{ uri: extractionUrlFor(thumbnailUrl) }}
           style={{
+            // SW v148: the glow image fills the halo box
+            // exactly — the thumbnail's box + the halo on
+            // every side — and the gradient overlays shape
+            // its falloff from the thumbnail outward.
             position: 'absolute',
-            left: sideBleed - AMBIENT_GLOW_EXPAND,
-            right: sideBleed - AMBIENT_GLOW_EXPAND,
-            top: AMBIENT_GLOW_BLEED.top - AMBIENT_GLOW_EXPAND,
-            height:
-              boxHeight > 0
-                ? boxHeight - AMBIENT_GLOW_BLEED.top + AMBIENT_GLOW_EXPAND
-                : thumbHeight + AMBIENT_GLOW_EXPAND * 2,
+            left: 0,
+            right: 0,
+            top: 0,
+            height: boxHeight > 0 ? boxHeight : thumbHeight + AMBIENT_GLOW_HALO_PX * 2,
             opacity: AMBIENT_GLOW_NATIVE_OPACITY,
           }}
           contentFit="cover"

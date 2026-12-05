@@ -363,14 +363,49 @@ export function HomeScreen({ navigation }: Props) {
   // column and the phone layout is untouched.
   const wideCards = windowWidth >= 1024;
   // SW v143 (user, 4 Dec 2026): on Home the header block (app bar +
-  // chips row) HIDES when the feed scrolls deeper and RETURNS the
-  // moment it scrolls back toward the top — standard YouTube-app
-  // behaviour. The block stays IN FLOW and its height animates to
-  // zero, so the feed reclaims the space smoothly (no jump, no
-  // overlay, no inset change). Wide/TV layouts (>= 1024, the
-  // v131/v132 keyboard/focus surface) keep a STATIC header: a
-  // collapsing bar would fight remote focus there. The bottom nav
+  // chips row) HIDES when the feed scrolls deeper and RETURNS when
+  // it scrolls back toward the top — standard YouTube-app
+  // behaviour. Wide/TV layouts (>= 1024, the v131/v132
+  // keyboard/focus surface) keep a STATIC header. The bottom nav
   // never hides (MainTabs/BottomNav are untouched by this).
+  //
+  // SW v148 REBUILD (user report, 5 Dec 2026: "one more scroll
+  // down and the header flickers, then hides FOREVER and never
+  // returns" — screenshot: Home at its top with NO header). The
+  // v143 build carried three structural defects, each reproduced
+  // or read out of the code in the v148 round:
+  //  1. PER-EVENT thresholds: a show needed ONE scroll event with
+  //     dy < -8. A slow, gentle scroll up emits many small events
+  //     (dy -2..-6 each) — none ever crossed the threshold, so the
+  //     header stayed hidden until the offset reached y <= 48 AND
+  //     an event fired there. Harness repro (v147 build): 1,600 px
+  //     of slow upward scrolling left the header at openness 0.
+  //  2. IN-FLOW collapse: the block's height animated 104 -> 0 in
+  //     the layout, so the list's viewport resized mid-scroll —
+  //     the resize itself feeds back into scroll offsets (clamping
+  //     + synthetic events), which is the visible flicker at the
+  //     seam and can re-trigger the hide right after a show.
+  //  3. UNOWNED animation: every flip started a new JS-thread
+  //     timing without stopping the previous one, and the ref
+  //     guard in setHeaderHiddenBoth could then refuse to re-run
+  //     the show path while the painted value sat desynced from
+  //     state — a header that can never come back.
+  // The rebuild removes all three mechanisms, not their symptoms:
+  //  - the block is an ABSOLUTE OVERLAY (translateY transform,
+  //    native driver) — it never participates in layout, so no
+  //    resize, no offset feedback, no flicker seam. The lists
+  //    carry a constant top padding of the block's height, so at
+  //    rest the first card sits below the bar exactly as before,
+  //    and scrolled content reclaims the strip as the bar slides
+  //    away (the YouTube model).
+  //  - direction detection ACCUMULATES dy with hysteresis: hide
+  //    after 28 px of sustained downward travel (and only past
+  //    the block's own height + a margin), show after just 10 px
+  //    of sustained upward travel — a slow scroll up counts,
+  //    because its small events add up. y <= 48 always shows, and
+  //    a scroll that ENDS moving up restores the bar too.
+  //  - ONE animation handle, stopped before every restart, with
+  //    the completion callback re-pinning the value to state.
   const headerHideEnabled = windowWidth < 1024;
   // useState-held (not a ref) so the interpolations below read
   // it without tripping react-hooks/refs — the value is stable
@@ -386,21 +421,35 @@ export function HomeScreen({ navigation }: Props) {
     headerHiddenRef.current = hidden;
     setHeaderHidden(hidden);
   }, []);
+  const headerAnimHandleRef = useRef<Animated.CompositeAnimation | null>(null);
   useEffect(() => {
-    Animated.timing(headerAnim, {
+    headerAnimHandleRef.current?.stop();
+    const anim = Animated.timing(headerAnim, {
       toValue: headerHidden ? 1 : 0,
-      duration: 200,
+      duration: 180,
       easing: Easing.out(Easing.cubic),
-      useNativeDriver: false,
-    }).start();
+      useNativeDriver: true,
+    });
+    headerAnimHandleRef.current = anim;
+    anim.start(({ finished }) => {
+      // Re-pin on completion: the painted value and the state can
+      // never sit desynced (v143 defect 3) — if a later flip owns
+      // the value instead, `finished` is false and this is a no-op.
+      if (finished) headerAnim.setValue(headerHidden ? 1 : 0);
+    });
+    return () => {
+      anim.stop();
+    };
   }, [headerAnim, headerHidden]);
   // A resize into a wide/TV layout restores a hidden header.
   useEffect(() => {
     if (!headerHideEnabled) setHeaderHiddenBoth(false);
   }, [headerHideEnabled, setHeaderHiddenBoth]);
   const lastFeedYRef = useRef(0);
-  // Cheap by construction: reads one number per throttled scroll
-  // event, touches state only when the shown/hidden side flips.
+  // Signed accumulation of travel in the CURRENT direction
+  // (hysteresis): resets whenever the direction flips, so jitter
+  // around a standstill can never sum into a spurious flip.
+  const headerAccumRef = useRef(0);
   const handleFeedScrollForHeader = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const y = e.nativeEvent.contentOffset.y;
@@ -409,26 +458,30 @@ export function HomeScreen({ navigation }: Props) {
       if (!headerHideEnabled) return;
       // At (or pulled above) the top the header is always shown.
       if (y <= 48) {
+        headerAccumRef.current = 0;
         setHeaderHiddenBoth(false);
         return;
       }
       const dy = y - last;
-      if (dy > 8 && y > 140) setHeaderHiddenBoth(true);
-      else if (dy < -8) setHeaderHiddenBoth(false);
+      if (dy > 0) {
+        headerAccumRef.current = headerAccumRef.current > 0 ? headerAccumRef.current + dy : dy;
+        if (headerAccumRef.current >= 28 && y > headerBlockH + 36) {
+          setHeaderHiddenBoth(true);
+        }
+      } else if (dy < 0) {
+        headerAccumRef.current = headerAccumRef.current < 0 ? headerAccumRef.current + dy : dy;
+        if (headerAccumRef.current <= -10) setHeaderHiddenBoth(false);
+      }
     },
-    [headerHideEnabled, setHeaderHiddenBoth],
+    [headerHideEnabled, setHeaderHiddenBoth, headerBlockH],
   );
-  const headerClipStyle = useMemo(
-    () => ({
-      height: headerAnim.interpolate({
-        inputRange: [0, 1],
-        outputRange: [headerBlockH, 0],
-      }),
-      overflow: 'hidden' as const,
-    }),
-    [headerAnim, headerBlockH],
-  );
-  const headerSlideStyle = useMemo(
+  // A scroll that ENDS while travelling up leaves the header
+  // shown — the last thing the user's gesture asked for.
+  const handleFeedScrollEndForHeader = useCallback(() => {
+    if (!headerHideEnabled) return;
+    if (headerAccumRef.current < 0) setHeaderHiddenBoth(false);
+  }, [headerHideEnabled, setHeaderHiddenBoth]);
+  const headerOverlayStyle = useMemo(
     () => ({
       transform: [
         {
@@ -444,6 +497,12 @@ export function HomeScreen({ navigation }: Props) {
   const handleHeaderBlockLayout = useCallback(
     (e: { nativeEvent: { layout: { height: number } } }) => {
       const h = e.nativeEvent.layout.height;
+      // Only a plausible full block height may land: a clipped or
+      // mid-animation measurement (the v143 slide lived inside a
+      // height-animating clip, whose children some Android builds
+      // measure at the CLIPPED height) must never shrink the
+      // geometry the show path depends on.
+      if (h < 40 || h > 320) return;
       setHeaderBlockH((prev) => (Math.abs(prev - h) > 0.5 ? h : prev));
     },
     [],
@@ -1439,6 +1498,7 @@ export function HomeScreen({ navigation }: Props) {
       // new filter starts from a clean top, header shown.
       setHeaderHiddenBoth(false);
       lastFeedYRef.current = 0;
+      headerAccumRef.current = 0;
       // No setLoading(true) here anymore: startFeed's
       // keepPreviousData path decides what shows (cache / current
       // list / skeleton only when the screen is truly empty).
@@ -2475,36 +2535,15 @@ export function HomeScreen({ navigation }: Props) {
 
   return (
     <View style={styles.container}>
-      {/* SW v143: the header block rides inside the collapse clip —
-          its height animates to 0 on a deep scroll (see the v143
-          block above) while the inner slide carries the bar + chips
-          up and out. On wide/TV layouts the anim value never leaves
-          0, so the block renders at its natural height, static. */}
-      <Animated.View style={headerClipStyle}>
-        <Animated.View style={headerSlideStyle} onLayout={handleHeaderBlockLayout}>
-          <View style={styles.headerBlock}>
-            <AppHeader
-              onSearchPress={() => navigation.navigate('Search')}
-              onAccountPress={() => navigation.navigate('Account')}
-              avatarUrl={profile?.avatar_url ?? null}
-              avatarInitial={initial}
-            />
-            {/* Phase 11: the topic chips row sits directly under the
-                header (the YouTube pattern from the user's screenshot)
-                and is the feed's ONE filter row. It replaces the old
-                Home/Subs/Live segment row on this screen: Subscriptions
-                stays in the bottom tab bar, and the Live chip is a real
-                feed filter (every channel's live broadcast). */}
-            <ChipsRow chips={[...HOME_CHIPS]} selected={selectedChip} onSelect={handleSelectChip} />
-          </View>
-        </Animated.View>
-      </Animated.View>
-
+      {/* SW v148: the header block is rendered as an OVERLAY at
+          the END of this container (see below) — never in flow. */}
       {notConfigured ? (
-        <EmptyState
-          title="Backend not configured"
-          message="Samagams will appear here once the app is connected to its data sources."
-        />
+        <View style={{ flex: 1, paddingTop: headerBlockH }}>
+          <EmptyState
+            title="Backend not configured"
+            message="Samagams will appear here once the app is connected to its data sources."
+          />
+        </View>
       ) : selectedChip === SESSIONS_CHIP ? (
         // The Sessions view (user order, 30 Nov 2026): every real
         // session grouped like the Sessions list — live first,
@@ -2513,10 +2552,12 @@ export function HomeScreen({ navigation }: Props) {
         // check that drives the header cards (fetch + realtime),
         // so it is never stale and never invented.
         sessionsEmpty ? (
+          <View style={{ flex: 1, paddingTop: headerBlockH }}>
           <EmptyState
             title="No samagam sessions yet"
             message="Samagam Sessions are live samagam broadcasts for the whole sangat — when one is announced it will appear here, play live for everyone together at the scheduled time (a pre-recorded kirtan samagam played live at that time, or a live channel stream), and stay listed after it finishes."
           />
+          </View>
         ) : columns > 1 ? (
           // Wide grid (SW v109, #10): sections flattened into
           // header / card-row / empty-line rows (sessionRows);
@@ -2525,6 +2566,8 @@ export function HomeScreen({ navigation }: Props) {
           <FlatList
             ref={sessionsGridListRef}
             onScroll={handleFeedScrollForHeader}
+            onScrollEndDrag={handleFeedScrollEndForHeader}
+            onMomentumScrollEnd={handleFeedScrollEndForHeader}
             scrollEventThrottle={16}
             key={`sessions-grid-${columns}`}
             data={sessionRows}
@@ -2569,14 +2612,21 @@ export function HomeScreen({ navigation }: Props) {
               );
             }}
             contentContainerStyle={{
+              paddingTop: headerBlockH,
               paddingBottom: layout.bottomNavHeight + insets.bottom + 24 + dockInset,
             }}
             {...FEED_LIST_PERF}
+            // SW v148: session cards carry ambient glow boxes
+            // that overflow their cells — see the feed list's
+            // note below. Same clipping rule here.
+            removeClippedSubviews={false}
           />
         ) : (
           <SectionList
             ref={sessionsSectionListRef}
             onScroll={handleFeedScrollForHeader}
+            onScrollEndDrag={handleFeedScrollEndForHeader}
+            onMomentumScrollEnd={handleFeedScrollEndForHeader}
             scrollEventThrottle={16}
             onScrollToIndexFailed={() => {
               // Catalogue #11 fallback: if the anchored location
@@ -2618,13 +2668,15 @@ export function HomeScreen({ navigation }: Props) {
             }}
             stickySectionHeadersEnabled={false}
             contentContainerStyle={{
+              paddingTop: headerBlockH,
               paddingBottom: layout.bottomNavHeight + insets.bottom + 24 + dockInset,
             }}
             {...FEED_LIST_PERF}
+            removeClippedSubviews={false}
           />
         )
       ) : loading && items.length === 0 ? (
-        <View>
+        <View style={{ paddingTop: headerBlockH }}>
           {/* Skeleton-first loading (Chat 2 fault 1, 28 Nov 2026):
               the structure of the feed is visible immediately and a
               plain caption says what is happening. NO Ik Onkar mark
@@ -2656,28 +2708,30 @@ export function HomeScreen({ navigation }: Props) {
         // The empty state carries its own way out (audit A5): a
         // filtered empty offers "Show all"; the All empty — which can
         // also mean a transient failure — offers "Try again".
-        <EmptyState
-          title={
-            feedFailed && selectedChip === ALL_CHIP
-              ? "Couldn't load the feed"
-              : selectedChip === ALL_CHIP
-                ? 'No samagams yet'
-                : 'Nothing in this filter yet'
-          }
-          message={
-            feedFailed && selectedChip === ALL_CHIP
-              ? 'The recordings could not be fetched. Please check your connection and try again.'
-              : selectedChip === ALL_CHIP
-                ? 'Recordings from the sangat channels will appear here.'
-                : `No videos match "${selectedChip}" yet — try another chip.`
-          }
-          actionLabel={selectedChip === ALL_CHIP ? 'Try again' : 'Show all'}
-          onAction={
-            selectedChip === ALL_CHIP
-              ? onRefresh
-              : () => handleSelectChip(ALL_CHIP)
-          }
-        />
+        <View style={{ flex: 1, paddingTop: headerBlockH }}>
+          <EmptyState
+            title={
+              feedFailed && selectedChip === ALL_CHIP
+                ? "Couldn't load the feed"
+                : selectedChip === ALL_CHIP
+                  ? 'No samagams yet'
+                  : 'Nothing in this filter yet'
+            }
+            message={
+              feedFailed && selectedChip === ALL_CHIP
+                ? 'The recordings could not be fetched. Please check your connection and try again.'
+                : selectedChip === ALL_CHIP
+                  ? 'Recordings from the sangat channels will appear here.'
+                  : `No videos match "${selectedChip}" yet — try another chip.`
+            }
+            actionLabel={selectedChip === ALL_CHIP ? 'Try again' : 'Show all'}
+            onAction={
+              selectedChip === ALL_CHIP
+                ? onRefresh
+                : () => handleSelectChip(ALL_CHIP)
+            }
+          />
+        </View>
       ) : (
         <View style={styles.ptrWrap}>
           {ptr.indicator}
@@ -2686,10 +2740,12 @@ export function HomeScreen({ navigation }: Props) {
             onScroll={(e) => {
               // Compose, never replace: the web pull-to-refresh
               // tracker keeps its own onScroll (spread above), and
-              // the v143 header hide rides the same events.
+              // the v148 header hide rides the same events.
               ptr.listProps.onScroll?.(e);
               handleFeedScrollForHeader(e);
             }}
+            onScrollEndDrag={handleFeedScrollEndForHeader}
+            onMomentumScrollEnd={handleFeedScrollEndForHeader}
             scrollEventThrottle={16}
             key={`cols-${columns}`}
             numColumns={columns}
@@ -2713,7 +2769,7 @@ export function HomeScreen({ navigation }: Props) {
             // feed scrolls under it, so the last cards need clearance
             // ≥ the bar height (56) + breathing room, or the bar would
             // cover them at the end of the list.
-            contentContainerStyle={[styles.feedContent, { paddingBottom: layout.bottomNavHeight + insets.bottom + 24 + dockInset }]}
+            contentContainerStyle={[styles.feedContent, { paddingTop: headerBlockH, paddingBottom: layout.bottomNavHeight + insets.bottom + 24 + dockInset }]}
             ListHeaderComponent={headerElement}
             onEndReached={onEndReached}
             onEndReachedThreshold={0.6}
@@ -2734,9 +2790,52 @@ export function HomeScreen({ navigation }: Props) {
               ) : undefined
             }
             {...FEED_LIST_PERF}
+            // SW v148 (stability rule): removeClippedSubviews
+            // OFF for this list. Feed cards carry ambient glow
+            // boxes that overflow the cell on every side (the
+            // halo lives outside the card's own box); Android's
+            // subview clipping — the optimisation
+            // removeClippedSubviews drives — clips those boxes
+            // at the cell's rect, cutting the halo with a
+            // straight edge and flickering as cells cross the
+            // clip boundary (one of the user's two v148 scroll
+            // complaints). windowSize 7 bounds the mounted set,
+            // so the cost of keeping overflow alive is small
+            // and bounded; the clipping artefacts are gone.
+            removeClippedSubviews={false}
           />
         </View>
       )}
+      {/* SW v148: the header block as an ABSOLUTE OVERLAY — app
+          bar + chips, sliding on a native-driver transform and
+          never participating in layout (see the v148 block at
+          the header state above). It renders last so it paints
+          above the lists; its box is exactly the block, so it
+          only ever covers the strip it occupies. On wide/TV the
+          anim value never leaves 0 — the bar is static, as
+          before. The lists carry paddingTop = headerBlockH, so
+          at rest the first card sits below the bar. */}
+      <Animated.View
+        style={[styles.headerOverlay, headerOverlayStyle]}
+        onLayout={handleHeaderBlockLayout}
+        pointerEvents="box-none"
+      >
+        <View style={styles.headerBlock}>
+          <AppHeader
+            onSearchPress={() => navigation.navigate('Search')}
+            onAccountPress={() => navigation.navigate('Account')}
+            avatarUrl={profile?.avatar_url ?? null}
+            avatarInitial={initial}
+          />
+          {/* Phase 11: the topic chips row sits directly under the
+              header (the YouTube pattern from the user's screenshot)
+              and is the feed's ONE filter row. It replaces the old
+              Home/Subs/Live segment row on this screen: Subscriptions
+              stays in the bottom tab bar, and the Live chip is a real
+              feed filter (every channel's live broadcast). */}
+          <ChipsRow chips={[...HOME_CHIPS]} selected={selectedChip} onSelect={handleSelectChip} />
+        </View>
+      </Animated.View>
       <AddToPlaylistSheet
         visible={playlistVideoId != null || playlistMissing}
         userId={user?.id ?? null}
@@ -2779,9 +2878,22 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   // sits on the theme's solid background tone (white / #0F0F0F /
   // cream), one opaque bar with no translucency. (The glass era —
   // AppHeader's blur + this block's headerBlockBackground tint —
-  // ended with his "blur hata ke solid white kar de" order; the
-  // v143 collapse animation around this block is unchanged.)
+  // ended with his "blur hata ke solid white kar de" order. The
+  // v143 in-flow collapse around this block was replaced in SW
+  // v148 by the absolute-overlay slide — see headerOverlay.)
   headerBlock: { backgroundColor: colors.background },
+  // SW v148: the header block's overlay frame — absolute, pinned
+  // to the top of the screen container, above the lists (zIndex
+  // under the pull-to-refresh indicator's 50 and far under any
+  // sheet/modal). Transform-only motion; no layout role.
+  headerOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 30,
+    elevation: 6,
+  },
   sessionsRow: {
     flexDirection: 'row',
     alignItems: 'center',

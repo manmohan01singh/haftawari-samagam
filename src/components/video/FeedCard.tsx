@@ -18,7 +18,7 @@ import { useAmbientEnabled, useAmbientTint } from '../../features/home/ambient/u
 import { AmbientBackdrop } from '../../features/home/ambient/AmbientBackdrop';
 import {
   AMBIENT_BODY_SURFACE_ALPHA,
-  AMBIENT_GLOW_BLEED,
+  AMBIENT_GLOW_HALO_PX,
   withAlpha,
 } from '../../features/home/ambient/ambientMath';
 
@@ -113,20 +113,27 @@ export const FeedCard = memo(function FeedCard({
   // (feed, sessions grid, search) gets the right geometry.
   const { width: windowWidth } = useWindowDimensions();
   const [cardWidth, setCardWidth] = React.useState(0);
-  const [cardHeight, setCardHeight] = React.useState(0);
   const onCardLayout = useCallback((e: LayoutChangeEvent) => {
     const w = e.nativeEvent.layout.width;
     if (w > 0) setCardWidth((prev) => (Math.abs(prev - w) < 1 ? prev : w));
-    const h = e.nativeEvent.layout.height;
-    if (h > 0) setCardHeight((prev) => (Math.abs(prev - h) < 1 ? prev : h));
   }, []);
   const glowLive = ambientEnabled && ambient && !isUpNext && !!data.thumbnailUrl;
+  // SW v148 halo geometry: the glow box is the THUMBNAIL's box
+  // grown by the halo on every side. A full-bleed phone card's
+  // thumbnail already touches the screen edges, so its halo
+  // runs off-screen horizontally (side bleed 0); a grid card
+  // also bleeds the halo's width into its side gutters.
   const glowSideBleed =
-    glowLive && cardWidth > 0 && cardWidth < windowWidth - 1 ? AMBIENT_GLOW_BLEED.side : 0;
+    glowLive && cardWidth > 0 && cardWidth < windowWidth - 1 ? AMBIENT_GLOW_HALO_PX : 0;
   // TV fix (SW v104): measured explicit heights for the thumbnail
   // boxes — aspectRatio alone is ignored by old TV Chromium, which
   // collapsed every card thumbnail on the TV Home feed.
   const thumbAspect = useAspectHeight();
+  // The thumbnail's height for the SW v148 halo geometry: the
+  // measured aspect height once layout lands, the aspect-ratio
+  // estimate from the card width before it.
+  const glowThumbHeight =
+    thumbAspect.height ?? (cardWidth > 0 ? cardWidth / layout.thumbnailAspectRatio : 0);
   const upNextAspect = useAspectHeight();
   const [menuOpen, setMenuOpen] = React.useState(false);
   const hasMenu = !!menuActions && menuActions.length > 0;
@@ -309,14 +316,18 @@ export const FeedCard = memo(function FeedCard({
       style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
       accessibilityRole="button"
     >
-      {glowLive ? (
+      {glowLive && glowThumbHeight > 0 ? (
         <View
           pointerEvents="none"
           style={[
             styles.ambientGlowBox,
             {
-              top: -AMBIENT_GLOW_BLEED.top,
-              bottom: -AMBIENT_GLOW_BLEED.bottom,
+              // SW v148: the box hugs the thumbnail — the halo's
+              // width above it, the halo's width below its
+              // bottom edge, the halo into the side gutters on
+              // grids. It no longer wraps the whole card.
+              top: -AMBIENT_GLOW_HALO_PX,
+              height: glowThumbHeight + AMBIENT_GLOW_HALO_PX * 2,
               left: -glowSideBleed,
               right: -glowSideBleed,
             },
@@ -327,12 +338,9 @@ export const FeedCard = memo(function FeedCard({
             thumbnailUrl={data.thumbnailUrl as string}
             groundColor={colors.pageGround}
             sideBleed={glowSideBleed}
-            thumbHeight={
-              thumbAspect.height ??
-              (cardWidth > 0 ? cardWidth / layout.thumbnailAspectRatio : 0)
-            }
+            thumbHeight={glowThumbHeight}
             boxWidth={cardWidth + glowSideBleed * 2}
-            boxHeight={cardHeight + AMBIENT_GLOW_BLEED.top + AMBIENT_GLOW_BLEED.bottom}
+            boxHeight={glowThumbHeight + AMBIENT_GLOW_HALO_PX * 2}
           />
         </View>
       ) : null}
@@ -517,15 +525,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: spacing.md,
     paddingBottom: spacing.md,
   },
-  // Ambient glow box (SW v142; dissolve SW v144): wraps the
-  // card with the AMBIENT_GLOW_BLEED margins (offsets applied
-  // inline — the side bleed is geometry-dependent). The glow
-  // layer inside (AmbientBackdrop) is clipped to this box and
-  // shaped by the radial dissolve, so the aura owns the crown
-  // strip, the inter-card gap and (on grids) the side gutters
-  // while reaching zero at every box edge — no visible edge
-  // anywhere. Purely visual: absolutely positioned, never
-  // affects layout.
+  // Ambient glow box (SW v142; dissolve SW v144; HALO SW
+  // v148): wraps the THUMBNAIL with the AMBIENT_GLOW_HALO_PX
+  // margin on every side (offsets applied inline — the side
+  // bleed is geometry-dependent). The glow layer inside
+  // (AmbientBackdrop) is clipped to this box and shaped by
+  // the halo falloff, so the aura hugs the thumbnail — above
+  // it, below it and (on grids) beside it — while reaching
+  // zero at every box edge: no visible edge anywhere. Purely
+  // visual: absolutely positioned, never affects layout.
   ambientGlowBox: {
     position: 'absolute',
   },

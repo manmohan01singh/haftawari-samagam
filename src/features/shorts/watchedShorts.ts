@@ -20,10 +20,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
  */
 export const WATCHED_SHORTS_KEY = 'hs.shorts.watched.v1';
 
-/** Bounded memory: the most recent ~500 watched ids are kept;
- *  older ones are pruned (a Short unwatched for 500 other Shorts
- *  is effectively fresh again — the recycle the user asked for). */
-const MAX_WATCHED_SHORTS = 500;
+/** Bounded memory: the most recent ~2000 watched ids are kept;
+ *  older ones are pruned. SW v148 raised the cap from 500: the
+ *  deepened feed (the registry channels' full Shorts history —
+ *  585+ Shorts within 15 uploads pages per channel, more
+ *  beyond) plus the user's hard rule — a watched Short must
+ *  NEVER be inserted again while scrolling down — needs the
+ *  memory to cover the pool it guards, or a pruned id would
+ *  read as unseen and return. 2000 id→timestamp pairs are
+ *  ~90 KB of JSON, far inside the storage budget the SW v119
+ *  quota lesson leaves for small maps like this. */
+const MAX_WATCHED_SHORTS = 2000;
 
 /** youtubeVideoId → watched-at epoch ms. */
 type WatchedMap = Map<string, number>;

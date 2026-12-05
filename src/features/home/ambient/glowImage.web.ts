@@ -68,24 +68,21 @@ import {
 } from './ambientMath';
 
 export interface GlowBakeGeometry {
-  /** The glow image frame's size (CSS px) — the bake canvas
-   *  takes its aspect from this. */
+  /** The glow frame's size (CSS px) — SW v148: the frame IS
+   *  the glow box (the thumbnail's box + the halo on every
+   *  side); the bake canvas takes its aspect from this. */
   frameW: number;
   frameH: number;
   /** The theme's page ground (#RRGGBB) — the fades blend
    *  toward it, so the asset is ground-specific. */
   groundColor: string;
-  /** The glow BOX's left/right edges, in frame coordinates
-   *  (the frame extends past the box by the expand margin):
-   *  the horizontal fade reaches zero at these x positions. */
-  leftX: number;
-  rightX: number;
-  /** The glow box's TOP edge in frame coordinates (the
-   *  frame's bottom edge IS the box's bottom edge, so no
-   *  bottomY is needed). */
-  topY: number;
-  /** Fade run lengths (frame px): horizontal (each side),
-   *  top, and bottom. */
+  /** Fade run lengths (frame px), each anchored AT the
+   *  frame's own edge and reaching full strength one run
+   *  inward — SW v148: every run is the halo's width, so the
+   *  falloff is the same distance in all four directions
+   *  from the thumbnail the frame surrounds. runX is the
+   *  side bleed (0 on full-bleed cards: the halo runs off
+   *  the screen edge and no horizontal fade is painted). */
   runX: number;
   runTop: number;
   runBottom: number;
@@ -168,7 +165,7 @@ function enqueueBake<T>(task: () => Promise<T>): Promise<T> {
 
 function cacheKey(url: string, g: GlowBakeGeometry): string {
   const bucket = (n: number) => Math.round(n / 4);
-  return `${url}|${bucket(g.frameW)}x${bucket(g.frameH)}|${bucket(g.leftX)}|${bucket(g.topY)}|${g.groundColor}`;
+  return `${url}|${bucket(g.frameW)}x${bucket(g.frameH)}|${bucket(g.runX)}|${bucket(g.runTop)}|${g.groundColor}`;
 }
 
 function remember(key: string, value: string | null): void {
@@ -318,23 +315,25 @@ function bake(img: HTMLImageElement, g: GlowBakeGeometry): string | null {
   // on), and at the box edges its pixels are the ground
   // colour itself, so the rectangle has no visible boundary.
   const { r, g: gg, b } = parseGround(g.groundColor);
-  const x0 = g.leftX * scale;
-  const x1 = g.rightX * scale;
+  // SW v148: every fade is anchored AT the frame's own edge —
+  // the frame IS the halo box, so full ground at the edge and
+  // full strength one run inward, on all four sides alike.
   const runX = g.runX * scale;
-  const gradL = ctx.createLinearGradient(x0, 0, x0 + runX, 0);
-  groundStops(gradL, r, gg, b);
-  ctx.fillStyle = gradL;
-  ctx.fillRect(0, 0, x0 + runX, H);
-  const gradR = ctx.createLinearGradient(x1, 0, x1 - runX, 0);
-  groundStops(gradR, r, gg, b);
-  ctx.fillStyle = gradR;
-  ctx.fillRect(x1 - runX, 0, W - (x1 - runX), H);
-  const y0 = g.topY * scale;
+  if (runX >= 1) {
+    const gradL = ctx.createLinearGradient(0, 0, runX, 0);
+    groundStops(gradL, r, gg, b);
+    ctx.fillStyle = gradL;
+    ctx.fillRect(0, 0, runX, H);
+    const gradR = ctx.createLinearGradient(W, 0, W - runX, 0);
+    groundStops(gradR, r, gg, b);
+    ctx.fillStyle = gradR;
+    ctx.fillRect(W - runX, 0, runX, H);
+  }
   const runTop = g.runTop * scale;
-  const gradT = ctx.createLinearGradient(0, y0, 0, y0 + runTop);
+  const gradT = ctx.createLinearGradient(0, 0, 0, runTop);
   groundStops(gradT, r, gg, b);
   ctx.fillStyle = gradT;
-  ctx.fillRect(0, 0, W, y0 + runTop);
+  ctx.fillRect(0, 0, W, runTop);
   const runBottom = g.runBottom * scale;
   const gradB = ctx.createLinearGradient(0, H, 0, H - runBottom);
   groundStops(gradB, r, gg, b);

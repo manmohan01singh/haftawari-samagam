@@ -320,16 +320,14 @@ export function blendOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
  * from, so the verify harness asserts what is actually
  * painted.
  *
- * Geometry: the glow box wraps the card with a bleed on every
- * side (AMBIENT_GLOW_BLEED) so the halo lives in the crown
- * strip above the thumbnail, in the gap below the card, and —
- * on multi-column grids, where a card is not full-bleed — in
- * the side gutters. Inside the box, the glow IMAGE frame is
- * the thumbnail's own frame grown by AMBIENT_GLOW_EXPAND on
- * every side and blurred at AMBIENT_GLOW_BLUR_PX: the blur's
- * own edge falloff therefore happens far outside the visible
- * aura, and what shows around the card is the image's blurred
- * interior — saturated, true-coloured, edgeless.
+ * Geometry (SW v148, superseding the v142–v144 card frame):
+ * the glow box is the THUMBNAIL's box grown by
+ * AMBIENT_GLOW_HALO_PX on every side, and the glow image
+ * fills exactly that box, blurred at AMBIENT_GLOW_BLUR_PX.
+ * What shows around the thumbnail is the image's blurred
+ * interior — saturated, true-coloured — shaped by the
+ * distance falloff below: full strength at the thumbnail's
+ * edges, zero at the halo's edge, in every direction.
  *
  * Shaping (SW v144): separable smoothstep edge fades. The
  * glow's visibility is the PRODUCT of a horizontal factor and
@@ -353,10 +351,35 @@ export function blendOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
  * grounds it reads as a soft light halo, never the dark
  * shadow the user rejected in v142.
  */
+/**
+ * SW v148 HALO GEOMETRY (user spec, 5 Dec 2026 — v144's
+ * card-size frame is REJECTED): the glow HUGS THE THUMBNAIL.
+ * The glow box is the thumbnail's own box grown by exactly
+ * this many px on every side — above, below and (on grids)
+ * sideways — and the glow's visibility is at full strength at
+ * the thumbnail's edges, falling along the smoothstep profile
+ * (AMBIENT_GLOW_EDGE_STOPS) to EXACTLY zero at the halo's
+ * outer edge. Strongest nearest the thumbnail, dissolving
+ * with distance in every direction: that is the whole shape.
+ * There is no card-size rectangle any more — v144's frame
+ * stretched the blurred thumbnail over the whole card, so the
+ * visible crown/gap strips read as a uniform straight BAR of
+ * colour, cut at the card's edges; and its glow effectively
+ * stopped at the card's bottom edge instead of surrounding
+ * the thumbnail. 72 px is the reach at which the falloff
+ * reads as an aura, not a frame, at phone widths.
+ */
+export const AMBIENT_GLOW_HALO_PX = 72;
+
+/** LEGACY (SW v142–v144 geometry, superseded by the v148
+ *  halo above): the old glow box bled past the whole CARD.
+ *  Kept exported for the older verify suites' archaeology;
+ *  nothing in the app paints from these any more. */
 export const AMBIENT_GLOW_BLEED = { top: 24, bottom: 40, side: 16 } as const;
 
-/** The glow image's frame grows past the thumbnail by this
- *  many px on every side (relative to the card). */
+/** LEGACY (SW v142–v144): the old frame grew past the
+ *  thumbnail by this on the top/sides and ran to the box's
+ *  bottom. Superseded by AMBIENT_GLOW_HALO_PX (SW v148). */
 export const AMBIENT_GLOW_EXPAND = 80;
 
 /** Blur radius of the glow image (≈ px at phone width; the
@@ -424,14 +447,17 @@ export function glowEdgeGroundAt(fraction: number): number {
 }
 
 /**
- * The fade runs — how far into the box each edge's fade
- * reaches before the glow is at full strength. Horizontal:
- * a fraction of the box/frame width, on each side. Top: a
- * fixed reach in px (the crown is short; the fade completes
- * just under the thumbnail's top). Bottom: a fraction of the
- * box/frame height — the long tail through the card body and
- * the inter-card gap, where the aura dissolves on its way
- * down.
+ * The fade runs (SW v148): every run is the halo itself —
+ * AMBIENT_GLOW_HALO_PX. On each axis the visibility factor is
+ * 1 at the thumbnail's edge and falls along
+ * AMBIENT_GLOW_EDGE_STOPS to exactly 0 at the halo's outer
+ * edge, the same distance in all four directions, so the
+ * aura's falloff is uniform around the thumbnail and no
+ * direction can show a longer tail or a straighter cut than
+ * another. (The v142–v144 per-axis runs below — a short top,
+ * a long bottom tail through the card body — were part of
+ * the rejected card-frame design and are kept only as
+ * archaeology for the older suites.)
  */
 export const AMBIENT_GLOW_EDGE_RUN_X_FRACTION = 0.22;
 export const AMBIENT_GLOW_EDGE_RUN_TOP_PX = 96;

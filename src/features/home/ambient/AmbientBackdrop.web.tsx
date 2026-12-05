@@ -26,11 +26,18 @@
  * expensively against big ALPHA layers, while an opaque
  * texture takes the compositor's fast path everywhere.
  *
- * GEOMETRY: the glow image's frame is anchored to the
- * thumbnail (grown AMBIENT_GLOW_EXPAND past it at the top and
- * sides) and now reaches all the way DOWN to the glow box's
- * bottom edge, so the baked bottom fade — not the frame's
- * edge — is what ends the aura in the inter-card gap.
+ * GEOMETRY (SW v148): the glow frame IS the glow box — the
+ * thumbnail's own box grown by AMBIENT_GLOW_HALO_PX on every
+ * side (above AND below the thumbnail alike). The baked
+ * fades run over the halo's width, anchored at the frame's
+ * edges, so the aura is strongest hugging the thumbnail and
+ * dissolves to exactly the ground colour at the halo's edge
+ * in every direction — no card-size rectangle, no straight
+ * bar, no cut line. (The v142–v144 frame — grown past the
+ * thumbnail at the top/sides and stretched over the whole
+ * card — was rejected by the user on 5 Dec 2026: its visible
+ * strips read as a straight bar and the glow never truly
+ * surrounded the thumbnail.)
  *
  * FALLBACK: if the asset cannot be baked (a host whose pixels
  * a canvas may not read), the extracted pastel paints a soft
@@ -40,11 +47,7 @@
 import React, { useEffect, useState } from 'react';
 
 import {
-  AMBIENT_GLOW_BLEED,
-  AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION,
-  AMBIENT_GLOW_EDGE_RUN_TOP_PX,
-  AMBIENT_GLOW_EDGE_RUN_X_FRACTION,
-  AMBIENT_GLOW_EXPAND,
+  AMBIENT_GLOW_HALO_PX,
   toPastel,
   type AmbientTint,
 } from './ambientMath';
@@ -56,9 +59,9 @@ export interface AmbientBackdropProps {
   groundColor: string;
   sideBleed: number;
   thumbHeight: number;
-  /** The glow box's full size (card + bleeds), measured by
-   *  FeedCard — the glow frame and its baked fades derive
-   *  from it. */
+  /** The glow box's full size (the thumbnail's box + the
+   *  halo on every side), measured by FeedCard — SW v148:
+   *  the glow frame IS this box. */
   boxWidth: number;
   boxHeight: number;
 }
@@ -72,10 +75,13 @@ export function AmbientBackdrop({
   boxWidth,
   boxHeight,
 }: AmbientBackdropProps) {
-  // The glow frame, in container coordinates: anchored to the
-  // thumbnail at the top/sides, reaching the box's bottom.
-  const frameW = boxWidth - sideBleed * 2 + AMBIENT_GLOW_EXPAND * 2;
-  const frameH = boxHeight - AMBIENT_GLOW_BLEED.top + AMBIENT_GLOW_EXPAND;
+  // SW v148: the glow frame IS the glow box — the thumbnail's
+  // box grown by the halo on every side. The baked fades run
+  // over the halo's width on each axis (the side bleed
+  // horizontally, the halo vertically), anchored at the
+  // frame's own edges.
+  const frameW = boxWidth;
+  const frameH = boxHeight;
   const geomKey = `${Math.round(frameW)}x${Math.round(frameH)}|${sideBleed}|${groundColor}`;
 
   // The baked asset, keyed by URL + geometry (a recycled cell
@@ -90,12 +96,9 @@ export function AmbientBackdrop({
       frameW,
       frameH,
       groundColor,
-      leftX: AMBIENT_GLOW_EXPAND - sideBleed,
-      rightX: frameW - (AMBIENT_GLOW_EXPAND - sideBleed),
-      topY: AMBIENT_GLOW_EXPAND - AMBIENT_GLOW_BLEED.top,
-      runX: frameW * AMBIENT_GLOW_EDGE_RUN_X_FRACTION,
-      runTop: AMBIENT_GLOW_EDGE_RUN_TOP_PX,
-      runBottom: frameH * AMBIENT_GLOW_EDGE_RUN_BOTTOM_FRACTION,
+      runX: sideBleed,
+      runTop: AMBIENT_GLOW_HALO_PX,
+      runBottom: AMBIENT_GLOW_HALO_PX,
     };
     void resolveGlowImage(thumbnailUrl, geom)
       .then(async (src) => {
@@ -155,8 +158,8 @@ export function AmbientBackdrop({
         draggable: false,
         style: {
           position: 'absolute',
-          left: sideBleed - AMBIENT_GLOW_EXPAND,
-          top: AMBIENT_GLOW_BLEED.top - AMBIENT_GLOW_EXPAND,
+          left: 0,
+          top: 0,
           width: frameW,
           height: frameH,
           pointerEvents: 'none',
@@ -165,6 +168,11 @@ export function AmbientBackdrop({
       }),
     );
   } else if (assetFailed && pastel) {
+    // The fallback blob centres on the THUMBNAIL (SW v148:
+    // the halo's heart), not on a fixed 24% line of the old
+    // card-size frame.
+    const centrePct =
+      boxHeight > 0 ? Math.round(((AMBIENT_GLOW_HALO_PX + thumbHeight / 2) / boxHeight) * 100) : 50;
     children.push(
       React.createElement('div', {
         key: 'blob',
@@ -174,7 +182,7 @@ export function AmbientBackdrop({
           left: 0,
           right: 0,
           bottom: 0,
-          background: `radial-gradient(ellipse 95% 62% at 50% 24%, ${pastelRgba(0.55)} 0%, ${pastelRgba(0.2)} 55%, ${pastelRgba(0)} 100%)`,
+          background: `radial-gradient(ellipse 95% 62% at 50% ${centrePct}%, ${pastelRgba(0.55)} 0%, ${pastelRgba(0.2)} 55%, ${pastelRgba(0)} 100%)`,
         } as React.CSSProperties,
       }),
     );

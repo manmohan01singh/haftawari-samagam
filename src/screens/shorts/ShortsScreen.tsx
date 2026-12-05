@@ -18,11 +18,12 @@ import { useIsFocused, type NavigationProp } from '@react-navigation/native';
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 
 import { YouTubePlayer, type YouTubePlayerHandle } from '../../components/video/YouTubePlayer';
-import { fetchShorts, type ShortItem } from '../../features/shorts/shortsFeed';
+import { fetchMoreShorts, fetchShorts, type ShortItem } from '../../features/shorts/shortsFeed';
 import {
   getWatchedShortsSnapshot,
   markShortWatched,
 } from '../../features/shorts/watchedShorts';
+import { useChannelFollow } from '../../features/channel/useChannelFollow';
 import { usePreferencesStore } from '../../features/settings/preferencesStore';
 import { usePlaybackStore } from '../../features/playback/playbackStore';
 import { useDockInset } from '../../features/playback/useDockInset';
@@ -45,9 +46,6 @@ type Props = BottomTabScreenProps<MainTabParamList, 'Shorts'>;
 const VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 60 };
 /** Stable key extractor (deepest-audit fix — was an inline arrow). */
 const shortsKeyExtractor = (entry: { key: string }) => entry.key;
-/** The pool loops this many times before the feed stops growing —
- *  with ~60 shorts per pass that is effectively endless. */
-const MAX_CYCLES = 30;
 
 interface RailProps {
   item: ShortItem;
@@ -224,7 +222,14 @@ function ShortRail({ item, onOpenFull, onSignIn, onRequireAuth, registerLike }: 
  * and its immediate neighbours mount a player; the rest show their
  * poster. Leaving the tab pauses playback (the tab navigator
  * freezes the screen, which would otherwise leave audio running
- * invisibly). The pool loops, so the feed never runs out.
+ * invisibly).
+ *
+ * SW v148 (user, 5 Dec 2026): the FEED no longer loops the pool.
+ * Each Short appears once; the deep pager appends NEW Shorts
+ * from the channels' full history as the viewer nears the end,
+ * and a watched Short is never inserted again while scrolling
+ * down. (The PLAYER still loops the single Short it is playing
+ * — that is YouTube's own behaviour and a different thing.)
  */
 /**
  * The Shorts progress bar (deepest-audit fix, 29 Nov 2026): this
@@ -348,9 +353,12 @@ function ShortsLoadingSkeleton() {
 
 /** Append the deepened pool's NEW items after the partial pool
  *  already on screen (two-phase fetch in shortsFeed): the order
- *  on screen — and the slide being watched — never moves; new
- *  items join unseen-first, then watched least-recently-watched
- *  first, by the same snapshot the feed was ordered with. */
+ *  on screen — and the slide being watched — never moves.
+ *  SW v148: only UNSEEN extras join — under the user's hard
+ *  rule a watched Short is never inserted below the viewer
+ *  while scrolling down, not even at the tail (the pre-v148
+ *  build appended watched ones least-recently-first, which
+ *  is exactly the recycle he banned). */
 function mergePoolAppend(
   current: ShortItem[] | null,
   full: ShortItem[],
@@ -358,17 +366,86 @@ function mergePoolAppend(
 ): ShortItem[] {
   if (!current || current.length === 0) return full;
   const have = new Set(current.map((it) => it.meta.youtubeVideoId));
-  const extra = full.filter((it) => !have.has(it.meta.youtubeVideoId));
-  if (extra.length === 0) return current;
-  const unseen = extra.filter((it) => !watchedSnap.has(it.meta.youtubeVideoId));
-  const seen = extra
-    .filter((it) => watchedSnap.has(it.meta.youtubeVideoId))
-    .sort(
-      (a, b) =>
-        (watchedSnap.get(a.meta.youtubeVideoId) ?? 0) -
-        (watchedSnap.get(b.meta.youtubeVideoId) ?? 0),
-    );
-  return [...current, ...unseen, ...seen];
+  const unseen = full.filter(
+    (it) => !have.has(it.meta.youtubeVideoId) && !watchedSnap.has(it.meta.youtubeVideoId),
+  );
+  if (unseen.length === 0) return current;
+  return [...current, ...unseen];
+}
+
+/**
+ * The slide's bottom-left meta block (SW v148, YouTube Shorts
+ * parity): channel avatar + name + a real Subscribe pill, the
+ * title, and the views/time line. The pill drives the app's
+ * own channel-follow store (useChannelFollow — the same
+ * device-local follow the Channel screen and Search card use,
+ * so all three always agree; it is never presented as a
+ * YouTube subscription and changes no counts). Extracted as a
+ * component because the follow state is a hook and renderItem
+ * is not a component.
+ */
+function ShortMeta({
+  item,
+  styles,
+  onChannelPress,
+}: {
+  item: ShortItem;
+  styles: ReturnType<typeof createStyles>;
+  onChannelPress: () => void;
+}) {
+  const { following, toggleFollow } = useChannelFollow(item.channelId);
+  return (
+    <View style={styles.metaBlock}>
+      <View style={styles.channelRow}>
+        <Pressable
+          style={styles.channelIdentity}
+          onPress={onChannelPress}
+          accessibilityRole="button"
+          accessibilityLabel={`View channel ${item.channelTitle}`}
+        >
+          {item.channelAvatarUrl ? (
+            <Image
+              source={{ uri: item.channelAvatarUrl }}
+              style={styles.channelAvatar}
+              contentFit="cover"
+              cachePolicy="memory-disk"
+            />
+          ) : (
+            <View style={[styles.channelAvatar, styles.avatarFallback]}>
+              <Text style={styles.avatarInitial}>
+                {item.channelTitle.charAt(0).toUpperCase()}
+              </Text>
+            </View>
+          )}
+          <Text style={styles.channelName} numberOfLines={1}>
+            {item.channelTitle}
+          </Text>
+        </Pressable>
+        <Pressable
+          style={[styles.subscribePill, following && styles.subscribePillOn]}
+          onPress={toggleFollow}
+          accessibilityRole="button"
+          accessibilityLabel={following ? `Unsubscribe from ${item.channelTitle}` : `Subscribe to ${item.channelTitle}`}
+          accessibilityState={{ selected: following }}
+        >
+          <Text style={[styles.subscribeText, following && styles.subscribeTextOn]}>
+            {following ? 'Subscribed' : 'Subscribe'}
+          </Text>
+        </Pressable>
+      </View>
+      <Text style={styles.title} numberOfLines={2}>
+        {item.meta.title}
+      </Text>
+      <Text style={styles.metaLine} numberOfLines={1}>
+        {/* One template string (fix round 4, Chat 2 #17/N4):
+            adjacent JSX expressions lose their separating
+            spaces in the web render — "799 views·4 hr ago". */}
+        {item.meta.viewCount != null
+          ? `${formatCount(item.meta.viewCount)} views · ${timeAgo(item.meta.publishedAt)}`
+          : timeAgo(item.meta.publishedAt)}
+      </Text>
+    </View>
+  );
 }
 
 export function ShortsScreen({ navigation }: Props) {
@@ -389,7 +466,18 @@ export function ShortsScreen({ navigation }: Props) {
   const [orderWatched, setOrderWatched] = useState<ReadonlyMap<string, number> | null>(null);
   const [failed, setFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [cycles, setCycles] = useState(1);
+  // SW v148 deep-feed state: the pager (shortsFeed.fetchMoreShorts)
+  // appends NEW Shorts as the viewer nears the end; once every
+  // channel's uploads are walked, the feed is honestly exhausted
+  // — it ends on the last new Short instead of looping back to
+  // watched ones (the pre-v148 cycle loop, removed on the
+  // user's order).
+  const [moreExhausted, setMoreExhausted] = useState(false);
+  const loadingMoreRef = useRef(false);
+  const poolRef = useRef<ShortItem[] | null>(null);
+  useEffect(() => {
+    poolRef.current = pool;
+  }, [pool]);
   // Page height = the stage ABOVE the bottom nav (fix round 4,
   // Chat 2 #23): the nav floats over the tab scene, so the raw
   // layout height included the strip under it — and the embed's
@@ -435,46 +523,68 @@ export function ShortsScreen({ navigation }: Props) {
   // reports (the handler ignores non-active slides by index).
   const [activePlaying, setActivePlaying] = useState(false);
 
-  // UNSEEN FIRST (user order, 29 Nov 2026): order the pool by
-  // the load-time watched snapshot — every unseen Short (keeping
-  // the pool's channel-mixed order) before any watched one;
-  // watched Shorts follow least-recently-watched first, so when
-  // the whole pool has been seen the feed recycles from the
-  // stalest instead of ever ending. Opening Shorts therefore
-  // starts on an unseen Short whenever one exists.
+  // UNSEEN ONLY (user order, 29 Nov 2026; HARDENED SW v148,
+  // 5 Dec 2026): the feed is built from the load-time watched
+  // snapshot — every Short the snapshot knows as watched is
+  // EXCLUDED, not merely demoted. The pre-v148 order appended
+  // watched Shorts after the unseen ones (least-recently
+  // first), and the screen then looped the whole pool — a
+  // watched Short always came back while scrolling down,
+  // which the user banned outright: "scroll down karde karde
+  // dobara kadi repeat nahi hoegi". Scrolling UP may pass a
+  // Short again (it stays in the list above); nothing watched
+  // is ever inserted below. Marks made during the session
+  // never reshuffle this list — the snapshot is load-time —
+  // they take effect on the next open, like YouTube's feed.
   const orderedPool = useMemo(() => {
     if (!pool) return null;
     const snap = orderWatched;
     if (!snap || snap.size === 0) return pool;
-    const unseen: ShortItem[] = [];
-    const seen: ShortItem[] = [];
-    for (const it of pool) {
-      (snap.has(it.meta.youtubeVideoId) ? seen : unseen).push(it);
-    }
-    if (seen.length === 0) return pool;
-    seen.sort(
-      (a, b) => (snap.get(a.meta.youtubeVideoId) ?? 0) - (snap.get(b.meta.youtubeVideoId) ?? 0),
-    );
-    return [...unseen, ...seen];
+    return pool.filter((it) => !snap.has(it.meta.youtubeVideoId));
   }, [pool, orderWatched]);
 
   const items = useMemo(() => {
     if (!orderedPool) return null;
-    const pool = orderedPool;
-    const out: { item: ShortItem; key: string }[] = [];
-    for (let c = 0; c < cycles; c++) {
-      // Rotate each cycle's start (audit P2, 28 Nov 2026): repeating
-      // the pool verbatim made the pool's last and first items meet
-      // at every seam — when both were the same channel, the feed
-      // ran one channel twice in a row, breaking the user's
-      // never-one-channel-in-a-block rule at each loop boundary.
-      const offset = pool.length > 1 ? c % pool.length : 0;
-      const rotated =
-        offset === 0 ? pool : [...pool.slice(offset), ...pool.slice(0, offset)];
-      for (const item of rotated) out.push({ item, key: `${c}:${item.meta.youtubeVideoId}` });
-    }
-    return out;
-  }, [orderedPool, cycles]);
+    // SW v148: no cycles, no loop — each Short appears exactly
+    // once, keyed by its own id. Endlessness comes from the
+    // deep pager appending NEW Shorts (handleEndReached), not
+    // from repetition.
+    return orderedPool.map((item) => ({ item, key: item.meta.youtubeVideoId }));
+  }, [orderedPool]);
+
+  // Deep-feed append (SW v148): nearing the end of the list
+  // pages the registry channels' older uploads for more NEW
+  // Shorts. Exclusion is computed at call time from the LIVE
+  // watched store plus everything already in the pool, so a
+  // Short watched in an earlier session — or earlier in this
+  // one — can never be appended below the viewer.
+  const handleEndReached = useCallback(() => {
+    if (loadingMoreRef.current || moreExhausted) return;
+    const current = poolRef.current;
+    if (!current || current.length === 0) return;
+    loadingMoreRef.current = true;
+    const excludeIds = new Set(current.map((it) => it.meta.youtubeVideoId));
+    for (const id of getWatchedShortsSnapshot().keys()) excludeIds.add(id);
+    void fetchMoreShorts(current, excludeIds, 24)
+      .then(({ items: extra, exhausted }) => {
+        loadingMoreRef.current = false;
+        if (exhausted && extra.length === 0) setMoreExhausted(true);
+        if (extra.length > 0) {
+          const watchedNow = getWatchedShortsSnapshot();
+          setPool((prev) => {
+            if (!prev) return prev;
+            const have = new Set(prev.map((it) => it.meta.youtubeVideoId));
+            const fresh = extra.filter(
+              (it) => !have.has(it.meta.youtubeVideoId) && !watchedNow.has(it.meta.youtubeVideoId),
+            );
+            return fresh.length > 0 ? [...prev, ...fresh] : prev;
+          });
+        }
+      })
+      .catch(() => {
+        loadingMoreRef.current = false;
+      });
+  }, [moreExhausted]);
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
@@ -524,6 +634,15 @@ export function ShortsScreen({ navigation }: Props) {
   useEffect(() => {
     focusedRef.current = isFocused;
   }, [isFocused]);
+
+  // SW v148: when the loaded pool filters down to nothing
+  // (everything in it already watched), give the deep pager
+  // one chance to find unwatched Shorts deeper in the
+  // channels' history before the caught-up state settles.
+  const itemsEmpty = items != null && items.length === 0 && pool != null && pool.length > 0;
+  useEffect(() => {
+    if (itemsEmpty && !moreExhausted) handleEndReached();
+  }, [itemsEmpty, moreExhausted, handleEndReached]);
 
   useEffect(() => {
     let active = true;
@@ -713,10 +832,11 @@ export function ShortsScreen({ navigation }: Props) {
   }, [goToShort]);
 
   const openRoot = useCallback(
-    (route: 'Watch' | 'Channel' | 'SignIn', params?: Record<string, string>) => {
+    (route: 'Watch' | 'Channel' | 'SignIn' | 'Search', params?: Record<string, string>) => {
       const parent = navigation.getParent<NavigationProp<RootStackParamList>>();
       if (route === 'Watch') parent?.navigate('Watch', { youtubeVideoId: params?.youtubeVideoId });
       else if (route === 'Channel') parent?.navigate('Channel', { channelId: params?.channelId });
+      else if (route === 'Search') parent?.navigate('Search');
       else parent?.navigate('SignIn');
     },
     [navigation],
@@ -829,43 +949,11 @@ export function ShortsScreen({ navigation }: Props) {
           {/* Bottom overlay: channel + title + views/time at the
               left, the control rail at the right. */}
           <View style={styles.overlay} pointerEvents="box-none">
-            <View style={styles.metaBlock}>
-              <Pressable
-                style={styles.channelRow}
-                onPress={() => openRoot('Channel', { channelId: item.channelId })}
-                accessibilityRole="button"
-                accessibilityLabel={`View channel ${item.channelTitle}`}
-              >
-                {item.channelAvatarUrl ? (
-                  <Image
-                    source={{ uri: item.channelAvatarUrl }}
-                    style={styles.channelAvatar}
-                    contentFit="cover"
-                    cachePolicy="memory-disk"
-                  />
-                ) : (
-                  <View style={[styles.channelAvatar, styles.avatarFallback]}>
-                    <Text style={styles.avatarInitial}>
-                      {item.channelTitle.charAt(0).toUpperCase()}
-                    </Text>
-                  </View>
-                )}
-                <Text style={styles.channelName} numberOfLines={1}>
-                  {item.channelTitle}
-                </Text>
-              </Pressable>
-              <Text style={styles.title} numberOfLines={2}>
-                {item.meta.title}
-              </Text>
-              <Text style={styles.metaLine} numberOfLines={1}>
-                {/* One template string (fix round 4, Chat 2 #17/N4):
-                    adjacent JSX expressions lose their separating
-                    spaces in the web render — "799 views·4 hr ago". */}
-                {item.meta.viewCount != null
-                  ? `${formatCount(item.meta.viewCount)} views · ${timeAgo(item.meta.publishedAt)}`
-                  : timeAgo(item.meta.publishedAt)}
-              </Text>
-            </View>
+            <ShortMeta
+              item={item}
+              styles={styles}
+              onChannelPress={() => openRoot('Channel', { channelId: item.channelId })}
+            />
             {isActive ? (
               <ShortRail
                 item={item}
@@ -907,6 +995,33 @@ export function ShortsScreen({ navigation }: Props) {
             <Text style={styles.retryText}>Try again</Text>
           </Pressable>
         </View>
+      ) : items && items.length === 0 ? (
+        // SW v148: the pool loaded but EVERY Short in it is one
+        // this viewer has already watched — under the no-repeat
+        // rule the feed shows none of them again. The deep
+        // pager may still hold unwatched ones deeper in the
+        // channels' history: entering this state kicks it once
+        // (handleEndReached reads the same pool), and the
+        // button re-runs the whole load for new uploads.
+        <View style={styles.stateWrap}>
+          <Text style={styles.stateTitle}>You&rsquo;re all caught up</Text>
+          <Text style={styles.stateText}>
+            You&rsquo;ve watched every Short the sangat channels have posted so far. New ones
+            will appear here as they are posted — watched Shorts are never repeated.
+          </Text>
+          <Pressable
+            style={styles.retryButton}
+            onPress={() => {
+              setPool(null);
+              setFailed(false);
+              setMoreExhausted(false);
+              setReloadKey((k) => k + 1);
+            }}
+            accessibilityRole="button"
+          >
+            <Text style={styles.retryText}>Check again</Text>
+          </Pressable>
+        </View>
       ) : itemH > 0 && items ? (
         <FlatList
           ref={listRef}
@@ -923,9 +1038,27 @@ export function ShortsScreen({ navigation }: Props) {
           windowSize={3}
           initialNumToRender={2}
           maxToRenderPerBatch={2}
-          onEndReached={() => setCycles((c) => Math.min(MAX_CYCLES, c + 1))}
+          onEndReached={handleEndReached}
           onEndReachedThreshold={3}
         />
+      ) : null}
+      {items && items.length > 0 ? (
+        // SW v148 (YouTube Shorts parity): the top bar — the
+        // Shorts wordmark at the left, a real Search action at
+        // the right (the app's Search screen; no dead icons).
+        // It floats over the stage like YouTube's own; the
+        // centred sound pill keeps its own band below it.
+        <View style={styles.topBar} pointerEvents="box-none">
+          <Text style={styles.topBarTitle}>Shorts</Text>
+          <Pressable
+            style={styles.topBarButton}
+            onPress={() => openRoot('Search')}
+            accessibilityRole="button"
+            accessibilityLabel="Search"
+          >
+            <MaterialIcons name="search" size={24} color="#FFFFFF" />
+          </Pressable>
+        </View>
       ) : null}
       {items ? (
         // Keyed by the active short: a page change remounts the bar
@@ -993,6 +1126,34 @@ const createRailStyles = (colors: ThemeColors) =>
 const createStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.playerBackground },
+    // SW v148 top bar (YouTube Shorts parity): wordmark left,
+    // search right, floating over the stage's top band.
+    topBar: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: spacing.md,
+      paddingTop: spacing.sm,
+      zIndex: 5,
+    },
+    topBarTitle: {
+      color: '#FFFFFF',
+      fontSize: 19,
+      fontWeight: '700',
+      textShadowColor: 'rgba(0,0,0,0.6)',
+      textShadowOffset: { width: 0, height: 1 },
+      textShadowRadius: 3,
+    },
+    topBarButton: {
+      width: 44,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
     navButtons: {
       position: 'absolute',
       left: 14,
@@ -1076,6 +1237,22 @@ const createStyles = (colors: ThemeColors) =>
     // minHeight 44 = the tap floor (deepest-audit fix): the row was
     // a 32px target with no hitSlop.
     channelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm, minHeight: 44 },
+    // SW v148: the channel identity (avatar + name) is its own
+    // pressable inside the row now, so the Subscribe pill can
+    // sit beside it as a separate target (YouTube Shorts puts
+    // the pill right after the channel name).
+    channelIdentity: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexShrink: 1, minHeight: 44 },
+    subscribePill: {
+      backgroundColor: '#FFFFFF',
+      borderRadius: 999,
+      paddingHorizontal: 12,
+      minHeight: 34,
+      justifyContent: 'center',
+      flexShrink: 0,
+    },
+    subscribePillOn: { backgroundColor: 'rgba(255,255,255,0.18)' },
+    subscribeText: { color: '#0F0F0F', fontSize: 13, fontWeight: '600' },
+    subscribeTextOn: { color: '#FFFFFF' },
     channelAvatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.surfaceVariant },
     avatarFallback: { alignItems: 'center', justifyContent: 'center' },
     avatarInitial: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },

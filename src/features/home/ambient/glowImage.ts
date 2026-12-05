@@ -15,9 +15,6 @@ export interface GlowBakeGeometry {
   frameW: number;
   frameH: number;
   groundColor: string;
-  leftX: number;
-  rightX: number;
-  topY: number;
   runX: number;
   runTop: number;
   runBottom: number;
