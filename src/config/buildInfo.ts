@@ -11,4 +11,4 @@
  * scripts/verify-presence-ownership.mjs fails the gate if they
  * ever drift apart.
  */
-export const WEB_BUILD_VERSION = 'haftawari-shell-v148';
+export const WEB_BUILD_VERSION = 'haftawari-shell-v149';

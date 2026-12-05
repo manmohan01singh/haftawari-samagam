@@ -30,16 +30,17 @@ import { GreetingPlayer } from './GreetingPlayer';
  *    sign-in, no toggle requested).
  *  - Standalone: it does not touch PlaybackHost, the mini
  *    player, presence, ambient or playlists.
- *  - Placement (SW v145, the user's order on the v2 clip):
- *    CENTRED over the page. The v142/v143 bottom-anchored
- *    framing (the video ending just above the bottom nav)
- *    is retired: the v2 clip is a full-body CENTRED
- *    composition (720×1280), designed to come over the page
- *    in the middle. The overlay spans the FULL screen again
- *    and the players centre the contained frame in both
- *    axes (object-position 50% 50%), so the sevadar stands
- *    in the centre of the page, full frame visible, with
- *    the page behind unchanged.
+ *  - Placement (SW v145, kept by SW v149): CENTRED over the
+ *    page. The v142/v143 bottom-anchored framing (the video
+ *    ending just above the bottom nav) is retired: the clip
+ *    (720×1280) comes over the page in the middle. The
+ *    overlay spans the FULL screen and the players centre
+ *    the contained frame in both axes (object-position
+ *    50% 50%), so the sevadar stands in the centre of the
+ *    page, full frame visible, with the page behind
+ *    unchanged. SW v149 restored the v1 clip (the user's
+ *    order, 5 Dec 2026) under the same asset names; the
+ *    placement machinery is untouched.
  */
 const FADE_MS = 260;
 const SAFETY_TIMEOUT_MS = 16000;

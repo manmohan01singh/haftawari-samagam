@@ -10,8 +10,10 @@
  * 2026-12-04 to the private `haftawari-hosted` bucket under
  * `hosted/greeting/` (via the r2-upload Edge Function,
  * server-verified). SW v145 swapped the assets to the v2 clip
- * (full-body centred composition) under the SAME file names,
- * in public/greeting/ and in R2 alike. A public bucket (`haftawari-public`, r2.dev)
+ * under the SAME file names; SW v149 (user's order, 5 Dec 2026)
+ * RESTORED the v1 clip — the exact v142 re-bake files (clean
+ * erode+despill matte) — under the same names again, in
+ * public/greeting/ and in R2 alike. A public bucket (`haftawari-public`, r2.dev)
  * is the intended public home; the moment it exists, set
  * GREETING_CLOUDFLARE_BASE to its base URL (e.g.
  * 'https://pub-xxxx.r2.dev') and playback switches to Cloudflare

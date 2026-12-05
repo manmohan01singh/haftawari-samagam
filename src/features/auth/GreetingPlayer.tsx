@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { greetingAssetUrl, greetingBaseOrigin } from '../../config/greeting';
@@ -22,6 +22,32 @@ import { ensureGreetingCached, getCachedGreetingDir } from './greetingCache';
  * warmed it (relative file names + a file:// base). The page
  * posts back 'playing' | 'ended' | 'error'; policy lives in
  * SignInGreetingOverlay.
+ *
+ * SW v149 — why the greeting never played in the APK (user
+ * report, 5 Dec 2026) and the fix. The keyer page was exercised
+ * in a real Chromium with the exact shipped v1 media under the
+ * three origin configurations this player can produce:
+ *   - streamed, same-origin https  → 'playing', frames land
+ *   - streamed, cross-origin with Access-Control-Allow-Origin: *
+ *     (what the canonical origin sends) → 'playing', frames land
+ *   - on-device cache, file:// base + relative names, under
+ *     default Chromium file-origin rules → the page posts
+ *     'error' IMMEDIATELY and no frame ever lands: the keyer's
+ *     media carries crossOrigin='anonymous', and a CORS-mode
+ *     fetch from an opaque file origin has no ACAO to satisfy
+ *     it. Whether a given Android WebView build rescues that
+ *     fetch via the file-access settings below is a device
+ *     quirk — and the cache warms during the FIRST greeting,
+ *     so from the second sign-in on, the player preferred
+ *     exactly this fragile route, with no fallback: one
+ *     'error' post dismissed the overlay silently, forever.
+ * The fix is structural, not a settings bet: the player now
+ * treats the cache as an ATTEMPT, not a commitment. Any
+ * 'error' — or a start watchdog expiring with no 'playing'
+ * (5 s for the local attempt, 10 s streamed) — retries ONCE
+ * with the streamed source before the failure is reported to
+ * the overlay. Only a streamed failure dismisses, so the
+ * overlay can never sit frozen/invisible over the app.
  */
 function buildHtml(mp4Src: string, plateSrc: string): string {
   const script = `
@@ -118,17 +144,35 @@ function buildHtml(mp4Src: string, plateSrc: string): string {
   );
 }
 
+/** Start budgets for one playback attempt (SW v149): the local
+ *  cache attempt must produce a first keyed frame fast — if it
+ *  has not, the file route is broken on this WebView (origin
+ *  rules) and waiting only delays the fallback. The streamed
+ *  attempt gets longer for a slow first fetch. Either budget
+ *  expiring falls back / dismisses — never a frozen overlay. */
+const CACHE_START_BUDGET_MS = 5000;
+const STREAM_START_BUDGET_MS = 10000;
+
+type GreetingRoute = 'cache' | 'stream';
+
 export function GreetingPlayer({ onEnded, onError, onPlaying }: GreetingPlayerProps) {
   const cbRef = useRef({ onEnded, onError, onPlaying });
   useEffect(() => {
     cbRef.current = { onEnded, onError, onPlaying };
   });
   const [localDir, setLocalDir] = useState<string | null | undefined>(undefined);
+  // Which source the current WebView attempt uses. Starts null
+  // (nothing mounted) until the cache lookup resolves; the
+  // cache is preferred when present, the stream otherwise.
+  const [route, setRoute] = useState<GreetingRoute | null>(null);
+  const startedRef = useRef(false);
 
   useEffect(() => {
     let alive = true;
     void getCachedGreetingDir().then((dir) => {
-      if (alive) setLocalDir(dir);
+      if (!alive) return;
+      setLocalDir(dir);
+      setRoute(dir ? 'cache' : 'stream');
     });
     // Warm the device cache for the NEXT sign-in regardless of
     // which source this play uses.
@@ -138,9 +182,34 @@ export function GreetingPlayer({ onEnded, onError, onPlaying }: GreetingPlayerPr
     };
   }, []);
 
+  // One attempt has failed (page 'error', WebView error, or
+  // the start watchdog below): a failed CACHE attempt retries
+  // once with the streamed source; a failed STREAM attempt is
+  // the real failure and is reported to the overlay, which
+  // dismisses cleanly.
+  const failAttempt = useCallback(() => {
+    if (route === 'cache') {
+      startedRef.current = false;
+      setRoute('stream');
+    } else {
+      cbRef.current.onError();
+    }
+  }, [route]);
+
+  // Start watchdog for the current attempt.
+  useEffect(() => {
+    if (!route) return undefined;
+    startedRef.current = false;
+    const budget = route === 'cache' ? CACHE_START_BUDGET_MS : STREAM_START_BUDGET_MS;
+    const timer = setTimeout(() => {
+      if (!startedRef.current) failAttempt();
+    }, budget);
+    return () => clearTimeout(timer);
+  }, [route, failAttempt]);
+
   const source = useMemo(() => {
-    if (localDir === undefined) return null;
-    if (localDir) {
+    if (!route) return null;
+    if (route === 'cache' && localDir) {
       return {
         html: buildHtml('signin-greeting.mp4', 'greeting-bg.jpg'),
         baseUrl: localDir,
@@ -150,12 +219,16 @@ export function GreetingPlayer({ onEnded, onError, onPlaying }: GreetingPlayerPr
       html: buildHtml(greetingAssetUrl('mp4'), greetingAssetUrl('plate')),
       baseUrl: greetingBaseOrigin(),
     };
-  }, [localDir]);
+  }, [route, localDir]);
 
-  if (!source) return <View style={styles.fill} />;
+  if (!source || !route) return <View style={styles.fill} />;
 
   return (
     <WebView
+      // One WebView per attempt: a route switch remounts, so a
+      // poisoned page (errored media, tainted canvas loop) is
+      // discarded whole, never reused.
+      key={route}
       originWhitelist={['*']}
       source={source}
       style={styles.webview}
@@ -169,11 +242,13 @@ export function GreetingPlayer({ onEnded, onError, onPlaying }: GreetingPlayerPr
       allowUniversalAccessFromFileURLs
       onMessage={(event) => {
         const type = event.nativeEvent.data;
-        if (type === 'playing') cbRef.current.onPlaying();
-        else if (type === 'ended') cbRef.current.onEnded();
-        else if (type === 'error') cbRef.current.onError();
+        if (type === 'playing') {
+          startedRef.current = true;
+          cbRef.current.onPlaying();
+        } else if (type === 'ended') cbRef.current.onEnded();
+        else if (type === 'error') failAttempt();
       }}
-      onError={() => cbRef.current.onError()}
+      onError={failAttempt}
     />
   );
 }
