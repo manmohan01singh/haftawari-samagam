@@ -104,7 +104,7 @@ import {
   readSessionProgress,
   writeSessionProgress,
 } from '../../features/sessions/sessionProgress';
-import { usePlaybackStore, type PlaybackItem } from '../../features/playback/playbackStore';
+import { usePlaybackStore, usePlaybackTelemetry, type PlaybackItem } from '../../features/playback/playbackStore';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import {
   layout,
@@ -1370,9 +1370,16 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     const patch = (edge: number | null) => {
       const st = usePlaybackStore.getState();
       if (st.item?.key !== itemKey || st.item?.sessionId !== sessionId) return;
-      if ((st.item.hostedLiveEdgeSeconds ?? null) !== edge) {
-        st.updateItem({ hostedLiveEdgeSeconds: edge });
-      }
+      // SW v150 (audit P1): the 1 s edge tick publishes to the
+      // telemetry store, not the item — patching the item here
+      // replaced it every second and re-rendered the whole
+      // PlaybackHost (stage tree included) for the entire live
+      // session. The guard reads the telemetry value (seeded
+      // from the item at open), so the tick still writes only
+      // on change.
+      const tel = usePlaybackTelemetry.getState();
+      if (tel.itemKey === itemKey && tel.hostedLiveEdgeSeconds === edge) return;
+      tel.patchTelemetry(itemKey, { hostedLiveEdgeSeconds: edge });
     };
     if (status !== 'now_playing') {
       patch(null);

@@ -81,8 +81,16 @@ check(
   true,
 );
 check(
-  'PlaybackHost publishes the synced count into the store item',
-  hostSrc.includes('st.updateItem({ sessionWatchingCount: snapshot.participantCount })'),
+  // SW v150 (2026-12-05 audit, P1): the publish LANDING moved
+  // from the item (updateItem — every sync replaced the item
+  // and re-rendered the whole host) to the telemetry store.
+  // The ownership contract this gate exists for is unchanged:
+  // the host's join callback still publishes every sync,
+  // guarded to the item still being this session's, written
+  // only on change.
+  'PlaybackHost publishes the synced count (telemetry since SW v150)',
+  hostSrc.includes('tel.patchTelemetry(st.item.key, {') &&
+    hostSrc.includes('sessionWatchingCount: snapshot.participantCount'),
   true,
 );
 check(

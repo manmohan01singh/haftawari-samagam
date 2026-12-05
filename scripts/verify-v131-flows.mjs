@@ -114,7 +114,10 @@ check('K2 keydown scoping (stage target / stage focus / body)', /const onKey =[\
 // K3: overlay hide suspension + budget + summon guard
 check('K3 hide plan receives budgetMs', host.includes('budgetMs: hideBudgetMs'));
 check('K3 wide derivation at the 1024 breakpoint', host.includes('overlayWindowWidth >= 1024') && host.includes('OVERLAY_AUTOHIDE_WIDE_MS : OVERLAY_AUTOHIDE_MS'));
-check('K3 hideSuspended includes focusWithin', host.includes('hideSuspended = scrubbing || volumeDragging || sheetOpen || focusWithin'));
+// SW v150: the scrubbing flag is now lineScrubbing — reported
+// up from LiveLineLayer, which owns the scrub since the
+// overlay split. The suspension contract is unchanged.
+check('K3 hideSuspended includes focusWithin', host.includes('hideSuspended = lineScrubbing || volumeDragging || sheetOpen || focusWithin'));
 check('K3 focus tracking effect present', host.includes("doc.addEventListener('focusin', onFocusIn);") && host.includes('setFocusWithin(true)') && host.includes('setFocusWithin(false)'));
 check('K3 summon guard: wide + 600 ms window in playPress', /const playPress = useCallback\(\(\) => \{\s*if \(wideControls && Date\.now\(\) - summonedAtRef\.current < 600\)/.test(host));
 check('K3 summon stamp armed by toggleVisible', /const toggleVisible = useCallback\(\(\) => \{\s*if \(!visible\) summonedAtRef\.current = Date\.now\(\);/.test(host));

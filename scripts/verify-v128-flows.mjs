@@ -69,7 +69,7 @@ const embedWeb = read('src/features/sessions/components/YouTubeEmbed.web.tsx');
 const toggleStart = host.indexOf('const toggleStageFullscreen');
 const toggleBody =
   toggleStart >= 0
-    ? host.slice(toggleStart, host.indexOf('}, [webFsKey])', toggleStart))
+    ? host.slice(toggleStart, host.indexOf('}, [webFsKey, nativeFsKey])', toggleStart))
     : '';
 check('D1: stage toggle found', toggleBody.length > 0);
 check(

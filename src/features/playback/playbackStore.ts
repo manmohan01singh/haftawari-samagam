@@ -191,6 +191,12 @@ export interface PlaybackItem {
    * 29 Nov 2026): the host overlay's top-left eye chip reads it.
    * Null = not known yet; the overlay then shows its LIVE badge
    * alone and never invents a number.
+   *
+   * SW v150: this field now carries only the MOUNT-TIME seed.
+   * The live value is published to the telemetry store below
+   * (usePlaybackTelemetry) — patching it here replaced the whole
+   * item object on every presence sync and re-rendered the
+   * 5k-line host on a playback cadence (2026-12-05 audit, P1).
    */
   sessionWatchingCount?: number | null;
   /** True when the session was NOW PLAYING at dock time. */
@@ -203,6 +209,10 @@ export interface PlaybackItem {
    * video still docked and playing appears in the rail with its
    * live position even before the next history write lands.
    * NOT mount-captured; patching it never bumps an epoch.
+   *
+   * SW v150: mount-time seed only, like sessionWatchingCount
+   * above — the writers publish the live value to the telemetry
+   * store, never to this object (2026-12-05 audit, P1).
    */
   lastPositionSeconds?: number | null;
   /**
@@ -231,6 +241,10 @@ export interface PlaybackItem {
   hostedLiveEdgeSeconds?: number | null;
   /** True while an admin pause holds the hosted session. */
   hostedSessionPaused?: boolean;
+  // (SW v150: hostedLiveEdgeSeconds above is the mount-time seed
+  // only since this round — SessionWatch's 1 s edge writer
+  // publishes the live value to the telemetry store below, so
+  // the tick no longer replaces this object every second.)
   /**
    * Presentation generation. The host keys a session item's player
    * by `key:playerEpoch`; SessionWatch bumps it ONLY when the
@@ -240,6 +254,66 @@ export interface PlaybackItem {
    * it: those transitions are pure geometry of the one instance.
    */
   playerEpoch?: number;
+}
+
+/**
+ * Playback telemetry (SW v150 — the 2026-12-05 player audit, P1).
+ *
+ * The hot fields that change on a PLAYBACK CADENCE — the live
+ * position the history writers publish (5 s), a hosted session's
+ * live edge (1 s), the presence watching count (per sync) — used
+ * to be patched onto the item object above via updateItem. Every
+ * patch replaced the item, and PlaybackHost subscribes to the
+ * whole item, so the entire 5k-line host (stage tree, overlay,
+ * every derivation) re-rendered on those ticks for the whole
+ * playback — the JS thread that also services control taps paid
+ * a full stage re-render every second, forever. The fields now
+ * live HERE, in a separate ephemeral store keyed to the item
+ * they belong to:
+ *
+ * - Writers patch telemetry (keyed by the item key they serve);
+ *   a patch for a stale key is dropped, so a late writer can
+ *   never paint one item's numbers onto another.
+ * - Only the small consumers subscribe: the live overlay's eye
+ *   chip (through SessionLiveOverlay's own selector) and the
+ *   hosted player's edge cap (through the host's memoized
+ *   HostedStagePlayer). The host's stage tree never subscribes,
+ *   so a tick re-renders nothing but the reader.
+ * - open() seeds telemetry from the new item's mount-time field
+ *   values (the item fields above are seeds now); a same-item
+ *   re-open leaves telemetry untouched; close() clears it.
+ * - Nothing here persists: a restored dock re-seeds from its
+ *   item exactly as the item itself is restored.
+ */
+export interface PlaybackTelemetry {
+  lastPositionSeconds: number | null;
+  hostedLiveEdgeSeconds: number | null;
+  sessionWatchingCount: number | null;
+}
+
+interface PlaybackTelemetryState extends PlaybackTelemetry {
+  /** The item key the values belong to (null = no item). */
+  itemKey: string | null;
+  patchTelemetry: (itemKey: string, patch: Partial<PlaybackTelemetry>) => void;
+}
+
+export const usePlaybackTelemetry = create<PlaybackTelemetryState>((set) => ({
+  itemKey: restoredDock?.item.key ?? null,
+  lastPositionSeconds: restoredDock?.item.lastPositionSeconds ?? null,
+  hostedLiveEdgeSeconds: restoredDock?.item.hostedLiveEdgeSeconds ?? null,
+  sessionWatchingCount: restoredDock?.item.sessionWatchingCount ?? null,
+  patchTelemetry: (itemKey, patch) =>
+    set((s) => (s.itemKey === itemKey ? { ...s, ...patch } : s)),
+}));
+
+/** Re-seed telemetry for a newly opened item (or clear it). */
+function resetTelemetryForItem(item: PlaybackItem | null): void {
+  usePlaybackTelemetry.setState({
+    itemKey: item?.key ?? null,
+    lastPositionSeconds: item?.lastPositionSeconds ?? null,
+    hostedLiveEdgeSeconds: item?.hostedLiveEdgeSeconds ?? null,
+    sessionWatchingCount: item?.sessionWatchingCount ?? null,
+  });
 }
 
 /**
@@ -398,7 +472,42 @@ interface PlaybackState {
    * dock, just re-docked).
    */
   dockRestored: boolean;
+  /**
+   * The item key whose DOCK-LEAVE animation is in flight (SW
+   * v150, the 2026-12-05 audit B1): set by beginDockLeave when
+   * the viewer backs out of the Watch surface — the navigation
+   * pop is dispatched FIRST, and PlaybackHost animates the
+   * stage from the slot geometry to the dock geometry as ONE
+   * motion with that transition; only when the animation lands
+   * does minimize() flip the mode (the mini chrome mounts on
+   * the underlying screen, never settled on the Watch page).
+   * Cleared by minimize()/open()/close() — any other landing
+   * cancels the flight.
+   */
+  dockLeaveKey: string | null;
+  /**
+   * The slot rect the dock-leave flight starts from, captured
+   * by beginDockLeave in the same transition as the mark (the
+   * leaving screen's cleanup takes the live slotRect away
+   * mid-flight; the flight needs the geometry it started
+   * from). Null when the slot was not this item's at mark time
+   * — the host then lands the dock immediately. Cleared with
+   * the mark.
+   */
+  dockLeaveFrom: SlotRect | null;
+  beginDockLeave: () => void;
   open: (item: PlaybackItem) => void;
+  /**
+   * Land an item DIRECTLY in the dock in one transition (SW
+   * v150, audit B3): the Watch beforeRemove fallback for a Back
+   * that arrives before the focus hand-off stored the item.
+   * The old path ran open() (a full 'full'-mode transition —
+   * coveredKey/expand/slot churn) and minimize() back-to-back
+   * inside the remove handler; this is the same landing as a
+   * single set, with open()'s new-item hygiene (hand-back and
+   * settle state cleared, telemetry re-seeded, dock persisted).
+   */
+  openDocked: (item: PlaybackItem) => void;
   minimize: () => void;
   expand: () => void;
   close: () => void;
@@ -408,7 +517,7 @@ interface PlaybackState {
   setWatchKind: (kind: 'plain' | 'session') => void;
 }
 
-export const usePlaybackStore = create<PlaybackState>((set) => ({
+export const usePlaybackStore = create<PlaybackState>((set, get) => ({
   item: restoredDock?.item ?? null,
   mode: restoredDock ? 'mini' : 'closed',
   playing: false,
@@ -446,7 +555,25 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
   dockVisible: false,
   setDockVisible: (dockVisible) => set({ dockVisible }),
   dockRestored: restoredDock != null,
-  open: (item) =>
+  dockLeaveKey: null,
+  dockLeaveFrom: null,
+  beginDockLeave: () =>
+    set((s) =>
+      s.item && s.mode === 'full'
+        ? {
+            dockLeaveKey: s.item.key,
+            dockLeaveFrom:
+              s.slotRect != null && s.slotRect.key === s.item.key ? s.slotRect : null,
+          }
+        : s,
+    ),
+  open: (item) => {
+    // SW v150: telemetry follows the item — a genuinely new
+    // item re-seeds it from its mount-time values; a same-item
+    // re-open (the focus hand-off) leaves the live values be.
+    const prev = get();
+    const sameOpen = prev.item?.key === item.key && prev.mode !== 'closed';
+    if (!sameOpen) resetTelemetryForItem(item);
     set((s) => {
       const same = s.item?.key === item.key && s.mode !== 'closed';
       return {
@@ -477,13 +604,40 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
         // Any deliberate open ends the "restored dock" labelling:
         // from here the viewer chose what is on screen.
         dockRestored: false,
+        // An open cancels any dock-leave flight (the viewer came
+        // back, or a new item replaced the leaving one).
+        dockLeaveKey: null,
+        dockLeaveFrom: null,
       };
-    }),
+    });
+  },
+  openDocked: (item) => {
+    // SW v150 (audit B3): the single-set dock landing — see the
+    // interface note. Telemetry re-seeds for a not-held item;
+    // the dock persists exactly as minimize() would persist it.
+    const prev = get();
+    if (prev.item?.key !== item.key) resetTelemetryForItem(item);
+    if (item.kind === 'youtube') persistDock(item);
+    set((s) => ({
+      item,
+      mode: 'mini',
+      watchKind: 'plain' as const,
+      playing: s.item?.key === item.key ? s.playing : false,
+      slotRect: s.slotRect?.key === item.key ? s.slotRect : null,
+      coveredKey: null,
+      rescuePosition: null,
+      expandKey: null,
+      dockRestored: false,
+      dockLeaveKey: null,
+      dockLeaveFrom: null,
+    }));
+  },
   minimize: () =>
     set((s) => {
       if (!s.item) return s;
       if (s.item.kind === 'youtube') persistDock(s.item);
-      return { mode: 'mini', expandKey: null };
+      // Landing in the dock also completes any dock-leave flight.
+      return { mode: 'mini', expandKey: null, dockLeaveKey: null, dockLeaveFrom: null };
     }),
   expand: () =>
     set((s) =>
@@ -495,7 +649,8 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
           }
         : s,
     ),
-  close: () =>
+  close: () => {
+    resetTelemetryForItem(null);
     set((s) => {
       persistDock(null, null);
       // Release the host's claim on the closing item — a claim
@@ -504,8 +659,9 @@ export const usePlaybackStore = create<PlaybackState>((set) => ({
       const ownerByKey = s.item
         ? releaseOwnershipPure(s.ownerByKey, s.item.key, 'host')
         : s.ownerByKey;
-      return { item: null, mode: 'closed', playing: false, slotRect: null, coveredKey: null, ownerByKey, rescuePosition: null, expandKey: null, dockRestored: false };
-    }),
+      return { item: null, mode: 'closed', playing: false, slotRect: null, coveredKey: null, ownerByKey, rescuePosition: null, expandKey: null, dockRestored: false, dockLeaveKey: null, dockLeaveFrom: null };
+    });
+  },
   setPlaying: (playing) => set({ playing }),
   setSlotRect: (slotRect) => set({ slotRect }),
   setRouteName: (routeName) => set({ routeName }),
@@ -529,6 +685,7 @@ if (Platform.OS !== 'web' && !restoredDock) {
       const state = usePlaybackStore.getState();
       if (state.item !== null || state.mode !== 'closed') return;
       if (dock.seconds != null) lastDockSeconds = dock.seconds;
+      resetTelemetryForItem(dock.item);
       usePlaybackStore.setState({
         item: dock.item,
         mode: 'mini',

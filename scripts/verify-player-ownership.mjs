@@ -248,7 +248,7 @@ check(
 const toggleStart = hostSrc.indexOf('const toggleStageFullscreen');
 const toggleBody =
   toggleStart >= 0
-    ? hostSrc.slice(toggleStart, hostSrc.indexOf('}, [webFsKey])', toggleStart))
+    ? hostSrc.slice(toggleStart, hostSrc.indexOf('}, [webFsKey, nativeFsKey])', toggleStart))
     : '';
 check(
   'SW v128: a rejected requestFullscreen falls back to the app-level state, never the embed',

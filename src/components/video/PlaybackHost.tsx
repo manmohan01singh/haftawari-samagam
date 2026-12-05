@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   Animated,
   AppState,
+  BackHandler,
+  Easing,
   PanResponder,
   Platform,
   Pressable,
@@ -73,6 +75,7 @@ import {
 import {
   persistDockPosition,
   usePlaybackStore,
+  usePlaybackTelemetry,
   watchRouteParamsForItem,
   type PlaybackItem,
 } from '../../features/playback/playbackStore';
@@ -277,6 +280,12 @@ const LIVE_BEHIND_THRESHOLD_SECONDS = 3;
 // The live red — the NOW PLAYING accent in every theme. The
 // overlay lives on the picture, so it does not follow the theme.
 const LIVE_RED = '#FF0000';
+// SW v150 (audit P3): how long a player-reported "not playing"
+// is held before it commits to the store — long enough to
+// swallow a buffering flap (the embed reports state 3 as not
+// playing), short enough that a real pause still lands
+// promptly. See reportPlaying in PlaybackHost.
+const PLAYING_FLAP_HOLD_MS = 700;
 
 /**
  * Pressable style helper for the keyboard focus ring (SW v131):
@@ -295,11 +304,289 @@ const withFocusRing =
     (state as FocusablePressState).focused ? ring : null,
   ];
 
+/**
+ * A deliberate seek's floor-reset signal (SW v150): the overlay
+ * shell's seek paths (the ±10s steps, the ● Live resync) write
+ * { target, edge, stamp } here; LiveLineLayer consumes a fresh
+ * stamp on its next tick and re-bases its monotonic floor —
+ * the one legitimate way the line may move back (see
+ * liveLineStability.ts). A ref, not state: a seek must not
+ * re-render the shell, and the layer reads it within 500 ms.
+ */
+interface SeekFloorSignal {
+  target: number;
+  edge: number;
+  stamp: number;
+}
+
+/**
+ * The live progress LINE layer (SW v150 — the 2026-12-05 audit,
+ * P2). Until this round the position state (500 ms tick) and
+ * the edge state (1 s tick) lived in SessionLiveOverlay itself,
+ * so the whole overlay — badges, centre cluster, bottom row,
+ * SVG scrim, settings sheet — re-rendered twice a second for
+ * every live session, competing with the very taps it exists to
+ * receive. The ticking state now lives in this narrow child:
+ * it owns the reported position, the derived edge, the line's
+ * monotonic floor and any in-progress scrub, and it renders
+ * ONLY the line (the slim hidden-state line, or the raised
+ * line + scrub strip while the controls are up). The shell
+ * re-renders on real events (visibility, play state, volume,
+ * sheet) and never on a tick.
+ *
+ * The layer is mounted once, after the shell's visible block:
+ * every part is absolutely positioned against the stage, and
+ * the variant prop reproduces the old paint order — 'slim'
+ * while the controls are hidden; 'raised' while they are up
+ * (and the bottom block is up and no sheet covers the stage —
+ * the old tree painted the line under the sheet's opaque
+ * panel, i.e. not at all); 'none' otherwise. Scrubbing is
+ * reported up (onScrubbingChange) so the shell's auto-hide
+ * stays suspended mid-gesture, exactly as before.
+ */
+const LiveLineLayer = memo(function LiveLineLayer({
+  playerKey,
+  timeRef,
+  startedAt,
+  durationSeconds,
+  variant,
+  onSeek,
+  onScrubbingChange,
+  seekFloorSignalRef,
+}: {
+  playerKey: string;
+  timeRef: RefObject<number | null>;
+  startedAt: string | null;
+  durationSeconds: number | null;
+  variant: 'slim' | 'raised' | 'none';
+  onSeek: (seconds: number) => void;
+  onScrubbingChange: (scrubbing: boolean) => void;
+  seekFloorSignalRef: RefObject<SeekFloorSignal | null>;
+}) {
+  const [livePos, setLivePos] = useState(0);
+  const [liveEdge, setLiveEdge] = useState(0);
+  const [scrubPos, setScrubPos] = useState<number | null>(null);
+  const trackWidth = useRef(0);
+  const scrubTargetRef = useRef<number | null>(null);
+  const appliedSeekStampRef = useRef(0);
+  const scrubbing = scrubPos != null;
+  // LINE STABILITY (player-system fix item D, 30 Nov 2026 —
+  // see liveLineStability.ts): the rendered fraction is
+  // MONOTONIC within the session; deliberate seeks (the scrub
+  // commit below, or a signalled ±10s / resync seek) reset the
+  // floor; the floor resets per player key. (This state and
+  // its render-phase reset moved with the line from the shell
+  // in SW v150 — the rule itself is unchanged. Declared above
+  // the tick effect that consumes seek signals through it.)
+  const [lineFloor, setLineFloor] = useState(0);
+  const [lineFloorKey, setLineFloorKey] = useState(playerKey);
+  if (lineFloorKey !== playerKey) {
+    setLineFloorKey(playerKey);
+    setLineFloor(0);
+  }
+
+  useEffect(() => {
+    onScrubbingChange(scrubbing);
+  }, [scrubbing, onScrubbingChange]);
+
+  useEffect(() => {
+    const update = () => {
+      if (typeof timeRef.current === 'number') {
+        setLivePos(timeRef.current);
+      }
+      // A deliberate seek committed elsewhere in the overlay
+      // (±10s, the ● Live resync): re-base the floor to the
+      // committed target — the one legitimate way back.
+      const sig = seekFloorSignalRef.current;
+      if (sig && sig.stamp !== appliedSeekStampRef.current) {
+        appliedSeekStampRef.current = sig.stamp;
+        setLineFloor(liveLineSeekFloor(sig.target, sig.edge));
+      }
+    };
+    update();
+    const timer = setInterval(update, 500);
+    return () => clearInterval(timer);
+  }, [timeRef, seekFloorSignalRef]);
+
+  useEffect(() => {
+    if (!startedAt) return;
+    const update = () =>
+      setLiveEdge(
+        deriveOffsetSeconds({
+          scheduledStartAt: startedAt,
+          durationSeconds,
+          nowMs: serverClock.nowMs(),
+        }),
+      );
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [startedAt, durationSeconds]);
+
+  const seekFromTrackX = (locationX: number) => {
+    const width = trackWidth.current;
+    if (width <= 0 || liveEdge <= 0) return;
+    const fraction = Math.max(0, Math.min(1, locationX / width));
+    scrubTargetRef.current = fraction * liveEdge;
+    setScrubPos(scrubTargetRef.current);
+  };
+  const commitScrub = () => {
+    const target = scrubTargetRef.current;
+    scrubTargetRef.current = null;
+    setScrubPos(null);
+    if (target == null || !startedAt) return;
+    const edge = deriveOffsetSeconds({
+      scheduledStartAt: startedAt,
+      durationSeconds,
+      nowMs: serverClock.nowMs(),
+    });
+    const clamped = Math.max(0, Math.min(target, edge));
+    onSeek(clamped);
+    setLivePos(clamped);
+    // A deliberate scrub is the one legitimate way back: the
+    // line's floor restarts from the committed target.
+    setLineFloor(liveLineSeekFloor(clamped, edge));
+  };
+  const cancelScrub = () => {
+    scrubTargetRef.current = null;
+    setScrubPos(null);
+  };
+
+  const shownPos = scrubPos ?? livePos;
+  const rawFraction = liveEdge > 0 ? shownPos / liveEdge : 0;
+  const nextLineFloor = liveLineNextFloor(lineFloor, rawFraction, scrubbing);
+  if (nextLineFloor !== lineFloor) setLineFloor(nextLineFloor);
+  const fillPct = liveLineRenderFraction(lineFloor, rawFraction, scrubbing) * 100;
+
+  if (variant === 'none') return null;
+  if (variant === 'slim') {
+    // The hidden-controls state: the slim 3px line flush with
+    // the picture's bottom edge — the one thing that stays
+    // when the controls hide. Track ends at the live edge;
+    // the recording's total length appears nowhere.
+    return (
+      <View pointerEvents="none" style={stylesLiveOverlay.lineWrap}>
+        <View style={stylesLiveOverlay.lineTrack} />
+        <View style={[stylesLiveOverlay.lineFill, { width: `${fillPct}%` }]} />
+      </View>
+    );
+  }
+  return (
+    <>
+      {/* The raised line (visible-controls state): it hugs the
+          control row — 5px of vivid full-opacity red with a
+          round playhead dot, directly above the row. The
+          styles were written for the bottom block (absolute,
+          bottom: 50 against the stage); mounted here at the
+          overlay root they land on the identical pixels. */}
+      <View pointerEvents="none" style={stylesLiveOverlay.lineRaisedWrap}>
+        <View style={stylesLiveOverlay.lineRaisedTrack} />
+        <View style={[stylesLiveOverlay.lineRaisedFill, { width: `${fillPct}%` }]} />
+        <View style={[stylesLiveOverlay.lineDot, { left: `${fillPct}%` }]} />
+      </View>
+      {/* The scrub hit area: an invisible strip straddling the
+          raised line (the line itself is 5px — far under a
+          touch target). Present only while the controls are
+          up; with them hidden, a tap anywhere simply brings
+          the controls back. */}
+      <View
+        style={stylesLiveOverlay.scrubZone}
+        onLayout={(e) => {
+          trackWidth.current = e.nativeEvent.layout.width;
+        }}
+        onStartShouldSetResponder={() => liveEdge > 0}
+        onMoveShouldSetResponder={() => liveEdge > 0}
+        onResponderGrant={(e: GestureResponderEvent) => seekFromTrackX(e.nativeEvent.locationX)}
+        onResponderMove={(e: GestureResponderEvent) => seekFromTrackX(e.nativeEvent.locationX)}
+        onResponderRelease={commitScrub}
+        onResponderTerminate={cancelScrub}
+      />
+    </>
+  );
+});
+
+/**
+ * The live readout (SW v150, audit P2's other half): the ● Live
+ * pill / inline Live marker and the elapsed (+ "N behind")
+ * text in the overlay's bottom row — the only row elements
+ * that consume the position. They tick HERE at 1 s (the text
+ * shows whole seconds; the pill flips on the same threshold
+ * the screen's edge lock uses) instead of re-rendering the
+ * shell at the old 500 ms position cadence. The pill's press
+ * is the shell's resync path (onGoLivePress), unchanged.
+ */
+const LiveReadout = memo(function LiveReadout({
+  timeRef,
+  startedAt,
+  durationSeconds,
+  onGoLivePress,
+  bindWebClickEl,
+  fireOnce,
+}: {
+  timeRef: RefObject<number | null>;
+  startedAt: string | null;
+  durationSeconds: number | null;
+  onGoLivePress: () => void;
+  bindWebClickEl: (key: string) => (node: unknown) => void;
+  fireOnce: (key: string, fn: () => void) => void;
+}) {
+  const [pos, setPos] = useState(0);
+  const [edge, setEdge] = useState(0);
+  useEffect(() => {
+    const update = () => {
+      if (typeof timeRef.current === 'number') setPos(timeRef.current);
+      if (startedAt) {
+        setEdge(
+          deriveOffsetSeconds({
+            scheduledStartAt: startedAt,
+            durationSeconds,
+            nowMs: serverClock.nowMs(),
+          }),
+        );
+      }
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [timeRef, startedAt, durationSeconds]);
+
+  const behindSeconds = Math.max(0, Math.floor(edge - pos));
+  const behind = edge - pos > LIVE_BEHIND_THRESHOLD_SECONDS;
+  return (
+    <>
+      {behind ? (
+        <Pressable
+          ref={bindWebClickEl('live')}
+          onPress={() => fireOnce('live', onGoLivePress)}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Go to live"
+          style={withFocusRing(
+            [stylesLiveOverlay.livePill, stylesLiveOverlay.livePillBehind],
+            stylesLiveOverlay.focusRing,
+          )}
+        >
+          <View style={[stylesLiveOverlay.liveDot, stylesLiveOverlay.liveDotBehind]} />
+          <Text style={stylesLiveOverlay.livePillText}>LIVE</Text>
+        </Pressable>
+      ) : (
+        <View style={stylesLiveOverlay.liveInline}>
+          <View style={stylesLiveOverlay.liveDot} />
+          <Text style={stylesLiveOverlay.liveInlineText}>Live</Text>
+        </View>
+      )}
+      <Text style={stylesLiveOverlay.time}>
+        {formatClock(Math.max(0, Math.floor(pos)))}
+        {behind ? ` · ${formatClock(behindSeconds)} behind` : ''}
+      </Text>
+    </>
+  );
+});
+
 function SessionLiveOverlay({
   playing,
   startedAt,
   durationSeconds,
-  watchingCount,
   playerKey,
   timeRef,
   onTogglePlay,
@@ -312,9 +599,9 @@ function SessionLiveOverlay({
   playing: boolean;
   startedAt: string | null;
   durationSeconds: number | null;
-  /** The session's REAL presence count, or null when unknown —
-   *  the top-left eye chip renders only for a real number. */
-  watchingCount: number | null;
+  // (SW v150: no watchingCount prop — the overlay reads the
+  // REAL presence count from the telemetry store itself; see
+  // the subscription at the top of the component.)
   /** The bridge key of this session's player instance: the
    *  volume/quality wire (playerBridge) is keyed by it. */
   playerKey: string;
@@ -335,6 +622,16 @@ function SessionLiveOverlay({
    *  overlayActivityRef note). */
   activityRef: RefObject<(() => void) | null>;
 }) {
+  // SW v150 (audit P1): the REAL watching count arrives on the
+  // telemetry store, not as a prop — SessionWatch's presence
+  // callback patches it there, and only this overlay's eye chip
+  // subscribes. (Patching it onto the item, as before, replaced
+  // the item on every presence sync and re-rendered the whole
+  // host.) The item's own field is the mount-time seed the
+  // telemetry store was initialised from.
+  const watchingCount = usePlaybackTelemetry((s) =>
+    s.itemKey === playerKey ? s.sessionWatchingCount : null,
+  );
   const [visible, setVisible] = useState(true);
   // "Watch on YouTube" overlap (SW v107): in its CUED pre-play
   // state the embed paints its own chrome — title at the top,
@@ -423,12 +720,22 @@ function SessionLiveOverlay({
     };
   }, [activityRef, keepAlive]);
 
-  const [livePos, setLivePos] = useState(0);
-  const [liveEdge, setLiveEdge] = useState(0);
-  const [scrubPos, setScrubPos] = useState<number | null>(null);
-  const trackWidth = useRef(0);
-  const scrubTargetRef = useRef<number | null>(null);
-  const scrubbing = scrubPos != null;
+  // SW v150 (audit P2): the position/edge/scrub state and the
+  // line's floor moved into LiveLineLayer; the readout's own
+  // tick lives in LiveReadout. The shell keeps only what IT
+  // renders or decides: the scrubbing flag the layer reports
+  // up (it suspends the auto-hide below), and the seek-floor
+  // signal ref the ±10s steps and the ● Live resync write for
+  // the layer to consume.
+  const [lineScrubbing, setLineScrubbing] = useState(false);
+  const seekFloorSignalRef = useRef<SeekFloorSignal | null>(null);
+  const signalSeekFloor = useCallback((target: number, edge: number) => {
+    seekFloorSignalRef.current = {
+      target,
+      edge,
+      stamp: (seekFloorSignalRef.current?.stamp ?? 0) + 1,
+    };
+  }, []);
 
   // ── Volume / quality (bridge-reported, command-driven) ──────
   // The wrapper reads the embed's real volume/quality back and
@@ -500,7 +807,7 @@ function SessionLiveOverlay({
   // end, and a focused control that unmounts takes the remote
   // viewer's place in the tab order with it. The stored
   // deadline re-plans when the hold ends.
-  const hideSuspended = scrubbing || volumeDragging || sheetOpen || focusWithin;
+  const hideSuspended = lineScrubbing || volumeDragging || sheetOpen || focusWithin;
 
   useEffect(() => {
     if (hideSuspended) return;
@@ -520,15 +827,17 @@ function SessionLiveOverlay({
     return () => clearTimeout(timer);
   }, [visible, playing, hideSuspended, aliveTick, hideBudgetMs]);
 
+  // SW v150: this 500 ms poll now carries ONLY the two latched
+  // pickups that must notice the world without an event — the
+  // volume capability (the bridge registration can land after
+  // first paint, cold deep-link) and the hasPlayed latch. Both
+  // setState calls are self-guarding (a no-change write returns
+  // the previous state), so once latched the poll re-renders
+  // nothing. The position/edge polling that used to ride this
+  // interval — and re-render the whole overlay twice a second
+  // — moved into LiveLineLayer and LiveReadout (audit P2).
   useEffect(() => {
     const update = () => {
-      if (typeof timeRef.current === 'number') {
-        setLivePos(timeRef.current);
-      }
-      // The bridge registration lands in a host effect that can
-      // run after this overlay's first paint (cold deep-link):
-      // pick the volume capability up within one tick of it
-      // existing instead of gating the cluster on mount order.
       const capable = getSessionPlayer(playerKey)?.setVolume != null;
       setVolumeCapable((prev) => (prev === capable ? prev : capable));
       // The "Watch on YouTube" latch (see hasPlayed above): the
@@ -540,87 +849,20 @@ function SessionLiveOverlay({
     return () => clearInterval(timer);
   }, [timeRef, playerKey, playing]);
 
-  useEffect(() => {
-    if (!startedAt) return;
-    const update = () =>
-      setLiveEdge(
-        deriveOffsetSeconds({
-          scheduledStartAt: startedAt,
-          durationSeconds,
-          nowMs: serverClock.nowMs(),
-        }),
-      );
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [startedAt, durationSeconds]);
-
-  // LINE STABILITY (player-system fix item D, 30 Nov 2026): the
-  // raw fraction reportedPosition/liveEdge jittered back and
-  // forth — position reports regress between polls, a stall or
-  // pause freezes the position while the edge advances (the
-  // fraction drains backward), a clock re-sync steps the edge.
-  // The line renders the MONOTONIC fraction from
-  // liveLineStability (see the fill computation below): it never
-  // walks backward within the session, a few seconds of lag
-  // leaves it pinned where it was (at the edge for a viewer who
-  // was at the edge — YouTube's read), and the honest behind
-  // state stays on the ● Live pill + the "N behind" text, which
-  // keep using the RAW position. Deliberate seeks (scrub commit,
-  // ±10 steps) reset this floor to the committed target; the
-  // floor resets per player key. Declared above the seek
-  // handlers that reset it (hooks-compiler declaration order).
-  const [lineFloor, setLineFloor] = useState(0);
-  const [lineFloorKey, setLineFloorKey] = useState(playerKey);
-  if (lineFloorKey !== playerKey) {
-    // Render-phase reset (the pattern this repo's hooks lint
-    // accepts): a new session's line starts from its own floor.
-    setLineFloorKey(playerKey);
-    setLineFloor(0);
-  }
-
-  const seekFromTrackX = (locationX: number) => {
-    const width = trackWidth.current;
-    if (width <= 0 || liveEdge <= 0) return;
-    const fraction = Math.max(0, Math.min(1, locationX / width));
-    scrubTargetRef.current = fraction * liveEdge;
-    setScrubPos(scrubTargetRef.current);
-  };
-  const commitScrub = () => {
-    const target = scrubTargetRef.current;
-    scrubTargetRef.current = null;
-    setScrubPos(null);
-    if (target == null || !startedAt) return;
-    const edge = deriveOffsetSeconds({
-      scheduledStartAt: startedAt,
-      durationSeconds,
-      nowMs: serverClock.nowMs(),
-    });
-    const clamped = Math.max(0, Math.min(target, edge));
-    onSeek(clamped);
-    setLivePos(clamped);
-    // A deliberate scrub is the one legitimate way back: the
-    // line's floor restarts from the committed target.
-    setLineFloor(liveLineSeekFloor(clamped, edge));
-  };
-  const cancelScrub = () => {
-    scrubTargetRef.current = null;
-    setScrubPos(null);
-  };
-
-  const shownPos = scrubPos ?? livePos;
-  const behindSeconds = Math.max(0, Math.floor(liveEdge - shownPos));
-  const behind = liveEdge - shownPos > LIVE_BEHIND_THRESHOLD_SECONDS;
-  const rawFraction = liveEdge > 0 ? shownPos / liveEdge : 0;
-  const nextLineFloor = liveLineNextFloor(lineFloor, rawFraction, scrubbing);
-  if (nextLineFloor !== lineFloor) setLineFloor(nextLineFloor);
-  const fillPct = liveLineRenderFraction(lineFloor, rawFraction, scrubbing) * 100;
+  // LINE STABILITY (player-system fix item D, 30 Nov 2026) now
+  // lives with the line itself in LiveLineLayer (SW v150) —
+  // the rule (monotonic floor, deliberate-seek resets, per-key
+  // reset) is unchanged; the shell's seek paths below re-base
+  // the floor through seekFloorSignalRef instead of setState.
 
   // The centre cluster's ±10s steps (the reference layout): back
   // floors at 0, forward caps at the live edge, and both commit
   // through the SAME onSeek the scrub uses — the host seeks the
   // embed and reports over the bridge, so SessionWatch's
   // behind/drift bookkeeping stays in charge of the result.
+  // The base position is the freshest bridge report (timeRef),
+  // read at press time — the shell no longer keeps a ticking
+  // copy of it (SW v150).
   const seekBy = (deltaSeconds: number) => {
     if (!startedAt) return;
     const edge = deriveOffsetSeconds({
@@ -628,12 +870,31 @@ function SessionLiveOverlay({
       durationSeconds,
       nowMs: serverClock.nowMs(),
     });
-    const target = Math.max(0, Math.min(shownPos + deltaSeconds, edge));
+    const pos = typeof timeRef.current === 'number' ? timeRef.current : 0;
+    const target = Math.max(0, Math.min(pos + deltaSeconds, edge));
     onSeek(target);
-    setLivePos(target);
-    setLineFloor(liveLineSeekFloor(target, edge));
+    signalSeekFloor(target, edge);
     keepAlive();
   };
+
+  // The ● Live pill's press (rendered by LiveReadout): resync
+  // to the edge through the host, and signal the line layer to
+  // re-base its floor at the CURRENT position — the pre-seek
+  // spot — so the line unsticks and follows the resync when it
+  // lands (the shell-side half of the pill's old onPress).
+  const goLivePress = useCallback(() => {
+    if (startedAt) {
+      const edge = deriveOffsetSeconds({
+        scheduledStartAt: startedAt,
+        durationSeconds,
+        nowMs: serverClock.nowMs(),
+      });
+      const pos = typeof timeRef.current === 'number' ? timeRef.current : 0;
+      signalSeekFloor(pos, edge);
+    }
+    onGoLive();
+    keepAlive();
+  }, [startedAt, durationSeconds, timeRef, onGoLive, keepAlive, signalSeekFloor]);
 
   // ── TV click path (SW v105) ─────────────────────────────────
   // On the user's LG TV the overlay never responded to remote
@@ -692,10 +953,7 @@ function SessionLiveOverlay({
       back10: () => seekBy(-10),
       fwd10: () => seekBy(10),
       mute: () => toggleMute(),
-      live: () => {
-        onGoLive();
-        keepAlive();
-      },
+      live: () => goLivePress(),
       gear: () => {
         setSheetView('menu');
         setSheetOpen(true);
@@ -849,19 +1107,11 @@ function SessionLiveOverlay({
         accessibilityRole="button"
         accessibilityLabel={visible ? 'Hide live controls' : 'Show live controls'}
       />
-      {/* The live progress line, HIDDEN-controls state: the
-          slim 3px line flush with the picture's bottom edge —
-          the one thing that stays when the controls hide. Track
-          ends at the live edge; the recording's total length
-          appears nowhere. While the controls are up, the
-          prominent line inside bottomBlock replaces it — the
-          two never paint together. */}
-      {!visible ? (
-        <View pointerEvents="none" style={stylesLiveOverlay.lineWrap}>
-          <View style={stylesLiveOverlay.lineTrack} />
-          <View style={[stylesLiveOverlay.lineFill, { width: `${fillPct}%` }]} />
-        </View>
-      ) : null}
+      {/* The live progress line paints in LiveLineLayer below
+          (SW v150): the slim 3px line while the controls are
+          hidden, the raised line + scrub strip while they are
+          up — the two never paint together, and neither does
+          the shell re-render to move them. */}
       {visible ? (
         <>
           {/* Top-left chips (the reference layout): the red
@@ -996,49 +1246,20 @@ function SessionLiveOverlay({
                   </View>
                 </View>
               ) : null}
-              {behind ? (
-                <Pressable
-                  ref={bindWebClickEl('live')}
-                  onPress={() =>
-                    fireOnce('live', () => {
-                      onGoLive();
-                      // Unstick the line's floor to the true
-                    // fraction: the resync seek lands the player
-                    // at the edge and the reports re-derive the
-                    // (monotonic) line from there — the floor
-                    // must not hold the line short of the edge
-                    // the viewer just asked for, nor fake it
-                    // there before the player arrives.
-                      setLineFloor(Math.max(0, Math.min(1, rawFraction)));
-                      keepAlive();
-                    })
-                  }
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Go to live"
-                  style={withFocusRing(
-                    [stylesLiveOverlay.livePill, stylesLiveOverlay.livePillBehind],
-                    stylesLiveOverlay.focusRing,
-                  )}
-                >
-                  <View
-                    style={[
-                      stylesLiveOverlay.liveDot,
-                      stylesLiveOverlay.liveDotBehind,
-                    ]}
-                  />
-                  <Text style={stylesLiveOverlay.livePillText}>LIVE</Text>
-                </Pressable>
-              ) : (
-                <View style={stylesLiveOverlay.liveInline}>
-                  <View style={stylesLiveOverlay.liveDot} />
-                  <Text style={stylesLiveOverlay.liveInlineText}>Live</Text>
-                </View>
-              )}
-              <Text style={stylesLiveOverlay.time}>
-                {formatClock(Math.max(0, Math.floor(shownPos)))}
-                {behind ? ` · ${formatClock(behindSeconds)} behind` : ''}
-              </Text>
+              {/* The ● Live pill / inline Live marker and the
+                  elapsed (+ behind) text — LiveReadout (SW
+                  v150) ticks these itself at 1 s; the shell no
+                  longer re-renders for the clock. The pill's
+                  press is goLivePress (resync + floor signal),
+                  the same handler the web-click map binds. */}
+              <LiveReadout
+                timeRef={timeRef}
+                startedAt={startedAt}
+                durationSeconds={durationSeconds}
+                onGoLivePress={goLivePress}
+                bindWebClickEl={bindWebClickEl}
+                fireOnce={fireOnce}
+              />
               <View style={stylesLiveOverlay.rowSpacer} />
               <Pressable
                 ref={bindWebClickEl('gear')}
@@ -1082,47 +1303,10 @@ function SessionLiveOverlay({
                 <MaterialIcons name="fullscreen" size={24} color="#FFFFFF" />
               </Pressable>
             </View>
-            {/* The live progress line, VISIBLE-controls state:
-                it hugs the control row — its bottom edge 50px
-                above the picture's bottom edge (the 44px row
-                plus a small gap), at the top edge of the scrim's
-                control area: 5px of vivid full-opacity red with
-                a round playhead dot. (v90 raised it to 74px and
-                the user sent it back down — "boht uper" — with
-                the real YouTube live player as the reference:
-                there the bar sits directly above the row.) The
-                slim flush line (lineWrap) stands down while
-                this paints. */}
-            <View pointerEvents="none" style={stylesLiveOverlay.lineRaisedWrap}>
-              <View style={stylesLiveOverlay.lineRaisedTrack} />
-              <View
-                style={[stylesLiveOverlay.lineRaisedFill, { width: `${fillPct}%` }]}
-              />
-              <View
-                style={[stylesLiveOverlay.lineDot, { left: `${fillPct}%` }]}
-              />
-            </View>
-            {/* The scrub hit area: an invisible strip straddling
-                the raised line (the line itself is 5px — far
-                under a touch target). Present only while the
-                controls are up; with them hidden, a tap anywhere
-                simply brings the controls back. */}
-            <View
-              style={stylesLiveOverlay.scrubZone}
-              onLayout={(e) => {
-                trackWidth.current = e.nativeEvent.layout.width;
-              }}
-              onStartShouldSetResponder={() => liveEdge > 0}
-              onMoveShouldSetResponder={() => liveEdge > 0}
-              onResponderGrant={(e: GestureResponderEvent) =>
-                seekFromTrackX(e.nativeEvent.locationX)
-              }
-              onResponderMove={(e: GestureResponderEvent) =>
-                seekFromTrackX(e.nativeEvent.locationX)
-              }
-              onResponderRelease={commitScrub}
-              onResponderTerminate={cancelScrub}
-            />
+            {/* The raised line + scrub strip paint in
+                LiveLineLayer (SW v150), mounted after the
+                visible block below — same pixels (their styles
+                are stage-absolute), no shell re-render. */}
           </View>
           ) : null}
           {/* Settings sheet (the HostedPlayer pattern): an
@@ -1212,6 +1396,24 @@ function SessionLiveOverlay({
           ) : null}
         </>
       ) : null}
+      {/* The live line layer (SW v150): mounted once, after the
+          visible block, so its absolutely-positioned parts land
+          on the same pixels the in-block line/scrub zone used —
+          slim while hidden, raised (+ scrub strip) while the
+          controls are up and no sheet covers the stage, nothing
+          in the pre-play window (the bottom block is held back
+          then, and the old tree painted no raised line either;
+          the slim line belongs to the hidden state only). */}
+      <LiveLineLayer
+        playerKey={playerKey}
+        timeRef={timeRef}
+        startedAt={startedAt}
+        durationSeconds={durationSeconds}
+        variant={!visible ? 'slim' : visible && hasPlayed && !sheetOpen ? 'raised' : 'none'}
+        onSeek={onSeek}
+        onScrubbingChange={setLineScrubbing}
+        seekFloorSignalRef={seekFloorSignalRef}
+      />
       {/* Fullscreen exit chip (SW v105): while the stage is in
           browser fullscreen this affordance NEVER hides — the
           auto-hide may take the control row, but a viewer on a
@@ -1269,7 +1471,12 @@ function SessionLiveOverlay({
  * embed's parameters and still works wherever it works. The disc behind the glyph (the live overlay's
  * centre-cluster treatment) keeps the option findable over any
  * picture: the user's standing demand is a fullscreen option
- * that WORKS, everywhere, so this one never auto-hides. While
+ * that WORKS, everywhere. (SW v132 gave this chrome the live
+ * overlay's auto-hide discipline while playing — an earlier
+ * version of this note claimed it never hides; that has not
+ * been true since v132 — and SW v150 gives every surface the
+ * summon shield below, so a hidden disc is always one stage
+ * tap away, on native as well as web.) While
  * fullscreen is active the button gives way to the SAME
  * persistent Exit chip the live overlay renders (identical
  * styles), which never hides either — the way back out is
@@ -1304,8 +1511,15 @@ function PlainPlayerFullscreenChrome({
    * summons the chrome (exactly the live overlay's shield
    * discipline); the shield stands down while the chrome is
    * up, so a second, deliberate press reaches the embed and
-   * acts. Plain Watch leaves the shield off — its tap-to-act
-   * is the embed's own standard behaviour.
+   * acts. SW v150 (the 2026-12-05 audit, FS1): plain Watch now
+   * takes the shield TOO — since v132 this chrome auto-hides
+   * while playing, and the activity feed that re-shows it is
+   * web-only, so on the APK the hidden disc was unreachable
+   * (YouTube's in-embed glyph is a dead tap in
+   * react-native-webview, which has no onShowCustomView): the
+   * fullscreen button effectively did not exist on the phone.
+   * The one mount point passes the shield unconditionally;
+   * the prop stays so the discipline is explicit at the call.
    */
   summonShield: boolean;
 }) {
@@ -1891,6 +2105,80 @@ const stylesLiveOverlay = StyleSheet.create({
   sheetNote: { color: '#BDBDBD', fontSize: 13, lineHeight: 18, paddingVertical: 8 },
 });
 
+/**
+ * The hosted stage player, memoized (SW v150 — the 2026-12-05
+ * audit, P1): a hosted LIVE session's live edge advances every
+ * second, and that tick used to be patched onto the item —
+ * replacing it and re-rendering this entire host (stage tree,
+ * overlays, every derivation) once a second for the whole
+ * session. The edge now lives on the telemetry store and is
+ * read HERE, inside this narrow wrapper: the tick re-renders
+ * this wrapper and the player under it (which consumes the
+ * edge), and nothing else. Every other prop is either a
+ * primitive, the item itself, or one of the host's
+ * identity-stable handlers, so the memo holds across the
+ * host's ordinary re-renders. The key (presentation epoch for
+ * session items) is applied by the host at this wrapper, so a
+ * live→replay flip remounts wrapper and player together,
+ * exactly as the player's own key did before.
+ */
+const HostedStagePlayer = memo(function HostedStagePlayer({
+  item,
+  videoId,
+  mini,
+  startSeconds,
+  autoplay,
+  playerRef,
+  onTimeUpdate,
+  onUserSeek,
+  onPlayingChange,
+  onReady,
+}: {
+  item: PlaybackItem;
+  videoId: string;
+  mini: boolean;
+  startSeconds: number | undefined;
+  autoplay: boolean;
+  playerRef: RefObject<HostedPlayerHandle | null>;
+  onTimeUpdate: (seconds: number) => void;
+  onUserSeek: (seconds: number) => void;
+  onPlayingChange: (p: boolean) => void;
+  onReady: () => void;
+}) {
+  // The live edge: telemetry for the held item, falling back to
+  // the item's mount-time seed before the first writer tick
+  // (and for a key the telemetry does not hold). Non-live and
+  // non-session items get undefined, exactly as the host's
+  // inline expression produced before.
+  const liveEdgeSeconds = usePlaybackTelemetry((s) =>
+    item.sessionId != null && item.sessionLive
+      ? s.itemKey === item.key
+        ? s.hostedLiveEdgeSeconds
+        : (item.hostedLiveEdgeSeconds ?? null)
+      : undefined,
+  );
+  return (
+    <HostedWatchPlayer
+      ref={playerRef}
+      videoId={videoId}
+      thumbnailUrl={item.thumbnailUrl}
+      title={item.title}
+      startSeconds={startSeconds}
+      autoplay={autoplay}
+      mini={mini}
+      sessionPaused={
+        item.sessionId != null ? (item.hostedSessionPaused ?? false) : undefined
+      }
+      liveEdgeSeconds={liveEdgeSeconds}
+      lockRate={item.sessionId != null ? (item.sessionLive ?? false) : undefined}
+      onTimeUpdate={onTimeUpdate}
+      onUserSeek={onUserSeek}
+      onPlayingChange={onPlayingChange}
+      onReady={onReady}
+    />
+  );
+});
+
 export function PlaybackHost({
   navigationRef,
 }: {
@@ -1903,6 +2191,8 @@ export function PlaybackHost({
   const autoplayEnabled = usePreferencesStore((s) => s.autoplay);
   const item = usePlaybackStore((s) => s.item);
   const mode = usePlaybackStore((s) => s.mode);
+  const dockLeaveKey = usePlaybackStore((s) => s.dockLeaveKey);
+  const dockLeaveFrom = usePlaybackStore((s) => s.dockLeaveFrom);
   const dockRestored = usePlaybackStore((s) => s.dockRestored);
   const playing = usePlaybackStore((s) => s.playing);
   const slotRect = usePlaybackStore((s) => s.slotRect);
@@ -1980,6 +2270,10 @@ export function PlaybackHost({
   // steps, lost the race every time. YouTube keeps controls alive
   // on pointer movement; now so do we.
   const overlayActivityRef = useRef<(() => void) | null>(null);
+  // SW v150 (audit P3): the pending commit of a held "not
+  // playing" player report — see reportPlaying below. A ref
+  // (not state): the hold must never itself re-render.
+  const playingHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     type WebDoc = {
@@ -2178,7 +2472,47 @@ export function PlaybackHost({
     // stage full-window while set (see nativeFsKey above).
     const key = usePlaybackStore.getState().item?.key ?? null;
     setNativeFsKey((cur) => (key != null && cur === key ? null : key));
-  }, [webFsKey]);
+    // SW v150 (audit FS3): pre-rotate ON THE TAP. The
+    // orientation ask used to wait for the derived-state
+    // effect above (tap → setState → render → effect →
+    // lockAsync), so the v134 born-at-size remount landed a
+    // beat before the screen turned and the rotation read as
+    // part of the lag. The tap now fires the same lock
+    // immediately; the derived effect stays as the safety net
+    // for every OTHER path that ends fullscreen (an item
+    // change, a close, a dock — all flip the derivation), so
+    // no stranded sideways lock is possible, exactly as its
+    // own note promises.
+    if (key != null) {
+      void ScreenOrientation.lockAsync(
+        nativeFsKey === key
+          ? ScreenOrientation.OrientationLock.PORTRAIT_UP
+          : ScreenOrientation.OrientationLock.LANDSCAPE,
+      ).catch(() => undefined);
+    }
+  }, [webFsKey, nativeFsKey]);
+
+  // HARDWARE BACK EXITS FULLSCREEN FIRST (SW v150 — the
+  // 2026-12-05 audit, FS2): on native, Android's Back during
+  // stage fullscreen used to fall through to the screens'
+  // panel-closer listeners and pop the route out from under a
+  // fullscreen the viewer only wanted to leave. YouTube exits
+  // fullscreen on the first Back and pops on the second; now
+  // so do we — this host owns the fullscreen state, so it owns
+  // the first Back: while stageFsActive, Back toggles
+  // fullscreen off and is consumed (returning true stops the
+  // event reaching the screens' listeners). The listener
+  // registers when fullscreen engages — after the screens'
+  // own mount-time listeners — and BackHandler serves the
+  // most recent registration first, so the priority holds.
+  useEffect(() => {
+    if (Platform.OS === 'web' || !stageFsActive) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      toggleStageFullscreen();
+      return true;
+    });
+    return () => sub.remove();
+  }, [stageFsActive, toggleStageFullscreen]);
   // The hosted instance's last reported position, mirrored from
   // its onTimeUpdate (the bridge handle's getCurrentTime reads
   // it — same pattern as sessionTimeRef for the embed).
@@ -2851,9 +3185,73 @@ export function PlaybackHost({
   // seek lands on it warm.
   const itemOwner = item ? ownerOf(ownerByKey, item.key) : null;
   const suppressed = item != null && itemOwner != null && itemOwner !== 'host';
+  // DOCK-LEAVE FLIGHT (SW v150 — the 2026-12-05 audit, B1/B2):
+  // the store marks the item whose viewer just backed out of
+  // the Watch surface (dockLeaveKey). The pop is already
+  // dispatched — the surface is leaving — but the mode is
+  // still 'full': instead of the old sequence (mini geometry
+  // snapping onto the still-open Watch page, then the pop's
+  // heavy unmount reading as a stuck beat), the placement
+  // below flies the stage from the slot box to the dock box
+  // as ONE animated motion riding the navigation transition,
+  // and the flight effect lands the mode flip (minimize) when
+  // the motion completes — the mini chrome mounts on the
+  // UNDERLYING screen, never settled on the Watch page. The
+  // player counts as visible throughout the flight, so the
+  // park-pause (900 ms at the earliest) never touches a
+  // ~320 ms transition and playback never breaks.
+  const dockLeaving =
+    dockLeaveKey != null &&
+    item != null &&
+    dockLeaveKey === item.key &&
+    mode === 'full' &&
+    !stageFsActive &&
+    !suppressed;
   const playerVisible =
     !suppressed &&
-    (fullVisible || miniCardVisible || hostedMiniVisible || bridgeYouTubeVisible || bridgeHostedVisible);
+    (fullVisible ||
+      miniCardVisible ||
+      hostedMiniVisible ||
+      bridgeYouTubeVisible ||
+      bridgeHostedVisible ||
+      dockLeaving);
+  const [dockLeaveAnim] = useState(() => new Animated.Value(0));
+  const dockLeaveItemKey = dockLeaving ? (item?.key ?? null) : null;
+  React.useEffect(() => {
+    if (!dockLeaveItemKey) return;
+    // Wide web keeps the instant flip: the TV/wide surface is
+    // not the phone complaint, and its full-frame dock is a
+    // stage resize (v106), not this flight.
+    if (Platform.OS === 'web' && windowWidth >= 1024) {
+      usePlaybackStore.getState().minimize();
+      return;
+    }
+    if (!usePlaybackStore.getState().dockLeaveFrom) {
+      // Nothing to fly from (the slot was not this item's at
+      // mark time): land the dock at once — the pre-v150
+      // behaviour, never worse.
+      usePlaybackStore.getState().minimize();
+      return;
+    }
+    dockLeaveAnim.setValue(0);
+    const anim = Animated.timing(dockLeaveAnim, {
+      toValue: 1,
+      duration: 320,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    });
+    anim.start(({ finished }) => {
+      if (finished) usePlaybackStore.getState().minimize();
+    });
+    return () => {
+      anim.stop();
+    };
+  }, [dockLeaveItemKey, dockLeaveAnim, windowWidth]);
+  // The flight's from-geometry, captured by the store at mark
+  // time (see dockLeaveFrom): the live slotRect would vanish
+  // with the leaving screen's cleanup mid-flight.
+  const dockLeaveFromRect = dockLeaving ? dockLeaveFrom : null;
+  const dockLeaveActive = dockLeaving && dockLeaveFromRect != null;
 
   // Publish dock visibility for content insets (N-3): tab screens
   // pad their scroll content by the dock height while it shows.
@@ -2956,17 +3354,31 @@ export function PlaybackHost({
         onlineAt: new Date().toISOString(),
       },
       // SW v109: the host OWNS this count now — it publishes every
-      // sync into the held item, which is what the overlay's
-      // top-left eye chip renders (SessionWatch used to patch it
-      // in from its own screen-owned join; that join is gone, so
-      // without this the chip would freeze at its last patched
-      // value while docked). Guarded by the item still being this
-      // session's, and written only on change.
+      // sync, which is what the overlay's top-left eye chip
+      // renders (SessionWatch used to patch it in from its own
+      // screen-owned join; that join is gone, so without this the
+      // chip would freeze at its last patched value while
+      // docked). Guarded by the item still being this session's,
+      // and written only on change.
+      // SW v150 (audit P1): the publish target is the telemetry
+      // store, not the item — the presence CHANNEL OWNERSHIP is
+      // untouched (the host remains the sole joiner; this is
+      // still the same callback on the same join), only the
+      // count's landing place moved, so a sync no longer
+      // replaces the item and re-renders the whole host.
       (snapshot) => {
         const st = usePlaybackStore.getState();
-        if (st.item?.sessionId !== presenceSessionId) return;
-        if (st.item.sessionWatchingCount === snapshot.participantCount) return;
-        st.updateItem({ sessionWatchingCount: snapshot.participantCount });
+        if (!st.item || st.item.sessionId !== presenceSessionId) return;
+        const tel = usePlaybackTelemetry.getState();
+        if (
+          tel.itemKey === st.item.key &&
+          tel.sessionWatchingCount === snapshot.participantCount
+        ) {
+          return;
+        }
+        tel.patchTelemetry(st.item.key, {
+          sessionWatchingCount: snapshot.participantCount,
+        });
       },
     );
     const endTimer =
@@ -3110,11 +3522,15 @@ export function PlaybackHost({
       // no-ops forever. At ≥5 s the record now exists from the
       // writer's own ticks; below, the write stays update-only.
       void writeHistoryProgressForItem(item, whole, historyPositionUserId, progress.duration);
-      // SW v114 (Exp B(c)): publish the position on the item
-      // itself for the Continue Watching rail's docked merge.
-      const st = usePlaybackStore.getState();
-      if (item && st.item?.key === item.key && st.item.lastPositionSeconds !== whole) {
-        st.updateItem({ lastPositionSeconds: whole });
+      // SW v114 (Exp B(c)): publish the position for the
+      // Continue Watching rail's docked merge. SW v150 (audit
+      // P1): the publish lands on the TELEMETRY store, not the
+      // item — replacing the item every 5 s re-rendered the
+      // whole host and restarted these very writer effects
+      // (they depend on the item) for the whole playback.
+      const tel = usePlaybackTelemetry.getState();
+      if (tel.itemKey === item.key && tel.lastPositionSeconds !== whole) {
+        tel.patchTelemetry(item.key, { lastPositionSeconds: whole });
       }
     };
     const t = setInterval(() => {
@@ -3170,13 +3586,14 @@ export function PlaybackHost({
       if (sessionId) {
         void writeSessionProgress(sessionId, whole).catch(() => undefined);
       }
-      // SW v114 (Exp B(c)): publish the position on the item
-      // itself — the Continue Watching rail merges it over the
-      // history entry's stored position for the still-docked
-      // item. Guarded to the live item and to actual changes.
-      const st = usePlaybackStore.getState();
-      if (st.item?.key === item.key && st.item.lastPositionSeconds !== whole) {
-        st.updateItem({ lastPositionSeconds: whole });
+      // SW v114 (Exp B(c)): publish the position for the
+      // Continue Watching rail's docked merge — SW v150 (audit
+      // P1): on the telemetry store, not the item (see the
+      // plain writer's note). Guarded to this item's key and
+      // to actual changes.
+      const tel = usePlaybackTelemetry.getState();
+      if (tel.itemKey === item.key && tel.lastPositionSeconds !== whole) {
+        tel.patchTelemetry(item.key, { lastPositionSeconds: whole });
       }
     };
     const mountRefSeconds = hostedTimeRef.current;
@@ -3263,11 +3680,13 @@ export function PlaybackHost({
         historyPositionUserId,
         item.sessionDurationSeconds ?? null,
       );
-      // SW v114 (Exp B(c)): publish the position on the item
-      // itself for the Continue Watching rail's docked merge.
-      const st = usePlaybackStore.getState();
-      if (st.item?.key === item.key && st.item.lastPositionSeconds !== whole) {
-        st.updateItem({ lastPositionSeconds: whole });
+      // SW v114 (Exp B(c)): publish the position for the
+      // Continue Watching rail's docked merge — SW v150 (audit
+      // P1): on the telemetry store, not the item (see the
+      // plain writer's note).
+      const tel = usePlaybackTelemetry.getState();
+      if (tel.itemKey === item.key && tel.lastPositionSeconds !== whole) {
+        tel.patchTelemetry(item.key, { lastPositionSeconds: whole });
       }
     };
     const t = setInterval(() => {
@@ -4070,6 +4489,11 @@ export function PlaybackHost({
     visibleRef.current = playerVisible;
     if (!item || playerVisible) return;
     const pauseNow = () => {
+      // A command supersedes any held report (SW v150).
+      if (playingHoldTimerRef.current) {
+        clearTimeout(playingHoldTimerRef.current);
+        playingHoldTimerRef.current = null;
+      }
       commandPause();
       setPlaying(false);
     };
@@ -4126,6 +4550,93 @@ export function PlaybackHost({
     }, delay);
     return () => clearTimeout(t);
   }, [playerVisible, mode, item, itemKind, setPlaying, barHidden, isWatchRoute, suppressed, commandPause]);
+
+  // PLAYER-REPORT COALESCER (SW v150 — the 2026-12-05 audit,
+  // P3): the players derive their `playing` reports from the
+  // embed's raw state, in which BUFFERING (state 3) reads as
+  // NOT playing — so through every stall the store's flag
+  // flapped true→false→true, each flap re-rendering the stage
+  // tree and flipping the control icons mid-gesture: part of
+  // why the controls felt laggy exactly when the network
+  // hiccuped. Player REPORTS now pass through here: a "playing"
+  // report commits at once (and cancels any held pause); a
+  // "not playing" report while the store says playing is HELD
+  // for PLAYING_FLAP_HOLD_MS and dropped if playing resumes
+  // inside the window — a stall shorter than the window never
+  // reaches the store at all. A held pause that expires
+  // commits, and pokes the live overlay's activity channel: a
+  // player that really stopped (a stall that ended paused, the
+  // embed's own end) must get its controls back rather than
+  // sit hidden behind a stale "playing" the chrome trusted.
+  // COMMAND paths (togglePlay, the park-pause above, the
+  // hand-backs) keep writing setPlaying directly — a
+  // deliberate pause is never held, and both command paths
+  // clear a pending hold so it cannot land on top of the tap.
+  // The bridge emits at the call sites stay RAW:
+  // SessionWatch's drift/pause bookkeeping consumes the true
+  // state stream, flap and all, exactly as before.
+  const reportPlaying = useCallback(
+    (p: boolean) => {
+      if (p) {
+        if (playingHoldTimerRef.current) {
+          clearTimeout(playingHoldTimerRef.current);
+          playingHoldTimerRef.current = null;
+        }
+        setPlaying(true);
+        return;
+      }
+      if (!usePlaybackStore.getState().playing) {
+        setPlaying(false);
+        return;
+      }
+      if (playingHoldTimerRef.current) return;
+      playingHoldTimerRef.current = setTimeout(() => {
+        playingHoldTimerRef.current = null;
+        setPlaying(false);
+        overlayActivityRef.current?.();
+      }, PLAYING_FLAP_HOLD_MS);
+    },
+    [setPlaying],
+  );
+
+  // The hosted player's report handlers, identity-stable per
+  // item (SW v150): HostedStagePlayer is memoized on these, so
+  // the 1 s live-edge telemetry tick re-renders only that
+  // wrapper — never this host. (The session embed's and the
+  // plain player's handlers stay inline: their players are
+  // internally ref-guarded and no cadence patches their props.)
+  // Keyed on hostedItemKey (the bridge-registration key above).
+  const hostedOnTimeUpdate = useCallback(
+    (seconds: number) => {
+      if (!item || item.key !== hostedItemKey) return;
+      hostedTimeRef.current = seconds;
+      emitHostedPlayerTime(item.key, seconds);
+      // SW v116 (Item 1): event-driven history gate feed.
+      noteHistoryTime(item, seconds);
+    },
+    [item, hostedItemKey, noteHistoryTime],
+  );
+  const hostedOnUserSeek = useCallback(
+    (seconds: number) => {
+      if (hostedItemKey) emitHostedUserSeek(hostedItemKey, seconds);
+    },
+    [hostedItemKey],
+  );
+  const hostedOnPlayingChange = useCallback(
+    (p: boolean) => {
+      if (!hostedItemKey) return;
+      // SW v150: store write coalesced; bridge emit raw.
+      reportPlaying(p);
+      emitHostedPlayerPlaying(hostedItemKey, p);
+    },
+    [hostedItemKey, reportPlaying],
+  );
+  const hostedOnReady = useCallback(() => {
+    if (!hostedItemKey) return;
+    setHostedReadyKey(hostedItemKey);
+    emitHostedPlayerReady(hostedItemKey);
+  }, [hostedItemKey]);
+
   const bottomOffset = layout.bottomNavHeight + Math.max(insets.bottom, 12) + 8;
 
   // The empty return — AFTER every hook above (see the hooks-first
@@ -4133,6 +4644,12 @@ export function PlaybackHost({
   if (!item || mode === 'closed') return null;
 
   const togglePlay = () => {
+    // A command supersedes any held report (SW v150): the
+    // pending commit must never land on top of the tap.
+    if (playingHoldTimerRef.current) {
+      clearTimeout(playingHoldTimerRef.current);
+      playingHoldTimerRef.current = null;
+    }
     if (playing) commandPause();
     else playActivePlayer();
     // Native YouTube reports no state back; follow the command so
@@ -4199,7 +4716,85 @@ export function PlaybackHost({
   // stageStyle's box: the embed fills its wrapper at 100%×100%.
   let contentW = stageW;
   let contentH = stageH;
-  if (item.kind === 'youtube' && fullVisible && slotRect) {
+  // The dock-leave flight's animated geometry (SW v150): kept
+  // OUT of the ViewStyle-typed locals above — RN's style types
+  // do not admit AnimatedInterpolation values, so the animated
+  // entries ride the Animated.View style arrays at the JSX
+  // sites as their own untyped objects (the HomeScreen header
+  // pattern), layered over the static parts the branch below
+  // assigns. The viewport box flies from the slot box to the
+  // dock window while the stage inside it stays at the frozen
+  // stage size and re-centres — the constant-stage rule is
+  // untouched (the stage's box never resizes; only the window
+  // onto it moves, exactly the geometry change a dock/expand
+  // already makes, now interpolated over ~320 ms instead of
+  // snapped). The content box stays stageW×stageH.
+  const flightFromRect =
+    dockLeaveActive && !wideFullFrameMini && dockLeaveFromRect ? dockLeaveFromRect : null;
+  const flightViewportStyle =
+    item.kind === 'youtube' && flightFromRect
+      ? {
+          left: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [flightFromRect.x, windowWidth - 12 - MINI_BOX_WIDTH],
+          }),
+          top: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [
+              flightFromRect.y,
+              windowHeight - (bottomOffset + 8 + MINI_BOX_CHROME_HEIGHT) - MINI_BOX_VIDEO_HEIGHT,
+            ],
+          }),
+          width: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [stageW, MINI_BOX_WIDTH],
+          }),
+          height: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [stageH, MINI_BOX_VIDEO_HEIGHT],
+          }),
+          borderTopLeftRadius: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, 10],
+          }),
+          borderTopRightRadius: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, 10],
+          }),
+        }
+      : null;
+  const flightStageStyle =
+    item.kind === 'youtube' && flightFromRect
+      ? {
+          left: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, (MINI_BOX_WIDTH - stageW) / 2],
+          }),
+          top: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, (MINI_BOX_VIDEO_HEIGHT - stageH) / 2],
+          }),
+        }
+      : null;
+  if (item.kind === 'youtube' && flightViewportStyle) {
+    // The flight's static parts (the animated geometry layers
+    // over these at the JSX site): the dock window's border and
+    // clip, present from the first frame so the landing frame
+    // is continuous with the mini branch's own style.
+    viewportStyle = {
+      position: 'absolute',
+      borderWidth: StyleSheet.hairlineWidth,
+      borderBottomWidth: 0,
+      borderColor: colors.border,
+      overflow: 'hidden',
+      backgroundColor: '#000000',
+    };
+    stageStyle = {
+      position: 'absolute',
+      width: stageW,
+      height: stageH,
+    };
+  } else if (item.kind === 'youtube' && fullVisible && slotRect) {
     if (stageFsActive) {
       // Fullscreen (SW v106 web; SW v107 native app-level state):
       // the viewport fills the screen and the stage is the
@@ -4305,7 +4900,49 @@ export function PlaybackHost({
   // Hosted items keep their single-element placement (native
   // player — no iframe, no viewport rules to respect).
   let playerStyle: ViewStyle;
-  if (fullVisible && slotRect) {
+  // The dock-leave flight, hosted (SW v150): the single element
+  // interpolates from the slot box to the 168-wide mini box —
+  // the hosted player resizes freely (no iframe rules), so its
+  // box itself flies, landing on the exact geometry the mini
+  // branch below would snap to. Untyped + JSX-layered like the
+  // YouTube flight above.
+  const flightPlayerStyle =
+    item.kind === 'hosted' && flightFromRect
+      ? {
+          left: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [flightFromRect.x, windowWidth - 12 - 168],
+          }),
+          top: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [
+              flightFromRect.y,
+              windowHeight - (bottomOffset + 8) - 168 / layout.thumbnailAspectRatio,
+            ],
+          }),
+          width: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [flightFromRect.width, 168],
+          }),
+          height: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [
+              flightFromRect.height,
+              168 / layout.thumbnailAspectRatio,
+            ],
+          }),
+          borderRadius: dockLeaveAnim.interpolate({
+            inputRange: [0, 1],
+            outputRange: [0, 8],
+          }),
+        }
+      : null;
+  if (flightPlayerStyle) {
+    playerStyle = {
+      position: 'absolute',
+      overflow: 'hidden',
+    };
+  } else if (fullVisible && slotRect) {
     // Hosted, full: the native player's view takes the slot
     // exactly (it has no viewport-resize cost, so it never needed
     // the constant-stage treatment).
@@ -4413,6 +5050,9 @@ export function PlaybackHost({
           }}
           style={[
             viewportStyle,
+            // SW v150: the dock-leave flight's animated geometry
+            // (null outside the flight).
+            flightViewportStyle,
             miniCardVisible || bridgeYouTubeVisible
               ? { transform: [{ translateY: dockDragY }] }
               : null,
@@ -4423,7 +5063,7 @@ export function PlaybackHost({
             : {})}
         >
           <Animated.View
-            style={stageStyle}
+            style={[stageStyle, flightStageStyle]}
             pointerEvents={playerVisible ? 'auto' : 'none'}
           >
             <View style={{ width: contentW, height: contentH }}>
@@ -4457,7 +5097,9 @@ export function PlaybackHost({
                 !(rescuePosition && rescuePosition.key === item.key)
               }
               onPlayingChange={(p) => {
-                setPlaying(p);
+                // SW v150: the store write is coalesced
+                // (reportPlaying); the bridge emit stays raw.
+                reportPlaying(p);
                 emitSessionPlayerPlaying(item.key, p);
               }}
               onVolumeState={(s) => emitSessionVolumeState(item.key, s)}
@@ -4601,7 +5243,7 @@ export function PlaybackHost({
                     ? playing
                     : autoplayEnabled
               }
-              onPlayingChange={setPlaying}
+              onPlayingChange={reportPlaying}
               onTimeUpdate={(seconds) => {
                 // SW v116 (Item 1): event-driven history gate feed
                 // (web reports positions; native never calls this).
@@ -4749,7 +5391,6 @@ export function PlaybackHost({
                 playing={playing}
                 startedAt={item.sessionStartedAt ?? null}
                 durationSeconds={item.sessionDurationSeconds ?? null}
-                watchingCount={item.sessionWatchingCount ?? null}
                 playerKey={item.key}
                 timeRef={sessionTimeRef}
                 onTogglePlay={togglePlay}
@@ -4787,33 +5428,42 @@ export function PlaybackHost({
                 onFullscreen={toggleStageFullscreen}
                 playing={playing}
                 activityRef={overlayActivityRef}
-                summonShield={sessionRouteOwns && !item.sessionLive}
+                // SW v150 (audit FS1): the summon shield on
+                // EVERY plain surface, plain Watch included —
+                // this mount point already excludes the live
+                // case (the live overlay carries its own
+                // shield), so the shield is unconditional here.
+                summonShield
               />
             ) : null}
           </Animated.View>
         </Animated.View>
       ) : (
         <Animated.View
-          style={playerStyle}
+          style={[playerStyle, flightPlayerStyle]}
           pointerEvents={playerVisible ? 'auto' : 'none'}
           {...(hostedMiniVisible ? miniPan.panHandlers : {})}
         >
           <View style={styles.stageFill}>
             {mountPlayer && item.videoRowId ? (
-            <HostedWatchPlayer
-              // Session items key by presentation epoch like the
-              // session embed: the live→replay flip remounts with
-              // the new presentation (startSeconds, rate lock).
-              // Plain hosted items keep the plain item key.
+            // SW v150: the memoized wrapper (see HostedStagePlayer
+            // above) — session items key by presentation epoch
+            // like the session embed (the live→replay flip
+            // remounts with the new presentation), plain hosted
+            // items by the plain item key; the live edge is read
+            // inside the wrapper from the telemetry store, and
+            // the report handlers are the host's stable
+            // callbacks, so the 1 s edge tick re-renders the
+            // wrapper only, never this host.
+            <HostedStagePlayer
               key={
                 item.sessionId != null
                   ? `${item.key}:${item.playerEpoch ?? 0}`
                   : item.key
               }
-              ref={hostedRef}
+              item={item}
               videoId={item.videoRowId}
-              thumbnailUrl={item.thumbnailUrl}
-              title={item.title}
+              playerRef={hostedRef}
               // Session item: SessionWatch froze the join offset
               // on the item when it opened it (the live offset for
               // a NOW PLAYING join, 0 for a replay) — that value
@@ -4851,37 +5501,10 @@ export function PlaybackHost({
                   : autoplayEnabled
               }
               mini={mode === 'mini'}
-              // Session presentation forwarded (player-system
-              // fix): the live-edge cap, the admin pause hold and
-              // the rate lock the in-screen player used to get
-              // from SessionWatch directly now arrive via the
-              // item; position and committed-seek reports feed
-              // the bridge's hosted side for the screen's sync
-              // logic, and the store's playing flag as before.
-              sessionPaused={
-                item.sessionId != null ? (item.hostedSessionPaused ?? false) : undefined
-              }
-              liveEdgeSeconds={
-                item.sessionId != null && item.sessionLive
-                  ? (item.hostedLiveEdgeSeconds ?? null)
-                  : undefined
-              }
-              lockRate={item.sessionId != null ? (item.sessionLive ?? false) : undefined}
-              onTimeUpdate={(seconds) => {
-                hostedTimeRef.current = seconds;
-                emitHostedPlayerTime(item.key, seconds);
-                // SW v116 (Item 1): event-driven history gate feed.
-                noteHistoryTime(item, seconds);
-              }}
-              onUserSeek={(seconds) => emitHostedUserSeek(item.key, seconds)}
-              onPlayingChange={(p) => {
-                setPlaying(p);
-                emitHostedPlayerPlaying(item.key, p);
-              }}
-              onReady={() => {
-                setHostedReadyKey(item.key);
-                emitHostedPlayerReady(item.key);
-              }}
+              onTimeUpdate={hostedOnTimeUpdate}
+              onUserSeek={hostedOnUserSeek}
+              onPlayingChange={hostedOnPlayingChange}
+              onReady={hostedOnReady}
             />
           ) : null}
         </View>

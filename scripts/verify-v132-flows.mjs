@@ -38,9 +38,11 @@
  *   C2  The replay summon shield (source shape): rendered
  *       only while hidden AND summonShield is set, labelled
  *       "Show player controls", its press summons only; the
- *       host's render site passes summonShield for a completed
- *       session on its own surface and wires playing +
- *       activityRef through.
+ *       host's render site wires playing + activityRef
+ *       through. (SW v150: the render site now passes the
+ *       shield unconditionally — plain Watch included; the
+ *       v132 session-only scoping is superseded, see the C2
+ *       check itself.)
  *   C3  The chrome's raw DOM binding (click + Enter) defers
  *       to actionRef, which maps visible → the fullscreen
  *       toggle and hidden → the summon — exactly one funnelled
@@ -109,8 +111,16 @@ check('C2 shield exists only while hidden + summonShield', chrome.includes('cons
 check('C2 shield is labelled as a controls summon', chrome.includes('accessibilityLabel="Show player controls"'));
 check('C2 shield press only summons', /const shield = !visible && summonShield \? \(\s*<Pressable\s*ref=\{bindWebEl\}\s*onPress=\{summon\}/.test(chrome));
 check(
-  'C2 render site scopes the shield to a completed session on its own surface',
-  host.includes('summonShield={sessionRouteOwns && !item.sessionLive}'),
+  // SW v150 (2026-12-05 audit, FS1) SUPERSEDES the v132
+  // scoping: the shield is now unconditional at the render
+  // site — plain Watch included — because the v132 auto-hide
+  // plus the web-only activity feed left the hidden disc
+  // unreachable on native. The mount condition still excludes
+  // the live case (the live overlay carries its own shield),
+  // which the G1 gate below continues to pin.
+  'C2 render site passes the shield unconditionally (SW v150)',
+  host.includes('summonShield\n              />') &&
+    !host.includes('summonShield={sessionRouteOwns'),
 );
 check(
   'C2 render site wires playing + the shared activity ref',
@@ -130,7 +140,9 @@ check('G1 live overlay render gate unchanged', host.includes('fullVisible && ses
 const toggleFn = host.slice(host.indexOf('const toggleStageFullscreen'), host.indexOf('const toggleStageFullscreen') + 2600);
 check('G1 fullscreen chain still viewport-first', toggleFn.includes('requestFullscreen'));
 check('G1 no embed goFullscreen leg in the stage toggle', !/\.goFullscreen\?\.\(\)|\.goFullscreen\(\)/.test(toggleFn));
-check('G1 live overlay hide suspension intact (v131)', host.includes('hideSuspended = scrubbing || volumeDragging || sheetOpen || focusWithin'));
+// SW v150: scrubbing is lineScrubbing now (reported up from
+// LiveLineLayer); the suspension contract is unchanged.
+check('G1 live overlay hide suspension intact (v131)', host.includes('hideSuspended = lineScrubbing || volumeDragging || sheetOpen || focusWithin'));
 
 // ── V1: version lockstep ─────────────────────────────────────
 check('V1 sw.js at v132', read('public/sw.js').includes('haftawari-shell-v132'));

@@ -407,12 +407,29 @@ export function WatchScreen({ route, navigation }: Props) {
   // separate mini button — Back does it.
   const minimizeAndLeave = useCallback(() => {
     if (persistent) {
-      usePlaybackStore.getState().minimize();
-      goBackOrTab(navigation, 'Home');
+      const st = usePlaybackStore.getState();
+      // This screen's frozen player key (the same expression
+      // playerKey freezes below — declared later in the file).
+      const myKey = youtubeVideoId ?? (videoRowId ? `row:${videoRowId}` : null);
+      if (st.item && myKey != null && st.item.key === myKey && st.mode === 'full') {
+        // SW v150 (audit B1): begin the dock-leave flight and
+        // pop FIRST — PlaybackHost animates the stage from the
+        // slot to the dock as one motion with the navigation
+        // transition and flips the mode when the flight lands,
+        // so the mini settles on the UNDERLYING screen. (The
+        // old order flipped the mode synchronously, before the
+        // pop: the mini settled on this still-open page, and
+        // the pop's heavy unmount then read as a stuck beat.)
+        st.beginDockLeave();
+        goBackOrTab(navigation, 'Home');
+      } else {
+        st.minimize();
+        goBackOrTab(navigation, 'Home');
+      }
     } else {
       setMini(true);
     }
-  }, [persistent, navigation]);
+  }, [persistent, navigation, youtubeVideoId, videoRowId]);
   // The drag-down-on-the-video minimize gesture that lived here
   // was removed on the user's order (29 Nov 2026): docking now
   // happens ONLY via Back (minimizeAndLeave / the beforeRemove
@@ -664,13 +681,22 @@ export function WatchScreen({ route, navigation }: Props) {
     const unsub = navigation.addListener('beforeRemove', () => {
       const st = usePlaybackStore.getState();
       if (st.item && st.item.key === playerKey) {
-        st.minimize();
+        // SW v150 (audit B1): the pop is ALREADY dispatching —
+        // begin the dock-leave flight and let PlaybackHost land
+        // the mode flip when the motion completes. (Was a
+        // synchronous minimize(): the mini settled on this
+        // still-open page for the length of the unmount.)
+        st.beginDockLeave();
         return;
       }
       const item = buildItem();
       if (item) {
-        st.open(item);
-        st.minimize();
+        // SW v150 (audit B3): ONE store transition straight
+        // into the dock (openDocked) — the old open()+minimize()
+        // pair ran a full 'full'-mode landing (coveredKey /
+        // expand / slot churn) and undid it again inside this
+        // remove handler.
+        st.openDocked(item);
       }
     });
     return unsub;
