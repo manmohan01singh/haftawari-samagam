@@ -35,6 +35,7 @@ import {
 } from '../../features/sessions/sessionRoster';
 import { useOfficialChannel } from '../../features/channel';
 import { getChannelInfoCached } from '../../features/channels/channelCache';
+import { fetchHostedAsset } from '../../features/hosted';
 import {
   OFFICIAL_CHANNEL_ID,
   fetchVideoMetadata,
@@ -456,7 +457,60 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     officialChannel?.title ??
     '';
   const durationSeconds = video?.duration_seconds ?? null;
-  const isHosted = (video?.source ?? 'youtube') === 'hosted';
+  // ── SessionWatch → hosted-asset merge (SW v155, user decision
+  // 2026-12-09) ─────────────────────────────────────────────────
+  // A session plays the HOSTED copy whenever a READY hosted asset
+  // exists for the session's video row — even when the video row
+  // itself is a YouTube-catalogue row (the daily-series case: the
+  // recording lives on YouTube, and the rights-holder's own file
+  // is uploaded in advance as a hosted asset). The hosted player
+  // is what gives a session background play (staysActiveInBackground
+  // + now-playing notification), the drift-policy catch-up and
+  // exact-position resume; the YouTube embed can never do the
+  // first of those (YouTube Developer Policies §III.I.9). Plain
+  // Watch is untouched: it keeps the YouTube embed always — only
+  // sessions consult the asset. No asset (or a failed read) falls
+  // back to the embed exactly as before.
+  // The read is keyed by video row id in state (the resumeState
+  // pattern) so a late result can never leak into another video's
+  // session, and the item-open effects below WAIT for it: opening
+  // as 'youtube' first and switching kind afterwards would strand
+  // the already-mounted embed (kind is mount-frozen in the item).
+  const [hostedAssetState, setHostedAssetState] = useState<{
+    videoId: string;
+    ready: boolean;
+  } | null>(null);
+  const videoRowId = video?.id ?? null;
+  const videoSource = video?.source ?? 'youtube';
+  useEffect(() => {
+    if (!videoRowId || videoSource === 'hosted') return;
+    let active = true;
+    fetchHostedAsset(videoRowId)
+      .then((asset) => {
+        if (active) {
+          setHostedAssetState({ videoId: videoRowId, ready: asset?.status === 'ready' });
+        }
+      })
+      .catch(() => {
+        // A failed asset read must never block or break playback:
+        // resolve as "no asset" and the embed path runs as today.
+        if (active) setHostedAssetState({ videoId: videoRowId, ready: false });
+      });
+    return () => {
+      active = false;
+    };
+  }, [videoRowId, videoSource]);
+  const hostedAssetReady =
+    !!videoRowId &&
+    hostedAssetState?.videoId === videoRowId &&
+    hostedAssetState.ready;
+  // True while the asset read for a YouTube-source video is still
+  // in flight — the open effects hold off until it lands.
+  const hostedAssetPending =
+    !!videoRowId &&
+    videoSource !== 'hosted' &&
+    hostedAssetState?.videoId !== videoRowId;
+  const isHosted = videoSource === 'hosted' || hostedAssetReady;
   // Unified seek/play dispatch: session sync talks to the ONE
   // host instance for this session's source, through the bridge
   // side that instance registered under (hosted vs session
@@ -556,6 +610,9 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     const live = status === 'now_playing';
     const done = status === 'completed';
     if (!live && !done) return;
+    // SW v155: never dock-open an item before the hosted-asset
+    // read lands — its kind would be frozen wrong (see isHosted).
+    if (hostedAssetPending) return;
     // Catalogue #31: a COMPLETED session leaving for the dock
     // freezes the position its player actually reported into the
     // resume store, so a later FRESH open (after the dock has
@@ -621,7 +678,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     };
     st.open(item);
     st.minimize();
-  }, [session, video, status, isHosted, officialChannel, presenterIsAdmin, sessionId, offsetSeconds, durationSeconds, sessionPaused]);
+  }, [session, video, status, isHosted, hostedAssetPending, officialChannel, presenterIsAdmin, sessionId, offsetSeconds, durationSeconds, sessionPaused]);
 
   // ── Seamless surface (seamless-player fix, 29 Nov 2026;
   // player-system fix, 30 Nov 2026) ─────────────────────────────
@@ -799,6 +856,12 @@ export function SessionWatchScreen({ route, navigation }: Props) {
     if (!session || !video || !itemKey) return;
     if (status !== 'now_playing' && status !== 'completed') return;
     if (status === 'now_playing' && !joinReady) return;
+    // SW v155: hold the open until the hosted-asset read lands —
+    // the item's kind is mount-frozen, so opening as 'youtube'
+    // first would strand the embed even when a ready hosted
+    // asset exists (the same reasoning as the resumeState wait
+    // below; the read is one REST lookup).
+    if (hostedAssetPending) return;
     const st = usePlaybackStore.getState();
     if (st.item?.key === itemKey && st.item?.sessionId === sessionId) {
       if (st.mode === 'mini') st.expand();
@@ -849,7 +912,7 @@ export function SessionWatchScreen({ route, navigation }: Props) {
       hostedLiveEdgeSeconds: live ? offsetRef.current : null,
       hostedSessionPaused: live ? sessionPaused : false,
     });
-  }, [session, video, itemKey, isHosted, status, joinReady, sessionId, officialChannel, presenterIsAdmin, durationSeconds, sessionPaused, resumeState]);
+  }, [session, video, itemKey, isHosted, hostedAssetPending, status, joinReady, sessionId, officialChannel, presenterIsAdmin, durationSeconds, sessionPaused, resumeState]);
 
   // Steer #26 (SW v112): fetch the recording's own view count
   // once the session is known completed (see recordingViews).
