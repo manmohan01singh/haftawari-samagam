@@ -872,25 +872,55 @@ export function SessionWatchScreen({ route, navigation }: Props) {
   }, [status, video?.youtube_video_id]);
 
   // Live → completed while watching: the presentation flips with
-  // the Samagam (chromeless live → replay with controls, from 0).
-  // This is the ONE deliberate remount left in the model — it
-  // mirrors the old in-screen key change ('playing' → 'replay')
-  // and happens when the live event itself ends, never on a
-  // dock/expand.
+  // the Samagam (chromeless live → replay with controls). This is
+  // the ONE deliberate remount left in the model — it mirrors the
+  // old in-screen key change ('playing' → 'replay') and happens
+  // when the live event itself ends, never on a dock/expand.
+  //
+  // The remount hands the replay the VIEWER'S OWN position, never
+  // 0 (SW v154 — user report, 9 Dec 2026: watching ~30 min behind
+  // the edge in the intentional-DVR state above, the flip used to
+  // restart the recording from the beginning the moment the
+  // session's scheduled end passed, throwing away the half hour
+  // he had still to hear). A behind viewer keeps playing through
+  // his own delayed timeline to the recording's natural end; a
+  // viewer AT the edge hands over a position at (or within a
+  // report's width of) the duration, so the replay mounts at the
+  // end and finishes at once — the clean end he had before. The
+  // position sources, freshest first: this screen's bridge-fed
+  // mirror; the host's telemetry mirror (the one that survives
+  // when this screen remounted fresh on a dock return and its
+  // own mirror has not been fed yet); the item's mount-frozen
+  // start (the floor the instance began from — still never a
+  // restart). playerTimeRef keeps the handed position too, so
+  // the completed-session progress writer below keeps saving the
+  // viewer's true place instead of the 0 the old flip forced.
   useEffect(() => {
     if (!itemKey) return;
     const st = usePlaybackStore.getState();
     if (st.item?.key !== itemKey || st.item?.sessionId !== sessionId) return;
     if (status === 'completed' && st.item.sessionLive) {
+      const telemetry = usePlaybackTelemetry.getState();
+      const reported =
+        playerTimeRef.current ??
+        (telemetry.itemKey === itemKey ? telemetry.lastPositionSeconds : null) ??
+        st.item.startSeconds ??
+        0;
+      const atSeconds = Math.max(
+        0,
+        Math.floor(
+          durationSeconds != null ? Math.min(reported, durationSeconds) : reported,
+        ),
+      );
       st.updateItem({
         sessionLive: false,
         hideControls: false,
-        startSeconds: 0,
+        startSeconds: atSeconds,
         playerEpoch: (st.item.playerEpoch ?? 0) + 1,
       });
-      playerTimeRef.current = 0;
+      playerTimeRef.current = atSeconds;
     }
-  }, [status, itemKey, sessionId]);
+  }, [status, itemKey, sessionId, durationSeconds]);
 
   // → LIVE presentation repair (user screenshot, 29 Nov 2026: a
   // NOW PLAYING session showed the embed's native seek bar and
